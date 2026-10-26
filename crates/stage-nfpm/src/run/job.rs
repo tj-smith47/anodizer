@@ -339,7 +339,7 @@ pub(crate) fn execute_nfpm_jobs(
             .pkg_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| job.pkg_path.display().to_string());
+            .unwrap_or_else(|| anodizer_core::path_util::display_path(&job.pkg_path));
         thread_log.status(&thread_log.redact(&format!("packed {pkg_name}")));
 
         if let Some(mt) = job.mtime {

@@ -98,6 +98,25 @@ impl anodizer_core::Publisher for IruPublisher {
         Self::ROLLBACK_SCOPE
     }
 
+    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+        if iru_config_inactive(ctx) {
+            return None;
+        }
+        crate::scope::missing_unless_every_resolves(self, [rollback_token(ctx)])
+    }
+
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &PublishEvidence,
+    ) -> Option<&'static str> {
+        let recorded = match &evidence.extra {
+            PublishEvidenceExtra::Iru(x) => x.iru_targets.len(),
+            _ => 0,
+        };
+        crate::scope::missing_unless_any_resolves(self, (recorded > 0).then(|| rollback_token(ctx)))
+    }
+
     fn skips_on_nightly(&self) -> bool {
         false
     }
@@ -462,4 +481,9 @@ impl anodizer_core::Publisher for IruPublisher {
             ),
         })
     }
+}
+
+/// The API token the rollback deletes the recorded Custom Apps with.
+fn rollback_token(ctx: &Context) -> anyhow::Result<Option<String>> {
+    resolve_token(ctx, &ctx.config.iru).map(|t| t.map(|(token, _)| token))
 }

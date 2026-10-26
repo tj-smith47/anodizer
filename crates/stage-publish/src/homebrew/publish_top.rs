@@ -736,6 +736,7 @@ pub fn publish_top_level_homebrew_casks(
                 repo_name: &repo_name,
                 branch_name: pr_branch,
                 update_existing_pr,
+                github_urls: ctx.config.github_urls.as_ref(),
             },
             &cask_pr_title(&cask_name, &version),
             &format!(

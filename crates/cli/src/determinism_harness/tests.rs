@@ -1575,7 +1575,7 @@ fn the_prefetch_warms_the_cargo_lock_root_of_each_configured_crate() {
         );
     }
     std::fs::create_dir(root.join("docs")).unwrap();
-    let canon = |p: &str| std::fs::canonicalize(root.join(p)).unwrap();
+    let canon = |p: &str| anodizer_core::path_util::canonicalize(root.join(p)).unwrap();
 
     let dirs: Vec<PathBuf> = ["a", "b", "ws/c", "ws/d", "docs"]
         .iter()

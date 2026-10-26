@@ -263,18 +263,17 @@ pub(crate) fn refresh_cargo_lock(
     if !lock_dir.starts_with(&checkout) {
         log.warn(&format!(
             "Cargo.lock at {} is outside the repository at {}; it is not refreshed or staged",
-            anodizer_core::path_util::display_path(&lockfile),
-            anodizer_core::path_util::display_path(&checkout)
+            anodizer_core::path_util::display_resolved(&lockfile),
+            anodizer_core::path_util::display_resolved(&checkout)
         ));
         return Ok(None);
     }
-    let shown = anodizer_core::path_util::display_path(&lockfile);
+    let shown = anodizer_core::path_util::display_resolved(&lockfile);
     match anodizer_core::cargo_lock::cargo_update_workspace(&lock_dir) {
         Ok(Ok(())) => {}
         Ok(Err(message)) => bail!(
             "`cargo update --workspace` failed to refresh {shown} after the version \
-             writeback, so the bump is not committed (the rewritten manifests are left \
-             in the working tree):\n{message}"
+             writeback, so the bump is not committed:\n{message}"
         ),
         Err(e) if anodizer_core::cargo_lock::is_program_missing(&e) => warn_cargo_lock_stale(
             log,
@@ -292,6 +291,20 @@ pub(crate) fn refresh_cargo_lock(
     Ok(Some(anodizer_core::path_util::display_under_root(
         root, &lockfile,
     )))
+}
+
+/// Run a version writeback that ends in its bump commit; when it stops
+/// before the commit (a `cargo update` cargo refuses, a changelog that does
+/// not render, a commit git refuses), put every file it rewrote back and
+/// name each one after the error, so the tree is left as the run found it.
+///
+/// A directory outside any git checkout has nothing to put back; the
+/// writeback then runs unguarded and its own error stops the run.
+pub(crate) fn guard_the_writeback<T>(root: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
+    match git::TreeGuard::take(root) {
+        Ok(guard) => guard.on_error(write),
+        Err(_) => write(),
+    }
 }
 
 /// `[skip ci]` suffix appended to a bump-commit subject, or empty when

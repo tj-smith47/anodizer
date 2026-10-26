@@ -59,11 +59,12 @@ pub(super) fn resolve_metadata(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| crate_name.to_string());
-    // The repo URL (`https://github.com/{owner}/{name}`) is the common base
+    // The repo's web page on the configured GitHub host is the common base
     // for <projectUrl>, <projectSourceUrl>, <bugTrackerUrl>, and the derived
     // <licenseUrl>. None when the release repo is unknown (internal feed).
-    let repo_url = (!repo_owner.is_empty() && !repo_name.is_empty())
-        .then(|| format!("https://github.com/{}/{}", repo_owner, repo_name));
+    let repo_url = (!repo_owner.is_empty() && !repo_name.is_empty()).then(|| {
+        anodizer_core::github_host::repo_url(ctx.config.github_urls.as_ref(), repo_owner, repo_name)
+    });
 
     // Explicit-config URL values are user-templated and must be rendered;
     // derived defaults (repo_url / derive_license_blob_url) already resolved

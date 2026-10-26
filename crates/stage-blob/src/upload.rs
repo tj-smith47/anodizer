@@ -700,7 +700,7 @@ pub(crate) fn upload_files_owned(
             let uploaded = Arc::clone(&uploaded);
             let skipped = Arc::clone(&skipped);
             let overwrote = Arc::clone(&overwrote);
-            let path_display = local_path.display().to_string();
+            let path_display = anodizer_core::path_util::display_path(&local_path);
             let local = local_path;
             let key_display = object_key.clone();
             let client_kms = client_kms.clone();

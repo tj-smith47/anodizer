@@ -67,10 +67,14 @@ impl GhCli {
     pub fn with_program(program: &Path, api: Option<&str>) -> Self {
         let host = api
             .and_then(gh_host_for_api)
-            .unwrap_or_else(|| "github.com".to_string());
+            .unwrap_or_else(|| crate::github_host::GITHUB_HOST.to_string());
+        let urls = crate::config::GitHubUrlsConfig {
+            api: api.map(str::to_string),
+            ..Default::default()
+        };
         Self {
             program: program.to_path_buf(),
-            web: format!("https://{host}"),
+            web: crate::github_host::web_base(Some(&urls)),
             host,
             token: None,
         }
@@ -81,13 +85,7 @@ impl GhCli {
     /// base of a release page (else `https://<host>`).
     pub fn for_urls(program: &Path, urls: Option<&crate::config::GitHubUrlsConfig>) -> Self {
         let mut gh = Self::with_program(program, urls.and_then(|u| u.api.as_deref()));
-        if let Some(download) = urls
-            .and_then(|u| u.download.as_deref())
-            .map(|d| d.trim().trim_end_matches('/'))
-            .filter(|d| !d.is_empty())
-        {
-            gh.web = download.to_string();
-        }
+        gh.web = crate::github_host::web_base(urls);
         gh
     }
 

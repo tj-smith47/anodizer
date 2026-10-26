@@ -404,6 +404,20 @@ pub(crate) fn run_token_revert_rollback<T: TokenRevertTarget>(
     outcome.into_result()
 }
 
+/// The credential [`run_token_revert_rollback`] would push each of
+/// `targets` back with, in order: the rollback gate of scoop, homebrew and
+/// nix reads the same resolution the rollback does.
+pub(crate) fn token_revert_credentials<T: TokenRevertTarget>(
+    ctx: &Context,
+    targets: &[T],
+    repos: &[&RepositoryConfig],
+) -> Vec<anyhow::Result<Option<String>>> {
+    targets
+        .iter()
+        .map(|t| rollback_push_token(ctx, repos, t.repo_url(), t.token_env_var()))
+        .collect()
+}
+
 /// The token a rollback pushes to `repo_url` with: the push token of the
 /// `repository:` block among `repos` that names that repository
 /// ([`crate::util::resolve_repo_token`], so a `repository.token` the publish
@@ -435,10 +449,10 @@ fn repository_for_url<'a>(
     };
     repos.iter().copied().find(|r| {
         crate::util::resolve_repo_owner_name(Some(r)).is_some_and(|(owner, name)| {
-            let url = format!(
-                "https://github.com/{}/{}.git",
-                render(&owner),
-                render(&name)
+            let url = anodizer_core::github_host::clone_url(
+                ctx.config.github_urls.as_ref(),
+                &render(&owner),
+                &render(&name),
             );
             url.eq_ignore_ascii_case(repo_url)
         })

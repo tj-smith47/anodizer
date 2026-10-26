@@ -468,7 +468,7 @@ pub(super) fn sync_to_upstream(
     repo_path: &std::path::Path,
     log: &StageLogger,
 ) -> anyhow::Result<()> {
-    let upstream_url = format!("https://github.com/{UPSTREAM_OWNER}/{UPSTREAM_REPO}.git");
+    let upstream_url = anodizer_core::github_host::clone_url(None, UPSTREAM_OWNER, UPSTREAM_REPO);
     // Add the upstream remote (ignore "already exists").
     let _ = crate::util::run_git_in(
         repo_path,

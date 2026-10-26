@@ -1216,6 +1216,7 @@ fn reconcile_sweep_applies_when_the_tag_does_not_exist() {
 /// Rule: `.claude/rules/preflight-one-engine.md`.
 #[test]
 fn every_preflight_half_runs_inside_the_one_engine() {
+    // live-host-ok: a scan of the sources; it names the entry as text and sends nothing
     use anodizer_core::test_helpers::test_sources::production_corpus;
 
     /// `run_preflight` as a whole word, however the path is spelled: a

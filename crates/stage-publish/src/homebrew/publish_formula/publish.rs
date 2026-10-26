@@ -362,6 +362,7 @@ fn submit_homebrew_pr(
             // `HomebrewConfig` has no `update_existing_pr:`; a cask written
             // into this commit rides this PR, so its flag governs it.
             update_existing_pr: cask.update_existing_pr,
+            github_urls: ctx.config.github_urls.as_ref(),
         },
         &pr_title,
         &pr_body,
@@ -543,6 +544,7 @@ pub(super) fn render_formula_inner(
     let opts = FormulaOptions {
         homepage: meta.homepage.as_deref(),
         github_slug,
+        github_urls: ctx.config.github_urls.as_ref(),
         dependencies: hb_cfg.dependencies.as_deref(),
         conflicts: hb_cfg.conflicts.as_deref(),
         caveats: caveats.as_deref(),

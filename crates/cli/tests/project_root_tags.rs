@@ -336,13 +336,20 @@ fn a_config_below_its_cargo_workspace_is_refused_alike_by_tag_and_release() {
     git(dir, &["commit", "-q", "-m", "fix: second"]);
     let config = dir.join("app/.anodizer.yaml");
     let config = config.to_str().unwrap();
-    let reason = "app/Cargo.toml takes its version from [workspace.package].version (1.2.0) \
-                  in Cargo.toml through `version.workspace = true`";
+    // A `-f` run started outside the config's directory names both
+    // manifests whole; the workspace root is the one cargo resolved.
+    let shown = anodizer_core::path_util::canonicalize(dir).unwrap();
+    let reason = format!(
+        "{}/app/Cargo.toml takes its version from [workspace.package].version (1.2.0) \
+         in {}/Cargo.toml through `version.workspace = true`",
+        dir.display(),
+        shown.display()
+    );
 
     let (ok, out, err) = anodizer(dir, &["-f", config, "tag", "--dry-run"]);
     assert!(!ok, "{out}{err}");
     assert!(err.contains("cannot tag crate 'app': "), "{err}");
-    assert!(err.contains(reason), "{err}");
+    assert!(err.contains(&reason), "{err}");
 
     // At the tag the shared version carries, the release builds that version.
     let (ok, out, err) = anodizer(

@@ -32,7 +32,7 @@ pub(crate) const GITHUB_OIDC_ISSUER: &str = "https://token.actions.githubusercon
 
 /// Fallback server URL when `GITHUB_ACTIONS` is set but `GITHUB_SERVER_URL`
 /// is not (github.com is the only host that omits it in practice).
-const DEFAULT_GITHUB_SERVER_URL: &str = "https://github.com";
+const DEFAULT_GITHUB_SERVER_URL: &str = anodizer_core::github_host::GITHUB_WEB;
 
 /// How the keyless certificate identity is asserted on the verify argv.
 #[derive(Debug, Clone, PartialEq, Eq)]

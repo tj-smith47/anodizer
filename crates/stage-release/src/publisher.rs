@@ -66,6 +66,7 @@ use anodizer_core::stage::Stage;
 
 use crate::ReleaseStage;
 
+mod rollback_scope;
 mod written;
 
 use written::written_release_targets;
@@ -442,6 +443,29 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
 
     fn rollback_scope_needed(&self) -> Option<&'static str> {
         self.rollback_scope
+    }
+
+    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+        if self.retain_on_rollback() {
+            return None;
+        }
+        rollback_scope::missing_for_config(ctx, self.rollback_scope?, release_gh(ctx))
+    }
+
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        if self.retain_on_rollback() {
+            return None;
+        }
+        rollback_scope::missing_for_record(
+            ctx,
+            self.rollback_scope?,
+            &decode_github_release_targets(&evidence.extra),
+            release_gh(ctx),
+        )
     }
 
     fn config_fully_inactive(&self, ctx: &Context) -> bool {

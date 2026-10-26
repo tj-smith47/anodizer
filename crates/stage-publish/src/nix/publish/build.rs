@@ -537,7 +537,11 @@ pub(super) fn finalize_publish(
         ctx.record_committed_work(super::super::publisher::nix_evidence(vec![
             super::super::publisher::NixTarget {
                 target: crate_name.to_string(),
-                repo_url: format!("https://github.com/{repo_owner}/{repo_name}.git"),
+                repo_url: anodizer_core::github_host::clone_url(
+                    ctx.config.github_urls.as_ref(),
+                    repo_owner,
+                    repo_name,
+                ),
                 branch: branch.clone(),
                 token_env_var: Some("NIX_PKGS_TOKEN".to_string()),
                 commit: Some(commit.clone()),
@@ -564,6 +568,7 @@ pub(super) fn finalize_publish(
             // analogue on `NixConfig` because there's no real
             // "blocked queue" to recover from here.
             update_existing_pr: false,
+            github_urls: ctx.config.github_urls.as_ref(),
         },
         &pr_title(name, version),
         &format!(

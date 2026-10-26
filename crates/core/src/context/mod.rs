@@ -359,6 +359,29 @@ impl Context {
         self.env_source.var(name)
     }
 
+    /// The run's token (`--token`, or the one the run resolved from the
+    /// environment or a token file) when the run's forge is GitHub and the
+    /// token is not blank, else `None`. A GitLab or Gitea run token is never
+    /// a GitHub credential.
+    pub fn run_github_token(&self) -> Option<String> {
+        if self.token_type != ScmTokenType::GitHub {
+            return None;
+        }
+        self.options
+            .token
+            .as_deref()
+            .and_then(crate::git::non_blank_token)
+    }
+
+    /// The GitHub token the run reaches without any config field: the run
+    /// token ([`Self::run_github_token`]), then `ANODIZER_GITHUB_TOKEN`,
+    /// `GITHUB_TOKEN` and `GH_TOKEN`.
+    pub fn github_run_or_env_token(&self) -> Option<String> {
+        crate::git::resolve_github_token_with_env(self.run_github_token().as_deref(), &|k| {
+            self.env_var(k)
+        })
+    }
+
     /// True inside the hermetic determinism-harness rebuild, which exports
     /// `ANODIZER_IN_DETERMINISM_HARNESS=1` to every child it spawns. The one
     /// spelling of that question: the `IsHarness` template variable, the

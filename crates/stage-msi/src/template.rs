@@ -147,7 +147,7 @@ pub(super) fn build_post_hook_template_vars(
     msi_path: &std::path::Path,
 ) -> anodizer_core::template::TemplateVars {
     let mut tmpl_vars = ctx.template_vars().clone();
-    let abs_path: PathBuf = std::fs::canonicalize(msi_path).unwrap_or_else(|_| {
+    let abs_path: PathBuf = anodizer_core::path_util::canonicalize(msi_path).unwrap_or_else(|_| {
         if msi_path.is_absolute() {
             msi_path.to_path_buf()
         } else {

@@ -87,7 +87,7 @@ pub(crate) use github_pr::{
 };
 pub(crate) use parallelism::{
     fan_out_rollback_jobs, lock_recover, revert_label, revert_summary_line,
-    run_revert_targets_parallel, run_token_revert_rollback,
+    run_revert_targets_parallel, run_token_revert_rollback, token_revert_credentials,
 };
 pub(crate) use pr::{
     PrOrigin, PrReconcileTarget, PrSubmission, SubmitPrOpts, maybe_submit_pr,

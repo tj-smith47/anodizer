@@ -184,26 +184,27 @@ fn set_artifact_download_urls(
 /// available (dry-run, snapshot, offline seeding): the configured
 /// `<provider>_urls.download` override, else the hosted default.
 pub fn default_download_base(ctx: &Context) -> String {
-    match ctx.token_type {
-        ScmTokenType::GitHub => ctx
-            .config
-            .github_urls
-            .as_ref()
-            .and_then(|u| u.download.clone())
-            .unwrap_or_else(|| "https://github.com".to_string()),
-        ScmTokenType::GitLab => ctx
-            .config
+    forge_download_base(&ctx.config, ctx.token_type)
+}
+
+/// The public download base of `forge` as `config` names it: GitHub's
+/// [`crate::github_host::web_base`] (`github_urls.download`, else the host of
+/// `github_urls.api`), GitLab's `gitlab_urls.download` else gitlab.com, and
+/// Gitea's `gitea_urls.download` else the instance its API names.
+pub fn forge_download_base(config: &crate::config::Config, forge: ScmTokenType) -> String {
+    match forge {
+        ScmTokenType::GitHub => crate::github_host::web_base(config.github_urls.as_ref()),
+        ScmTokenType::GitLab => config
             .gitlab_urls
             .as_ref()
             .and_then(|u| u.download.clone())
             .unwrap_or_else(|| "https://gitlab.com".to_string()),
-        ScmTokenType::Gitea => ctx
-            .config
+        ScmTokenType::Gitea => config
             .gitea_urls
             .as_ref()
             .and_then(|u| u.download.clone())
             .unwrap_or_else(|| {
-                ctx.config
+                config
                     .gitea_urls
                     .as_ref()
                     .and_then(|u| u.api.as_deref())

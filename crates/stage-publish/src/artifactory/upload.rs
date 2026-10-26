@@ -425,6 +425,7 @@ impl ArtifactoryUploadSummary {
 }
 
 /// [`publish_to_artifactory_recording`] with the written URLs dropped.
+// live-host-entry: a test build of the entry point; it sends the same requests
 #[cfg(test)]
 pub(crate) fn publish_to_artifactory(
     ctx: &Context,

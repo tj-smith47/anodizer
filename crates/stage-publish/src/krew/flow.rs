@@ -111,12 +111,11 @@ pub(super) fn map_auto_probe(plugin_name: &str, in_index: Option<bool>) -> Resul
 /// authenticated in CI, which is what makes the `None`→hard-error path
 /// rare in practice.
 fn is_plugin_in_krew_index(plugin_name: &str, token: Option<&str>) -> Option<bool> {
-    // Deliberately NOT routed through `core::http::github_api_base`: the
-    // upstream kubernetes-sigs/krew-index lives on public github.com
-    // regardless of the user's forge configuration or API-base override.
+    // The upstream kubernetes-sigs/krew-index lives on public github.com
+    // whatever the user's forge configuration or API-base override says.
     let url = format!(
-        "https://api.github.com/repos/kubernetes-sigs/krew-index/contents/plugins/{}.yaml",
-        plugin_name
+        "{}/repos/kubernetes-sigs/krew-index/contents/plugins/{plugin_name}.yaml",
+        anodizer_core::github_host::GITHUB_API
     );
     let client = anodizer_core::http::blocking_client(std::time::Duration::from_secs(10)).ok()?;
     let mut req = client

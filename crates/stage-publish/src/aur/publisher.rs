@@ -118,6 +118,19 @@ pub(crate) fn resolve_aur_credentials_from_config(
     Ok((None, None))
 }
 
+/// What the rollback pushes the revert to `git_url` with: the configured
+/// `private_key` or `git_ssh_command`, rendered, or, when the block sets
+/// neither, the host's own ssh setup (an agent or `~/.ssh`), which the
+/// rollback hands to git as it is and which this cannot inspect. `None`
+/// when a configured credential renders blank.
+fn rollback_ssh_credential(ctx: &Context, git_url: &str) -> anyhow::Result<Option<String>> {
+    let non_blank = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
+    Ok(match resolve_aur_credentials_from_config(ctx, git_url)? {
+        (None, None) => Some(String::new()),
+        (pk, ssh) => non_blank(pk).or_else(|| non_blank(ssh)),
+    })
+}
+
 /// Collapse the recorded rollback targets to a unique set keyed by
 /// `(git_url, commit)` (AUR always pushes to `master`, so branch is
 /// implicit). One pushed commit recorded twice is reverted once.
@@ -304,6 +317,26 @@ impl anodizer_core::Publisher for AurOurPublisher {
     }
     fn rollback_scope_needed(&self) -> Option<&'static str> {
         Self::ROLLBACK_SCOPE
+    }
+    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+        crate::scope::missing_unless_every_resolves(
+            self,
+            active_aur_configs(ctx)
+                .into_iter()
+                .map(|a| rollback_ssh_credential(ctx, a.git_url.as_deref().unwrap_or_default())),
+        )
+    }
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        crate::scope::missing_unless_any_resolves(
+            self,
+            dedup_aur_targets(&decode_aur_our_targets(&evidence.extra))
+                .iter()
+                .map(|t| rollback_ssh_credential(ctx, &t.git_url)),
+        )
     }
     fn skips_on_nightly(&self) -> bool {
         true

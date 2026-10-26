@@ -260,6 +260,7 @@ pub(crate) fn submit_winget_pr(
                 repo_name,
                 branch_name,
                 update_existing_pr,
+                github_urls: None,
             },
             &title,
             &body,

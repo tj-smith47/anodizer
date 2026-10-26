@@ -6,12 +6,14 @@ use super::*;
 /// a GitHub release body autolinks bare `@login` mentions itself, while a
 /// committed `CHANGELOG.md` needs an explicit Markdown link to be clickable.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) enum LoginStyle {
+pub(crate) enum LoginStyle<'a> {
     /// Bare `@login` — for GitHub release bodies, where GitHub autolinks it.
     #[default]
     Bare,
-    /// `[@login](https://github.com/login)` — for on-disk Markdown.
-    Linked,
+    /// `[@login](<web base>/login)` — for on-disk Markdown, under the web
+    /// base of the configured GitHub host
+    /// ([`anodizer_core::github_host::web_base`]).
+    Linked(&'a str),
 }
 
 /// Per-call rendering options for [`render_changelog_with_provider`].
@@ -30,7 +32,7 @@ pub(crate) struct ChangelogRenderOpts<'a> {
     /// the backend token type).
     pub scm_provider: Option<&'a str>,
     /// How resolved logins render in the author-mention slot.
-    pub login_style: LoginStyle,
+    pub login_style: LoginStyle<'a>,
 }
 
 /// Compute the release-wide unique author-name set across every commit
@@ -201,7 +203,7 @@ pub(crate) struct RenderGroupsState<'a> {
     pub(crate) all_authors: &'a str,
     pub(crate) divider: Option<&'a str>,
     pub(crate) newline: &'a str,
-    pub(crate) login_style: LoginStyle,
+    pub(crate) login_style: LoginStyle<'a>,
 }
 
 impl<'a> RenderGroupsState<'a> {
@@ -515,17 +517,17 @@ pub(crate) fn strip_mention_sentinels(s: &str) -> std::borrow::Cow<'_, str> {
 ///    convention) would otherwise double it.
 /// 2. Replaces the span with the styled mention — bare `@login` under
 ///    [`LoginStyle::Bare`] (GitHub autolinks it in release bodies), or
-///    `[@login](https://github.com/login)` under [`LoginStyle::Linked`] for
+///    `[@login](<web base>/login)` under [`LoginStyle::Linked`] for
 ///    on-disk Markdown.
 /// 3. Strips any residual sentinel so it can never leak: a template filter
 ///    (`upper` / `slice` / ...) applied to `AuthorUsername` can mangle a span
 ///    past recognition, in which case the mention degrades to its unstyled
 ///    text rather than emitting control characters.
-pub(crate) fn style_login_mentions(line: &str, login: &str, style: LoginStyle) -> String {
+pub(crate) fn style_login_mentions(line: &str, login: &str, style: LoginStyle<'_>) -> String {
     let span = format!("{MENTION_SENTINEL}@{login}{MENTION_SENTINEL}");
     let styled = match style {
         LoginStyle::Bare => format!("@{login}"),
-        LoginStyle::Linked => format!("[@{login}](https://github.com/{login})"),
+        LoginStyle::Linked(web) => format!("[@{login}]({web}/{login})"),
     };
     let line = line.replace(&format!("@{span}"), &span);
     let line = line.replace(&span, &styled);

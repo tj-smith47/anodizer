@@ -398,7 +398,10 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
         .capture(
             &mut command,
             &child_log,
-            &child_log.redact(&format!("cataloging {artifact_rel} for {label}")),
+            &child_log.redact(&format!(
+                "cataloging {} for {label}",
+                anodizer_core::path_util::display_path(artifact_path)
+            )),
         )?;
 
         if !output.status.success() {

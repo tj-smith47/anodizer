@@ -117,24 +117,8 @@ fn delete_recorded_targets(
     let mut deleted = 0usize;
     let mut absent = 0usize;
     for t in targets {
-        // Prefer the cfg-supplied api_token when an entry declares one for
-        // the same env-var name. This lets a rollback succeed even when the
-        // operator's shell doesn't currently export the env var but the
-        // config (rendered through the template engine) still resolves it.
-        let resolved = || -> anyhow::Result<String> {
-            for c in &cfg_entries {
-                if api_token_env_var(ctx, c)? == t.api_token_env_var {
-                    return resolve_api_token(ctx, c);
-                }
-            }
-            Ok(ctx
-                .env_var(&t.api_token_env_var)
-                .as_deref()
-                .and_then(anodizer_core::git::non_blank_token)
-                .unwrap_or_default())
-        };
-        let token = match resolved() {
-            Ok(token) => token,
+        let token = match rollback_api_token(ctx, &cfg_entries, &t.api_token_env_var) {
+            Ok(token) => token.unwrap_or_default(),
             Err(e) => {
                 log.warn(&format!(
                     "gemfury rollback of '{}/{}@{}' failed — {e:#}",
@@ -225,6 +209,27 @@ fn gemfury_evidence(pushed: &[GemFuryTarget]) -> anodizer_core::PublishEvidence 
     evidence
 }
 
+/// The API token a rollback deletes a version recorded under
+/// `recorded_var` with: the `api_token` of the entry that names the same
+/// variable, rendered, else the variable itself. An entry that declares one
+/// lets a rollback succeed when the operator's shell no longer exports the
+/// variable but the config still resolves it.
+fn rollback_api_token(
+    ctx: &Context,
+    entries: &[anodizer_core::config::GemFuryConfig],
+    recorded_var: &str,
+) -> anyhow::Result<Option<String>> {
+    for c in entries {
+        if api_token_env_var(ctx, c)? == recorded_var {
+            return resolve_api_token(ctx, c).map(|t| Some(t).filter(|t| !t.is_empty()));
+        }
+    }
+    Ok(ctx
+        .env_var(recorded_var)
+        .as_deref()
+        .and_then(anodizer_core::git::non_blank_token))
+}
+
 /// Top-level `gemfury:` entries whose `skip:`/`if:` evaluates active right
 /// now. Shared by [`anodizer_core::Publisher::requirements`] and
 /// [`anodizer_core::Publisher::config_fully_inactive`] so the two cannot
@@ -261,6 +266,30 @@ impl anodizer_core::Publisher for GemFuryPublisher {
 
     fn rollback_scope_needed(&self) -> Option<&'static str> {
         Self::ROLLBACK_SCOPE
+    }
+
+    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+        let entries = ctx.config.gemfury.clone().unwrap_or_default();
+        crate::scope::missing_unless_every_resolves(
+            self,
+            active_gemfury_configs(ctx)
+                .into_iter()
+                .map(|cfg| rollback_api_token(ctx, &entries, &api_token_env_var(ctx, cfg)?)),
+        )
+    }
+
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        let entries = ctx.config.gemfury.clone().unwrap_or_default();
+        crate::scope::missing_unless_any_resolves(
+            self,
+            decode_gemfury_targets(&evidence.extra)
+                .iter()
+                .map(|t| rollback_api_token(ctx, &entries, &t.api_token_env_var)),
+        )
     }
 
     fn skips_on_nightly(&self) -> bool {

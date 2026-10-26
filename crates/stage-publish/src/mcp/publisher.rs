@@ -474,7 +474,8 @@ impl anodizer_core::Publisher for McpPublisher {
     }
 
     /// The status-mutation rollback obtains its registry JWT the same way
-    /// the publish did: `MCP_GITHUB_TOKEN` only backs the `github` method.
+    /// the publish did: `auth.token`, then `MCP_GITHUB_TOKEN`, back the `github`
+    /// method.
     /// An anonymous publish has nothing to authenticate, and `github-oidc`
     /// exchanges the Actions id-token, so neither names a stored secret.
     fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
@@ -490,9 +491,16 @@ impl anodizer_core::Publisher for McpPublisher {
                 None
             }
             McpAuthMethod::Github | McpAuthMethod::GithubOidc => {
-                Self::ROLLBACK_SCOPE.filter(|label| {
-                    !anodizer_core::rollback_scope_label_available(label, ctx.env_source())
-                })
+                let token =
+                    crate::util::render_secret(ctx, "mcp.auth.token", &ctx.config.mcp.auth.token)
+                        .map(|t| {
+                            Some(t).filter(|t| !t.is_empty()).or_else(|| {
+                                ctx.env_var("MCP_GITHUB_TOKEN")
+                                    .as_deref()
+                                    .and_then(anodizer_core::git::non_blank_token)
+                            })
+                        });
+                crate::scope::missing_unless_every_resolves(self, [token])
             }
         }
     }
@@ -1112,8 +1120,9 @@ mod publisher_tests {
         );
     }
 
-    /// `MCP_GITHUB_TOKEN` backs the `github` method only: anonymous and
-    /// `github-oidc` (with the Actions context) name no missing scope.
+    /// The `github` method is satisfied by `auth.token` or `MCP_GITHUB_TOKEN`,
+    /// the two sources the publish reads; anonymous and `github-oidc` (with
+    /// the Actions context) name no missing scope.
     #[test]
     fn only_the_github_method_names_a_missing_rollback_scope() {
         let p = McpPublisher::new();
@@ -1122,6 +1131,12 @@ mod publisher_tests {
         assert_eq!(p.missing_rollback_scope(&ctx), None);
 
         ctx.config.mcp.auth.method = McpAuthMethod::Github;
+        assert_eq!(
+            p.missing_rollback_scope(&ctx),
+            None,
+            "a token written in auth.token is the publish's first source"
+        );
+        ctx.config.mcp.auth.token = String::new();
         assert_eq!(
             p.missing_rollback_scope(&ctx),
             Some("MCP_GITHUB_TOKEN status-mutation")

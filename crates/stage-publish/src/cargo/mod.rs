@@ -44,6 +44,7 @@ mod publish;
 mod publisher;
 mod retry;
 mod workspace_deps;
+mod yank_credential;
 
 pub(crate) use already_published::*;
 pub(crate) use command::*;

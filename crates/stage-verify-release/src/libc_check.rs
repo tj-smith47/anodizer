@@ -79,7 +79,8 @@ pub(crate) fn linux_packages(
         .by_kind_and_crate(ArtifactKind::LinuxPackage, crate_name)
         .into_iter()
         .map(|a| {
-            let abs = std::fs::canonicalize(&a.path).unwrap_or_else(|_| a.path.clone());
+            let abs =
+                anodizer_core::path_util::canonicalize(&a.path).unwrap_or_else(|_| a.path.clone());
             (abs, a.name.clone(), a.target.clone())
         })
         .collect()

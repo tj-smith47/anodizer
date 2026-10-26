@@ -12,7 +12,7 @@ use super::tags::create_and_push_tag_in;
 mod credential;
 use credential::*;
 pub use credential::{
-    REPOSITORY_TOKEN_ORDER, credential_fingerprint, draft_listing_fingerprint,
+    REPOSITORY_TOKEN_ORDER, credential_fingerprint, draft_listing_fingerprint, gh_holds_a_login,
     rollback_token_remedy,
 };
 
@@ -314,7 +314,10 @@ pub fn commit_author_login_with_binary<G: GhProgram + ?Sized>(
         return None;
     }
     let key = (
-        gh_binary.host().unwrap_or("github.com").to_string(),
+        gh_binary
+            .host()
+            .unwrap_or(crate::github_host::GITHUB_HOST)
+            .to_string(),
         owner.to_string(),
         repo.to_string(),
         email.to_string(),

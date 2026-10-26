@@ -439,7 +439,7 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
     /// sent with whatever resolves and a 404 to it must be proven.
     fn missing_rollback_scope_for(
         &self,
-        ctx: &Context,
+        ctx: &mut Context,
         evidence: &anodizer_core::PublishEvidence,
     ) -> Option<&'static str> {
         if self.retain_on_rollback() {

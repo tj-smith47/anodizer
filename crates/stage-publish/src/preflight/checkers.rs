@@ -195,9 +195,14 @@ impl PreflightChecker for Winget {
         // the PR `"New version: <PackageIdentifier> version <Version>"`, but
         // GitHub's `in:title` matches words independently so the query
         // works for any title that mentions both tokens.
+        // The checker trait carries no env plumbing, so the base resolves
+        // against the process env; winget-pkgs is a public github.com index.
+        let api_base =
+            anodizer_core::github_host::public_index_api_base(&anodizer_core::ProcessEnvSource);
         match query_open_version_pr(
             &OpenPrQuery {
                 publisher: self.publisher_name(),
+                api_base: &api_base,
                 expect_title: None,
                 upstream_owner: "microsoft",
                 upstream_repo: "winget-pkgs",
@@ -240,6 +245,10 @@ pub(crate) struct OpenPrQuery<'a> {
     /// label would misattribute every failure to whichever one it was
     /// written for.
     pub publisher: &'a str,
+    /// The API base the upstream lives on: github.com's for a public index
+    /// (winget-pkgs, krew-index, homebrew-core), the configured
+    /// `github_urls.api` for a tap, bucket or nix repository of the user's own.
+    pub api_base: &'a str,
     pub upstream_owner: &'a str,
     pub upstream_repo: &'a str,
     pub package: &'a str,
@@ -275,11 +284,7 @@ pub(crate) fn query_open_version_pr(
         query.upstream_owner, query.upstream_repo, query.package, query.version
     );
     let encoded = anodizer_core::url::percent_encode_unreserved(&q);
-    // The [`PreflightChecker`] trait carries no env plumbing, so the base
-    // resolves against the process env directly — the same source every
-    // production caller of this override reads. Tests inject a responder
-    // URL via [`query_open_version_pr_at`] instead.
-    let base = anodizer_core::http::github_api_base(&anodizer_core::ProcessEnvSource);
+    let base = query.api_base;
     // A page of 1 would hide an exact match behind an unrelated row that the
     // word-level query also matched.
     let url = format!("{}/search/issues?q={}&per_page=30", base, encoded);

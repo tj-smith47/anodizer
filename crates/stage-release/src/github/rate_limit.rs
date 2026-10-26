@@ -77,7 +77,7 @@ pub(crate) fn compute_rate_limit_sleep_secs(
 // keeps it from reading as dead code on a Windows build.
 #[cfg(all(test, unix))]
 pub(crate) async fn check_github_rate_limit(client: &reqwest::Client, token: &str, threshold: u64) {
-    check_github_rate_limit_with_env(client, token, threshold, &ProcessEnvSource).await;
+    check_github_rate_limit_with_env(client, token, threshold, None, &ProcessEnvSource).await;
 }
 
 /// The client the `/rate_limit` check goes through: the upload policy's
@@ -106,9 +106,11 @@ pub(crate) async fn check_github_rate_limit_with_env<E: EnvSource + ?Sized>(
     client: &reqwest::Client,
     token: &str,
     threshold: u64,
+    github_urls: Option<&anodizer_core::config::GitHubUrlsConfig>,
     env: &E,
 ) {
-    check_github_rate_limit_with_sleep(client, token, threshold, env, tokio_sleep()).await;
+    check_github_rate_limit_with_sleep(client, token, threshold, github_urls, env, tokio_sleep())
+        .await;
 }
 
 /// Fully-injectable form: env source **and** sleep callback are caller-
@@ -120,10 +122,14 @@ pub(crate) async fn check_github_rate_limit_with_sleep<E: EnvSource + ?Sized>(
     client: &reqwest::Client,
     token: &str,
     threshold: u64,
+    github_urls: Option<&anodizer_core::config::GitHubUrlsConfig>,
     env: &E,
     sleep_fn: SleepFn,
 ) {
-    let url = format!("{}/rate_limit", anodizer_core::http::github_api_base(env));
+    let url = format!(
+        "{}/rate_limit",
+        anodizer_core::github_host::api_base(github_urls, env)
+    );
     let resp = match client
         .get(&url)
         .header("Authorization", format!("Bearer {}", token))
@@ -382,7 +388,7 @@ mod http_tests {
         let started = std::time::Instant::now();
         let res = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            check_github_rate_limit_with_env(&client, "fake-token", 100, &env),
+            check_github_rate_limit_with_env(&client, "fake-token", 100, None, &env),
         )
         .await;
         assert!(res.is_ok(), "the check must end at the request limit");
@@ -390,6 +396,34 @@ mod http_tests {
             started.elapsed() >= std::time::Duration::from_millis(200),
             "the check ended before the limit: {:?}",
             started.elapsed()
+        );
+    }
+
+    /// A configured `github_urls.api` is where the check asks, ahead of
+    /// `ANODIZER_GITHUB_API_BASE`, so an Enterprise release reads its own
+    /// host's quota and never github.com's.
+    #[tokio::test]
+    async fn the_rate_limit_is_read_from_the_configured_enterprise_api() {
+        use anodizer_core::test_helpers::responder::spawn_request_capturing_responder;
+        let body = r#"{"resources":{"core":{"remaining":5000,"reset":9999999999,"limit":5000}}}"#;
+        let (addr, captured) = spawn_request_capturing_responder(canned_json_200(body));
+        let refusing = anodizer_core::test_helpers::refusing_addr::refusing_addr();
+        let env = env_with_base(&format!("http://{refusing}"));
+        let urls = anodizer_core::config::GitHubUrlsConfig {
+            api: Some(format!("http://{addr}/api/v3")),
+            ..Default::default()
+        };
+        let client = reqwest::Client::new();
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            check_github_rate_limit_with_env(&client, "fake-token", 100, Some(&urls), &env),
+        )
+        .await;
+        assert!(res.is_ok(), "the check must return promptly");
+        let request = captured.lock().unwrap().clone();
+        assert!(
+            request.starts_with("GET /api/v3/rate_limit "),
+            "the check asked elsewhere: {request}"
         );
     }
 
@@ -405,7 +439,7 @@ mod http_tests {
         let env = env_with_base(&format!("https://{addr}"));
 
         let client = https_test_client();
-        let fut = check_github_rate_limit_with_env(&client, "fake-token", 100, &env);
+        let fut = check_github_rate_limit_with_env(&client, "fake-token", 100, None, &env);
         // 5 s upper bound — happy path is sub-second. Hitting this
         // means the function sleeps when it shouldn't.
         let res = tokio::time::timeout(std::time::Duration::from_secs(5), fut).await;
@@ -433,7 +467,7 @@ mod http_tests {
         let env = env_with_base(&format!("https://{addr}"));
 
         let client = https_test_client();
-        let fut = check_github_rate_limit_with_env(&client, "fake-token", 100, &env);
+        let fut = check_github_rate_limit_with_env(&client, "fake-token", 100, None, &env);
         let res = tokio::time::timeout(std::time::Duration::from_secs(5), fut).await;
         assert!(res.is_ok(), "401 must silently degrade, not hang or panic");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -450,7 +484,7 @@ mod http_tests {
         let env = env_with_base(&format!("https://{addr}"));
 
         let client = https_test_client();
-        let fut = check_github_rate_limit_with_env(&client, "fake-token", 100, &env);
+        let fut = check_github_rate_limit_with_env(&client, "fake-token", 100, None, &env);
         let res = tokio::time::timeout(std::time::Duration::from_secs(5), fut).await;
         assert!(res.is_ok(), "500 must silently degrade");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -475,7 +509,7 @@ mod http_tests {
         let env = env_with_base(&format!("https://{addr}"));
 
         let client = https_test_client();
-        let fut = check_github_rate_limit_with_env(&client, "fake-token", 100, &env);
+        let fut = check_github_rate_limit_with_env(&client, "fake-token", 100, None, &env);
         let res = tokio::time::timeout(std::time::Duration::from_secs(5), fut).await;
         assert!(
             res.is_ok(),
@@ -496,7 +530,7 @@ mod http_tests {
         let env = env_with_base(&format!("https://{addr}"));
 
         let client = https_test_client();
-        let fut = check_github_rate_limit_with_env(&client, "fake-token", 100, &env);
+        let fut = check_github_rate_limit_with_env(&client, "fake-token", 100, None, &env);
         let res = tokio::time::timeout(std::time::Duration::from_secs(5), fut).await;
         assert!(
             res.is_ok(),
@@ -530,7 +564,7 @@ mod http_tests {
         let env = env_with_base(&format!("https://{addr}"));
 
         let client = https_test_client();
-        let fut = check_github_rate_limit_with_env(&client, "fake-token", 100, &env);
+        let fut = check_github_rate_limit_with_env(&client, "fake-token", 100, None, &env);
         let res = tokio::time::timeout(std::time::Duration::from_secs(8), fut).await;
         assert!(
             res.is_ok(),
@@ -659,7 +693,7 @@ mod sleep_injection_tests {
         let client = https_test_client();
 
         let (sleep_fn, log) = recording_sleep();
-        check_github_rate_limit_with_sleep(&client, "fake-token", 100, &env, sleep_fn).await;
+        check_github_rate_limit_with_sleep(&client, "fake-token", 100, None, &env, sleep_fn).await;
 
         let recorded = log.lock().unwrap();
         assert_eq!(
@@ -696,7 +730,7 @@ mod sleep_injection_tests {
         let client = https_test_client();
 
         let (sleep_fn, log) = recording_sleep();
-        check_github_rate_limit_with_sleep(&client, "fake-token", 100, &env, sleep_fn).await;
+        check_github_rate_limit_with_sleep(&client, "fake-token", 100, None, &env, sleep_fn).await;
 
         let recorded = log.lock().unwrap();
         assert_eq!(
@@ -721,7 +755,7 @@ mod sleep_injection_tests {
         let client = https_test_client();
 
         let (sleep_fn, log) = recording_sleep();
-        check_github_rate_limit_with_sleep(&client, "fake-token", 100, &env, sleep_fn).await;
+        check_github_rate_limit_with_sleep(&client, "fake-token", 100, None, &env, sleep_fn).await;
 
         let recorded = log.lock().unwrap();
         assert!(

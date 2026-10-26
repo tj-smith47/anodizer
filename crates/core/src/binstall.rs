@@ -485,22 +485,23 @@ pub fn crate_archive_asset_names(
 /// download URL without one).
 fn release_repo(crate_cfg: &CrateConfig, ctx: &Context) -> Option<(String, String, String)> {
     let release = crate_cfg.release.as_ref()?;
-    // GitHub is the default download host; GitLab/Gitea use the same
-    // `<base>/<owner>/<repo>/releases/download/<tag>/<asset>` path shape, only
-    // the host differs. anodizer's own config uses GitHub.
-    let (repo_cfg, base) = if let Some(gh) = release.github.as_ref() {
-        (gh, "https://github.com")
+    // GitLab and Gitea use the same
+    // `<base>/<owner>/<repo>/releases/download/<tag>/<asset>` path shape as
+    // GitHub; the base is the forge's configured download host.
+    let (repo_cfg, forge) = if let Some(gh) = release.github.as_ref() {
+        (gh, crate::scm::ScmTokenType::GitHub)
     } else if let Some(gl) = release.gitlab.as_ref() {
-        (gl, "https://gitlab.com")
+        (gl, crate::scm::ScmTokenType::GitLab)
     } else {
-        (release.gitea.as_ref()?, "https://gitea.com")
+        (release.gitea.as_ref()?, crate::scm::ScmTokenType::Gitea)
     };
+    let base = crate::download_url::forge_download_base(&ctx.config, forge);
     let owner = ctx.render_template(&repo_cfg.owner).ok()?;
     let repo = ctx.render_template(&repo_cfg.name).ok()?;
     if owner.is_empty() || repo.is_empty() {
         return None;
     }
-    Some((owner, repo, base.to_string()))
+    Some((owner, repo, base))
 }
 
 /// Pick the archive entry cargo-binstall should install from.

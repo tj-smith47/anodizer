@@ -142,13 +142,7 @@ pub(crate) fn resolve_env_token_tracked(
 
 /// The run's SCM token when it is a GitHub credential, else `None`.
 pub(crate) fn run_github_token(ctx: &Context) -> Option<String> {
-    if ctx.token_type != anodizer_core::scm::ScmTokenType::GitHub {
-        return None;
-    }
-    ctx.options
-        .token
-        .as_deref()
-        .and_then(anodizer_core::git::non_blank_token)
+    ctx.run_github_token()
 }
 
 /// Resolve repository owner/name from a RepositoryConfig.

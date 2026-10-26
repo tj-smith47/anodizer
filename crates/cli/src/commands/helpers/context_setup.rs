@@ -69,11 +69,11 @@ pub fn enter_config_root(config: Option<std::path::PathBuf>) -> Result<Option<st
     // `..` past a symlink names another directory by text than on disk; then
     // the path the filesystem resolves is entered.
     let normal = anodizer_core::path_util::lexically_normal(&absolute);
-    let same_file = |a: &Path, b: &Path| matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y);
+    let same_file = |a: &Path, b: &Path| matches!((anodizer_core::path_util::canonicalize(a), anodizer_core::path_util::canonicalize(b)), (Ok(x), Ok(y)) if x == y);
     let absolute = if same_file(&normal, &absolute) {
         normal
     } else {
-        std::fs::canonicalize(&absolute).with_context(|| {
+        anodizer_core::path_util::canonicalize(&absolute).with_context(|| {
             format!(
                 "resolve the config path {}",
                 anodizer_core::path_util::display_as_typed(&path)
@@ -281,10 +281,11 @@ impl ForgeHosts {
     fn from_config(config: &Config) -> Self {
         let api_host = |api: Option<&str>| api.and_then(git::remote_host);
         let github_api = api_host(config.github_urls.as_ref().and_then(|u| u.api.as_deref()))
-            .filter(|host| host != "api.github.com" && host != "github.com");
+            .filter(|host| !anodizer_core::github_host::is_github_com(host));
         Self {
             github_is_enterprise: github_api.is_some(),
-            github: github_api.unwrap_or_else(|| "github.com".to_string()),
+            github: github_api
+                .unwrap_or_else(|| anodizer_core::github_host::GITHUB_HOST.to_string()),
             gitlab: api_host(config.gitlab_urls.as_ref().and_then(|u| u.api.as_deref()))
                 .unwrap_or_else(|| "gitlab.com".to_string()),
             gitea: api_host(config.gitea_urls.as_ref().and_then(|u| u.api.as_deref())),

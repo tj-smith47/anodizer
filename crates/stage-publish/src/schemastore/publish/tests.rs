@@ -1044,6 +1044,7 @@ fn raw_dialect_classifies_too_high_ok_and_unknown_from_schema_field() {
 
 #[test]
 fn sync_to_upstream_propagates_fetch_error_in_a_non_repo_dir() {
+    // live-host-ok: git refuses the fetch in a directory with no repository before it opens any connection.
     // A dir with no `.git`: `git remote add upstream` fails (ignored,
     // best-effort), then `git fetch --depth=1 upstream master` fails
     // because the cwd is not a repository — purely local, no network —

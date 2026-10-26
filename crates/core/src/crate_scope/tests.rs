@@ -582,6 +582,12 @@ const ROOT_SCOPE_BODIES: &[(&str, &str, &str, &str)] = &[
     (
         "stage-release/src/publisher.rs",
         "GithubReleasePublisher",
+        "missing_rollback_scope",
+        "the preflight's rollback-credential check runs before any tag exists, over the releases the config would make; the repository and token templates name no release, and the gate over a recorded release reads each target inside in_recorded_scope",
+    ),
+    (
+        "stage-release/src/publisher.rs",
+        "GithubReleasePublisher",
         "preflight",
         "checks each release repository's reachability and token before any tag exists; the repository, token and fail_on_error templates name no release",
     ),

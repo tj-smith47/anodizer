@@ -539,16 +539,19 @@ fn release_repo_coords(
 ) -> Option<(String, String, String)> {
     let release = crate_cfg.release.as_ref()?;
     let (repo_cfg, base) = if let Some(gh) = release.github.as_ref() {
-        (gh, "https://github.com")
+        (
+            gh,
+            anodizer_core::github_host::web_base(ctx.config.github_urls.as_ref()),
+        )
     } else if let Some(gl) = release.gitlab.as_ref() {
-        (gl, "https://gitlab.com")
+        (gl, "https://gitlab.com".to_string())
     } else {
-        (release.gitea.as_ref()?, "https://gitea.com")
+        (release.gitea.as_ref()?, "https://gitea.com".to_string())
     };
     let owner = ctx.render_template(&repo_cfg.owner).ok()?;
     let repo = ctx.render_template(&repo_cfg.name).ok()?;
     if owner.is_empty() || repo.is_empty() {
         return None;
     }
-    Some((owner, repo, base.to_string()))
+    Some((owner, repo, base))
 }

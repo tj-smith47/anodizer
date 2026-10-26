@@ -103,7 +103,7 @@ where
     missing.sort();
     let summary = missing
         .iter()
-        .map(|p| p.display().to_string())
+        .map(|p| anodizer_core::path_util::display_path(p))
         .collect::<Vec<_>>()
         .join(", ");
     anyhow::bail!(

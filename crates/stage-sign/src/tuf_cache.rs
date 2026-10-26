@@ -148,7 +148,7 @@ fn canonical_cache_dir(cache_dir: &Path) -> Result<PathBuf> {
             anodizer_core::path_util::display_path(cache_dir)
         )
     })?;
-    std::fs::canonicalize(cache_dir).with_context(|| {
+    anodizer_core::path_util::canonicalize(cache_dir).with_context(|| {
         format!(
             "resolving sigstore TUF cache dir {}",
             anodizer_core::path_util::display_path(cache_dir)
@@ -381,7 +381,10 @@ mod tests {
             1,
             "one store spelled two ways must be one root: {roots:?}"
         );
-        assert_eq!(roots[0], std::fs::canonicalize(&root).unwrap());
+        assert_eq!(
+            roots[0],
+            anodizer_core::path_util::canonicalize(&root).unwrap()
+        );
 
         let log = StageLogger::new("sign", anodizer_core::log::Verbosity::Normal);
         let locks = keyless_cosign_host_locks(&[&plain, &indirect], &env, &log);
@@ -405,7 +408,9 @@ mod tests {
 
         let lock = keyless_cosign_host_lock(&config_env, &MapEnvSource::new(), &log)
             .expect("the spelled root resolves and locks");
-        let canonical_sentinel = std::fs::canonicalize(&root).unwrap().join(LOCK_SENTINEL);
+        let canonical_sentinel = anodizer_core::path_util::canonicalize(&root)
+            .unwrap()
+            .join(LOCK_SENTINEL);
         assert_eq!(lock.sentinel(), canonical_sentinel);
         assert!(canonical_sentinel.is_file());
         assert!(!lock.sentinel().components().any(|c| c.as_os_str() == ".."));
@@ -423,7 +428,9 @@ mod tests {
         let spelled = tmp.path().join("sub").join("..").join("root");
         let canonical_sentinel = {
             std::fs::create_dir_all(&root).unwrap();
-            std::fs::canonicalize(&root).unwrap().join(LOCK_SENTINEL)
+            anodizer_core::path_util::canonicalize(&root)
+                .unwrap()
+                .join(LOCK_SENTINEL)
         };
 
         let lock = TufInitLock::acquire(&spelled).expect("acquire through the indirect spelling");

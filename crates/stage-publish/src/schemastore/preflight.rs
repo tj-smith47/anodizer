@@ -115,8 +115,8 @@ fn token_checks(ctx: &Context) -> PreflightCheck {
     let push = crate::publisher_preflight::github_repo_config_check(
         ctx,
         Some(&fork),
+        crate::publisher_preflight::RepoHome::PublicIndex { upstream: None },
         TOKEN_ENV_VAR,
-        None,
         &policy,
     );
     let pr_token = match crate::util::resolve_pr_token(ctx, Some(repo), Some(TOKEN_ENV_VAR)) {
@@ -132,7 +132,7 @@ fn token_checks(ctx: &Context) -> PreflightCheck {
         deadline: ctx.retry_deadline(),
         strict: ctx.preflight_is_strict(),
     };
-    let base = anodizer_core::http::github_api_base(ctx.env_source());
+    let base = anodizer_core::github_host::public_index_api_base(ctx.env_source());
     push.merge(
         crate::publisher_preflight::github_pull_request_repo_check_at(
             &format!("{base}/repos/{UPSTREAM_OWNER}/{UPSTREAM_REPO}"),

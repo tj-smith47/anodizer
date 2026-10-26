@@ -127,6 +127,40 @@ fn a_test_reaching_a_registry_is_reported_and_a_bounded_one_is_not() {
     assert_eq!(code, 1, "{out}");
 }
 
+/// A test helper carrying an entry's name makes every call of it read as a
+/// call of the entry, so such a name could never be registered; the audit
+/// refuses the helper by name. A `#[cfg(test)]` build of the entry itself,
+/// marked `live-host-entry:`, sends the same request and is no shadow.
+#[test]
+fn a_test_helper_named_like_an_entry_point_is_refused() {
+    // live-host-ok: the entry is named inside a fixture string; nothing is called
+    let dir = TempDir::new().expect("tempdir");
+    // The item keyword is passed in, so the shared scanner's body splitter
+    // does not read the fixture's second item as a function of this file.
+    let body = format!(
+        "fn publish_to_chocolatey(cfg: &str) -> String {{\n    cfg.to_string()\n}}\n\n\
+         // live-host-entry: a test build of the entry point; it sends the same requests\n\
+         #[cfg(test)]\n\
+         pub(crate) {} publish_to_cloudsmith() {{}}\n",
+        "fn"
+    );
+    let path = dir.path().join("crates/demo/src/tests.rs");
+    std::fs::create_dir_all(path.parent().unwrap()).expect("fixture dir");
+    std::fs::write(&path, body).expect("fixture file");
+    let (code, out) = run_audit("audit-test-live-host.sh", dir.path());
+
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("ENTRY NAME SHADOWED BY A TEST HELPER"),
+        "{out}"
+    );
+    assert_eq!(
+        hits(&out),
+        vec!["crates/demo/src/tests.rs:1: publish_to_chocolatey".to_string()],
+        "{out}"
+    );
+}
+
 const PROSE_VOICE_RS: &str = include_str!("fixtures/audit_scripts/prose_voice.rs.txt");
 const PROSE_VOICE_SH: &str = include_str!("fixtures/audit_scripts/prose_voice.sh.txt");
 const PROSE_VOICE_YML: &str = include_str!("fixtures/audit_scripts/prose_voice.yml.txt");

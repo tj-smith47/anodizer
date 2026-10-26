@@ -1756,7 +1756,7 @@ fn a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refu
             .collect();
     assert_eq!(
         quoted.len(),
-        5,
+        6,
         "the errors the monorepo page quotes: {quoted:?}"
     );
     let refused = |workspaces: bool, args: &[&str]| -> Vec<String> {

@@ -103,11 +103,7 @@ pub(crate) fn run_github_backend(
 
     // Extract github_urls config for GitHub Enterprise support.
     let github_urls = ctx.config.github_urls.clone();
-    // Default download URL to "https://github.com".
-    let gh_download_base = github_urls
-        .as_ref()
-        .and_then(|u| u.download.clone())
-        .unwrap_or_else(|| "https://github.com".to_string());
+    let gh_download_base = anodizer_core::github_host::web_base(github_urls.as_ref());
 
     // Resolve the user-configurable retry policy once. Every retriable
     // octocrab call site below threads this through the shared
@@ -136,7 +132,13 @@ pub(crate) fn run_github_backend(
         let rate_limit_client = rate_limit_client()?;
 
         // Proactive rate limit check before draft search/release operations.
-        check_github_rate_limit_with_env(&rate_limit_client, &token_str, 10, env_source).await;
+        check_github_rate_limit_with_env(
+            &rate_limit_client,
+            &token_str,
+            10,
+            github_urls.as_ref(),
+            env_source,
+        ).await;
 
         // Cleanup is unconditional on the NEW release's draft flag: a leftover
         // draft is stale state to remove whether the upcoming release publishes
@@ -215,7 +217,13 @@ pub(crate) fn run_github_backend(
         } else {
             // For new releases, check if a release exists for mode != "replace".
             if release_mode != "replace" {
-                check_github_rate_limit_with_env(&rate_limit_client, &token_str, 10, env_source)
+                check_github_rate_limit_with_env(
+            &rate_limit_client,
+            &token_str,
+            10,
+            github_urls.as_ref(),
+            env_source,
+        )
                     .await;
                 // Look up an existing release by tag through the shared retry
                 // helper so a transient 5xx / 429 / transport failure retries
@@ -349,7 +357,13 @@ pub(crate) fn run_github_backend(
         });
 
         // Rate limit check before release create/update API call.
-        check_github_rate_limit_with_env(&rate_limit_client, &token_str, 10, env_source).await;
+        check_github_rate_limit_with_env(
+            &rate_limit_client,
+            &token_str,
+            10,
+            github_urls.as_ref(),
+            env_source,
+        ).await;
 
         // True when this invocation merely re-touches a release that is
         // already live (not a draft) — the publish-pipeline pass that runs
@@ -579,6 +593,7 @@ pub(crate) fn run_github_backend(
                 retry_after: retry_after_capture.clone(),
                 token: token_str.clone(),
                 rate_limit_client: (*rate_limit_client).clone(),
+                github_urls: github_urls.clone(),
                 env_source: Arc::clone(&env_source_arc),
                 log: log.clone(),
             });
@@ -593,7 +608,13 @@ pub(crate) fn run_github_backend(
         // un-draft the release now that all assets are uploaded.
         if !user_wants_draft {
             // Rate limit check before publish (un-draft) PATCH.
-            check_github_rate_limit_with_env(&rate_limit_client, &token_str, 10, env_source).await;
+            check_github_rate_limit_with_env(
+            &rate_limit_client,
+            &token_str,
+            10,
+            github_urls.as_ref(),
+            env_source,
+        ).await;
             let publish_route = format!(
                 "/repos/{}/{}/releases/{}",
                 github.owner, github.name, release_id_raw

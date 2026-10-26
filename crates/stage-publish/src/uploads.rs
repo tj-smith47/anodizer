@@ -913,7 +913,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
     /// the file's directory with the same credential succeeds.
     fn missing_rollback_scope_for(
         &self,
-        ctx: &Context,
+        ctx: &mut Context,
         evidence: &anodizer_core::PublishEvidence,
     ) -> Option<&'static str> {
         if self.retain_on_rollback() {
@@ -3070,12 +3070,12 @@ mod live_http_tests {
                 "the record names the user the upload authenticated as"
             );
             assert_eq!(p.missing_rollback_scope(&ctx), None);
-            assert_eq!(p.missing_rollback_scope_for(&ctx, &evidence), None);
+            assert_eq!(p.missing_rollback_scope_for(&mut ctx, &evidence), None);
 
             if authenticated {
                 ctx.set_env_source(MapEnvSource::new());
                 assert_eq!(
-                    p.missing_rollback_scope_for(&ctx, &evidence),
+                    p.missing_rollback_scope_for(&mut ctx, &evidence),
                     Some("UPLOAD_<NAME>_SECRET delete"),
                 );
                 let err = p
@@ -3093,7 +3093,7 @@ mod live_http_tests {
                 let mut old = targets.clone();
                 old[0].auth_used = None;
                 legacy.extra = crate::artifactory::encode_artifactory_targets(&old);
-                assert_eq!(p.missing_rollback_scope_for(&ctx, &legacy), None);
+                assert_eq!(p.missing_rollback_scope_for(&mut ctx, &legacy), None);
                 ctx.set_env_source(creds());
             }
             p.rollback(&mut ctx, &evidence)
@@ -3229,7 +3229,7 @@ mod live_http_tests {
                 "{kind}: the record holds no header value"
             );
             assert_eq!(
-                p.missing_rollback_scope_for(&ctx, &evidence),
+                p.missing_rollback_scope_for(&mut ctx, &evidence),
                 None,
                 "{kind}"
             );

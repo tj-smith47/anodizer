@@ -95,7 +95,11 @@ pub(super) fn record_tap_push(
 ) {
     ctx.record_committed_work(homebrew_evidence(vec![HomebrewTarget {
         target,
-        repo_url: format!("https://github.com/{repo_owner}/{repo_name}.git"),
+        repo_url: anodizer_core::github_host::clone_url(
+            ctx.config.github_urls.as_ref(),
+            repo_owner,
+            repo_name,
+        ),
         branch: branch.map(str::to_string),
         token_env_var: Some("HOMEBREW_TAP_TOKEN".to_string()),
         commit: Some(commit.to_string()),
@@ -374,6 +378,10 @@ pub(crate) fn build_homebrew_crate_reconcile_target(
 
     Ok(Some(crate::util::PrReconcileTarget {
         publisher: HomebrewPublisher::PUBLISHER_NAME.into(),
+        api_base: anodizer_core::github_host::api_base(
+            ctx.config.github_urls.as_ref(),
+            ctx.env_source(),
+        ),
         title: super::publish_formula::publish::pr_title(&package, cask_name.as_deref(), &version),
         upstream_owner,
         upstream_repo,
@@ -451,6 +459,10 @@ fn cask_reconcile_target(
     let version = ctx.version();
     Ok(Some(crate::util::PrReconcileTarget {
         publisher: HomebrewPublisher::PUBLISHER_NAME.into(),
+        api_base: anodizer_core::github_host::api_base(
+            ctx.config.github_urls.as_ref(),
+            ctx.env_source(),
+        ),
         title: super::publish_top::cask_pr_title(&package, &version),
         upstream_owner,
         upstream_repo,
@@ -475,6 +487,27 @@ impl anodizer_core::Publisher for HomebrewPublisher {
 
     fn rollback_scope_needed(&self) -> Option<&'static str> {
         Self::ROLLBACK_SCOPE
+    }
+
+    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+        crate::scope::missing_unless_every_resolves(
+            self,
+            active_tap_repositories(ctx)
+                .into_iter()
+                .map(|repo| crate::util::resolve_repo_token(ctx, repo, Some(TAP_TOKEN_ENV_VAR))),
+        )
+    }
+
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        let unique = dedup_homebrew_targets(&decode_homebrew_targets(&evidence.extra));
+        crate::scope::missing_unless_any_resolves(
+            self,
+            crate::util::token_revert_credentials(ctx, &unique, &rollback_repositories(ctx)),
+        )
     }
 
     fn skips_on_nightly(&self) -> bool {
@@ -767,26 +800,13 @@ impl anodizer_core::Publisher for HomebrewPublisher {
     ) -> anyhow::Result<()> {
         let targets = decode_homebrew_targets(&evidence.extra);
         let unique = dedup_homebrew_targets(&targets);
-        let universe = ctx.config.crate_universe();
-        let formulae = universe
-            .iter()
-            .filter_map(|c| c.publish.as_ref()?.homebrew.as_ref()?.repository.as_ref());
-        let crate_casks = universe
-            .iter()
-            .filter_map(|c| super::CrateCask::of(c.publish.as_ref()?)?.repository());
-        let casks = ctx
-            .config
-            .homebrew_casks
-            .iter()
-            .flatten()
-            .filter_map(|c| c.repository.as_ref());
-        let repos: Vec<_> = formulae.chain(crate_casks).chain(casks).collect();
+        let repos = rollback_repositories(ctx);
         crate::util::run_token_revert_rollback(
             ctx,
             &unique,
             &repos,
             "homebrew",
-            "HOMEBREW_TAP_TOKEN",
+            TAP_TOKEN_ENV_VAR,
             "tap clone targets",
             "tap",
         )
@@ -802,9 +822,9 @@ impl anodizer_core::Publisher for HomebrewPublisher {
         // two universes, both probed against the same tap token.
         let formulae = crate::publisher_preflight::for_each_active_github_repo(
             ctx,
+            crate::publisher_preflight::RepoHome::configured(ctx),
             &policy,
             "HOMEBREW_TAP_TOKEN",
-            None,
             ctx.config
                 .crate_universe()
                 .into_iter()
@@ -814,9 +834,9 @@ impl anodizer_core::Publisher for HomebrewPublisher {
         );
         let crate_casks = crate::publisher_preflight::for_each_active_github_repo(
             ctx,
+            crate::publisher_preflight::RepoHome::configured(ctx),
             &policy,
             "HOMEBREW_TAP_TOKEN",
-            None,
             ctx.config
                 .crate_universe()
                 .into_iter()
@@ -827,9 +847,9 @@ impl anodizer_core::Publisher for HomebrewPublisher {
         );
         let casks = crate::publisher_preflight::for_each_active_github_repo(
             ctx,
+            crate::publisher_preflight::RepoHome::configured(ctx),
             &policy,
             "HOMEBREW_TAP_TOKEN",
-            None,
             ctx.config.homebrew_casks.iter().flatten(),
             |cask| {
                 // Casks have no `skip` field; gate on skip_upload + if only.
@@ -845,6 +865,63 @@ impl anodizer_core::Publisher for HomebrewPublisher {
         );
         Ok(formulae.merge(crate_casks).merge(casks))
     }
+}
+
+/// The variable a tap push reads its token from when no `repository.token`
+/// is set.
+const TAP_TOKEN_ENV_VAR: &str = "HOMEBREW_TAP_TOKEN";
+
+/// Every `repository:` block a homebrew rollback may push back to (formula,
+/// crate cask and top-level cask taps); the one that names a recorded tap
+/// supplies its `repository.token`.
+fn rollback_repositories(ctx: &Context) -> Vec<&anodizer_core::config::RepositoryConfig> {
+    let universe = ctx.config.crate_universe();
+    let formulae = universe
+        .iter()
+        .filter_map(|c| c.publish.as_ref()?.homebrew.as_ref()?.repository.as_ref());
+    let crate_casks = universe
+        .iter()
+        .filter_map(|c| super::CrateCask::of(c.publish.as_ref()?)?.repository());
+    let casks = ctx
+        .config
+        .homebrew_casks
+        .iter()
+        .flatten()
+        .filter_map(|c| c.repository.as_ref());
+    formulae.chain(crate_casks).chain(casks).collect()
+}
+
+/// The `repository:` block of every tap an active formula or cask pushes
+/// to, under the gates [`HomebrewPublisher::preflight`] probes with.
+fn active_tap_repositories(ctx: &Context) -> Vec<Option<&anodizer_core::config::RepositoryConfig>> {
+    let universe = ctx.config.crate_universe();
+    let formulae = universe
+        .iter()
+        .filter_map(|c| Some((c, c.publish.as_ref()?.homebrew.as_ref()?)))
+        .filter(|(c, h)| !formula_inactive(ctx, &c.name, h))
+        .map(|(_, h)| h.repository.as_ref());
+    let crate_casks = universe
+        .iter()
+        .filter_map(|c| Some((c.name.as_str(), super::CrateCask::of(c.publish.as_ref()?)?)))
+        .filter(|(name, c)| cask_pushed_alone(ctx, name, c))
+        .filter(|(name, c)| own_tap_cask_active(ctx, name, c))
+        .map(|(_, c)| c.repository());
+    let casks = ctx
+        .config
+        .homebrew_casks
+        .iter()
+        .flatten()
+        .filter(|cask| {
+            !crate::publisher_helpers::top_level_entry_inactive(
+                ctx,
+                cask.ids.as_deref(),
+                None,
+                cask.skip_upload.as_ref(),
+                cask.if_condition.as_deref(),
+            )
+        })
+        .map(|cask| cask.repository.as_ref());
+    formulae.chain(crate_casks).chain(casks).collect()
 }
 
 /// Publish one crate's formula (with a cask that rides its tap commit) and

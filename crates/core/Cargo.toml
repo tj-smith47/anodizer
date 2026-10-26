@@ -52,6 +52,7 @@ blake3.workspace = true
 crc32fast.workspace = true
 md-5.workspace = true
 percent-encoding.workspace = true
+dunce.workspace = true
 reqwest.workspace = true
 # Always-on: `tls::install_default_crypto_provider` sets the process-default
 # rustls provider to `ring` at startup (the binary links two providers; rustls

@@ -4829,7 +4829,7 @@ fn linked_style_renders_markdown_login_link() {
         &grouped,
         "{{ .SHA }} {{ .Message }} ({{ .AuthorUsername }})",
         "git",
-        crate::render::LoginStyle::Linked,
+        crate::render::LoginStyle::Linked(anodizer_core::github_host::GITHUB_WEB),
     );
     assert!(
         md.contains("([@janeroe](https://github.com/janeroe))"),
@@ -4851,7 +4851,12 @@ fn linked_style_unresolved_login_is_byte_identical_name_fallback() {
     commit.author_name = "TJ Smith".into();
     let grouped = vec![GroupedCommits::new("", vec![commit])];
     let fmt = "* {{ .SHA }} {{ .Message }} ({{ .AuthorUsername }})";
-    let linked = render_with_style(&grouped, fmt, "git", crate::render::LoginStyle::Linked);
+    let linked = render_with_style(
+        &grouped,
+        fmt,
+        "git",
+        crate::render::LoginStyle::Linked(anodizer_core::github_host::GITHUB_WEB),
+    );
     let bare = render_with_style(&grouped, fmt, "git", crate::render::LoginStyle::Bare);
     assert_eq!(
         linked, bare,
@@ -4875,7 +4880,12 @@ fn default_scm_format_links_login_in_linked_style() {
     commit.author_email = "octocat@github.com".into();
     commit.login = "octocat".into();
     let grouped = vec![GroupedCommits::new("", vec![commit])];
-    let md = render_with_style(&grouped, "", "github", crate::render::LoginStyle::Linked);
+    let md = render_with_style(
+        &grouped,
+        "",
+        "github",
+        crate::render::LoginStyle::Linked(anodizer_core::github_host::GITHUB_WEB),
+    );
     assert!(
         md.contains("([@octocat](https://github.com/octocat))"),
         "default SCM format must link the login in kac style: {md:?}"
@@ -4897,7 +4907,12 @@ fn at_prefixed_author_username_does_not_double_at() {
         bare.contains("(@octocat)") && !bare.contains("@@"),
         "double @ must collapse: {bare:?}"
     );
-    let linked = render_with_style(&grouped, fmt, "git", crate::render::LoginStyle::Linked);
+    let linked = render_with_style(
+        &grouped,
+        fmt,
+        "git",
+        crate::render::LoginStyle::Linked(anodizer_core::github_host::GITHUB_WEB),
+    );
     assert!(
         linked.contains("([@octocat](https://github.com/octocat))"),
         "collapsed mention must still link in kac style: {linked:?}"
@@ -4921,7 +4936,12 @@ fn coincidental_login_text_in_message_stays_plain() {
     commit.login = "deprecated".into();
     let grouped = vec![GroupedCommits::new("", vec![commit])];
     let fmt = "* {{ .SHA }} {{ .Message }} ({{ .AuthorUsername }})";
-    let linked = render_with_style(&grouped, fmt, "git", crate::render::LoginStyle::Linked);
+    let linked = render_with_style(
+        &grouped,
+        fmt,
+        "git",
+        crate::render::LoginStyle::Linked(anodizer_core::github_host::GITHUB_WEB),
+    );
     let line = linked
         .lines()
         .find(|l| l.contains("remove"))
@@ -4951,7 +4971,7 @@ fn crafted_sentinel_in_message_never_styles_or_leaks() {
     let fmt = "* {{ .SHA }} {{ .Message }} ({{ .AuthorUsername }})";
     for style in [
         crate::render::LoginStyle::Bare,
-        crate::render::LoginStyle::Linked,
+        crate::render::LoginStyle::Linked(anodizer_core::github_host::GITHUB_WEB),
     ] {
         let md = render_with_style(&grouped, fmt, "git", style);
         assert!(!md.contains('\u{1}'), "sentinel leaked: {md:?}");
@@ -4970,7 +4990,7 @@ fn crafted_sentinel_in_message_never_styles_or_leaks() {
     let grouped = vec![GroupedCommits::new("", vec![commit])];
     for style in [
         crate::render::LoginStyle::Bare,
-        crate::render::LoginStyle::Linked,
+        crate::render::LoginStyle::Linked(anodizer_core::github_host::GITHUB_WEB),
     ] {
         let md = render_with_style(&grouped, fmt, "git", style);
         assert!(!md.contains('\u{1}'), "sentinel leaked: {md:?}");

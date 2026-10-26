@@ -68,6 +68,32 @@ fn decode_npm_targets(extra: &anodizer_core::PublishEvidenceExtra) -> Vec<NpmTar
     }
 }
 
+/// The token `npm unpublish` runs with for a package published to
+/// `registry`: the `token` of an `npms:` entry publishing to the same
+/// registry, rendered (a token authenticates to one registry), else the
+/// variable the publish recorded.
+fn rollback_token(
+    ctx: &Context,
+    registry: &anodizer_core::http::RenderedUrl,
+    recorded_var: &str,
+) -> anyhow::Result<Option<String>> {
+    for cfg in ctx.config.npms.iter().flatten() {
+        if cfg.token.is_none() {
+            continue;
+        }
+        if super::manifest::resolve_registry(ctx, cfg)?.as_str() == registry.as_str() {
+            let token = super::auth::resolve_token(ctx, cfg)?;
+            if !token.is_empty() {
+                return Ok(Some(token));
+            }
+        }
+    }
+    Ok(ctx
+        .env_var(recorded_var)
+        .as_deref()
+        .and_then(anodizer_core::git::non_blank_token))
+}
+
 /// Top-level `npms:` entries whose `skip:`/`if:` evaluates active right now.
 /// `npms` is NOT crate-scoped, so this deliberately does not apply
 /// `ctx.options.selected_crates` — mirrors `uploads.rs`'s
@@ -172,8 +198,26 @@ impl anodizer_core::Publisher for NpmPublisher {
         if token_free && super::auth::resolve_oidc_env(ctx).is_some() {
             return None;
         }
-        Self::ROLLBACK_SCOPE
-            .filter(|label| !anodizer_core::rollback_scope_label_available(label, ctx.env_source()))
+        crate::scope::missing_unless_every_resolves(
+            self,
+            active.iter().map(|cfg| {
+                super::auth::resolve_token(ctx, cfg).map(|t| Some(t).filter(|t| !t.is_empty()))
+            }),
+        )
+    }
+
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        crate::scope::missing_unless_any_resolves(
+            self,
+            decode_npm_targets(&evidence.extra).iter().map(|t| {
+                let registry = t.registry_url(ctx.template_vars())?;
+                rollback_token(ctx, &registry, &t.token_env_var)
+            }),
+        )
     }
 
     /// Preflight credentials per active `npms[]` entry, gated on each entry's
@@ -477,7 +521,6 @@ impl anodizer_core::Publisher for NpmPublisher {
         // later run changes, so that version is left in place by design.
         // Every target is attempted, and each one still published for any
         // other reason fails the row.
-        let env = ctx.env_source();
         let mut succeeded = 0usize;
         let mut absent = 0usize;
         let mut outcome = anodizer_core::RollbackOutcome::new("npm");
@@ -493,15 +536,24 @@ impl anodizer_core::Publisher for NpmPublisher {
                     continue;
                 }
             };
-            let token = env
-                .var(&t.token_env_var)
-                .as_deref()
-                .and_then(anodizer_core::git::non_blank_token)
-                .unwrap_or_default();
+            let token = match rollback_token(ctx, &registry, &t.token_env_var) {
+                Ok(token) => token.unwrap_or_default(),
+                Err(e) => {
+                    log.warn(&format!(
+                        "npm rollback of '{}@{}' skipped ({:#}); manually run `{}` within 72h",
+                        t.package,
+                        t.version,
+                        e,
+                        npm_hint("unpublish", &t.package, &t.version, &registry)
+                    ));
+                    outcome.left_in_place(format!("{}@{}", t.package, t.version));
+                    continue;
+                }
+            };
             if token.is_empty() {
                 log.warn(&format!(
-                    "npm rollback of '{}@{}' skipped — env var ${} is unset or blank; \
-                     manually run `{}` within 72h",
+                    "npm rollback of '{}@{}' skipped — no npms[].token for its registry and \
+                     env var ${} is unset or blank; manually run `{}` within 72h",
                     t.package,
                     t.version,
                     t.token_env_var,
@@ -530,6 +582,7 @@ impl anodizer_core::Publisher for NpmPublisher {
             if let Err(e) =
                 super::publish::write_npmrc(cfg_dir.path(), registry.as_str(), &auth, None)
             {
+                // not-a-credential: a file write error, which names the .npmrc path and never its contents
                 log.warn(&format!(
                     "npm rollback of '{}@{}' could not write .npmrc ({:#}); \
                      manual cleanup required",
@@ -582,6 +635,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                     outcome.absence_unproven(format!("{}@{}", t.package, t.version));
                 }
                 Err(e) => {
+                    // not-a-credential: run_npm_unpublish reads the token from the .npmrc file, so its argv and npm's output hold none
                     log.warn(&format!(
                         "failed to unpublish '{}@{}': {:#}",
                         t.package, t.version, e

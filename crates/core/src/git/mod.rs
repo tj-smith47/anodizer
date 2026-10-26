@@ -16,6 +16,7 @@ mod slug;
 mod snapshot_sde;
 mod status;
 mod tags;
+mod tree_guard;
 pub mod worktree;
 
 #[cfg(test)]
@@ -52,8 +53,8 @@ pub use github_api::{
     commit_author_login, commit_author_login_with_binary, create_tag_via_github_api_in,
     credential_fingerprint, draft_listing_fingerprint, gh_api_delete_with_binary, gh_api_get,
     gh_api_get_paginated, gh_api_get_paginated_with_binary, gh_api_get_with_binary,
-    gh_api_get_with_binary_with_env, gh_list_releases_with_binary, gh_stderr_status,
-    github_http_status, github_token_env_hint, non_blank_token, render_secret,
+    gh_api_get_with_binary_with_env, gh_holds_a_login, gh_list_releases_with_binary,
+    gh_stderr_status, github_http_status, github_token_env_hint, non_blank_token, render_secret,
     resolve_github_token, resolve_github_token_with_env, rollback_token_remedy,
 };
 pub use github_probe::{
@@ -97,6 +98,7 @@ pub use tags::{
     render_ignore_patterns, strip_monorepo_prefix, tag_family_glob, tag_family_prefix,
     tag_in_family, tag_in_family_excluding_siblings, tag_points_at_head_in, tag_position_in,
 };
+pub use tree_guard::TreeGuard;
 pub use worktree::Worktree;
 
 /// Config override that keeps a listing subcommand's stdout one record per

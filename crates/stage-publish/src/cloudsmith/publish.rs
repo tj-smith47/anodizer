@@ -720,6 +720,7 @@ pub(crate) fn publish_to_cloudsmith_into(
 /// SkipIdempotent matches (artifact already present with matching md5) are
 /// NOT included in the return — rollback's semantic is "undo what this run
 /// uploaded," and a remote-side hit was put there by an earlier run.
+// live-host-entry: a test build of the entry point; it sends the same requests
 #[cfg(test)]
 pub(crate) fn publish_to_cloudsmith(
     ctx: &Context,

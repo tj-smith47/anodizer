@@ -48,6 +48,18 @@ fn dedup_targets(targets: Vec<SchemastoreTargetSnapshot>) -> Vec<SchemastoreTarg
     out
 }
 
+/// The token each recorded pull request of `evidence` would be closed with,
+/// for the rollback credential gate.
+pub(crate) fn rollback_credentials(
+    ctx: &Context,
+    evidence: &PublishEvidence,
+) -> Vec<anyhow::Result<Option<String>>> {
+    decode_schemastore_targets(&evidence.extra)
+        .iter()
+        .map(|t| rollback_pr_token(ctx, t))
+        .collect()
+}
+
 /// The token a rollback closes the pull request of `t` with: the one the
 /// publish opened it with, read from the one `schemastore.repository` block
 /// through [`crate::util::resolve_pr_token`].
@@ -201,7 +213,10 @@ pub(crate) fn rollback_publish(
         }
 
         for n in pr_numbers {
-            let pr_url = format!("https://github.com/{label}/pull/{n}");
+            let pr_url = format!(
+                "{}/{label}/pull/{n}",
+                anodizer_core::github_host::GITHUB_WEB
+            );
             log.status(&format!("closing schemastore PR {label} ({pr_url})"));
             match crate::util::close_pr_via_api_with_env(
                 &t.upstream_owner,

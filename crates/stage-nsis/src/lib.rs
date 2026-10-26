@@ -70,7 +70,7 @@ pub fn nsis_command(script_path: &str) -> Vec<String> {
 /// symlinks and `.` components) but fails pre-build because the file does not
 /// exist yet, so the cwd-join branch is what fires for a relative input.
 fn absolutize_output_path(path: PathBuf) -> PathBuf {
-    std::fs::canonicalize(&path).unwrap_or_else(|_| {
+    anodizer_core::path_util::canonicalize(&path).unwrap_or_else(|_| {
         if path.is_absolute() {
             path
         } else {

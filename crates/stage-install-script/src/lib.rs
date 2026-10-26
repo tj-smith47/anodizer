@@ -51,9 +51,6 @@ const DEFAULT_FILENAME: &str = "install.sh";
 /// Default install directory when a config sets no `install_dir:`.
 const DEFAULT_INSTALL_DIR: &str = "/usr/local/bin";
 
-/// Default download + REST-API base when a config sets no `base_url:`.
-const DEFAULT_BASE_URL: &str = "https://github.com";
-
 /// The literal the engine bakes into the asset/checksums names in place of the
 /// concrete release version, so the generated script resolves the version at
 /// run time (latest release or a `VERSION=` pin) and substitutes it into
@@ -156,12 +153,10 @@ impl Stage for InstallScriptStage {
                 .clone()
                 .filter(|b| !b.is_empty())
                 .unwrap_or_else(|| vec![project_name.clone()]);
-            let base_url = cfg
-                .base_url
-                .as_deref()
-                .unwrap_or(DEFAULT_BASE_URL)
-                .trim_end_matches('/')
-                .to_string();
+            let base_url = cfg.base_url.as_deref().map_or_else(
+                || anodizer_core::github_host::web_base(ctx.config.github_urls.as_ref()),
+                |b| b.trim_end_matches('/').to_string(),
+            );
             let install_dir = cfg
                 .install_dir
                 .as_deref()

@@ -985,6 +985,6 @@ fn roll_back_one(
     } else {
         Box::new(ArtifactoryPublisher::new())
     };
-    let missing = p.missing_rollback_scope_for(&ctx, &evidence).is_some();
+    let missing = p.missing_rollback_scope_for(&mut ctx, &evidence).is_some();
     (p.rollback(&mut ctx, &evidence), missing)
 }

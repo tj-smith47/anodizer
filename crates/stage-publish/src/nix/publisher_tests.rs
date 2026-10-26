@@ -123,3 +123,16 @@ fn build_nix_reconcile_target_without_a_repository_is_none() {
         "no owner/name means no probe coordinates; run() owns the diagnostics"
     );
 }
+
+#[test]
+fn a_nix_repository_on_an_enterprise_host_is_searched_through_the_configured_api_in_every_config_mode()
+ {
+    use crate::enterprise_host_tests::{ENTERPRISE_API, enterprise_ctx};
+    for mode in anodizer_core::test_helpers::tag_families::SCOPE_MODES {
+        let (_repo, ctx) = enterprise_ctx(mode, |c| {
+            c.publish = nix_crate(&c.name, Some(fork_repo()), None).publish;
+        });
+        let t = nix_target(&ctx, "app").expect("target built");
+        assert_eq!(t.api_base, ENTERPRISE_API, "mode {mode}");
+    }
+}

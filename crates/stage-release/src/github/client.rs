@@ -52,7 +52,7 @@ pub(crate) fn build_octocrab_client(
         api.parse()
             .context("release: invalid github_urls.api URL")?
     } else {
-        "https://api.github.com"
+        anodizer_core::github_host::GITHUB_API
             .parse()
             .unwrap_or_else(|e| panic!("hardcoded URI is valid: {e}"))
     };
@@ -63,7 +63,7 @@ pub(crate) fn build_octocrab_client(
                 .parse()
                 .context("release: invalid github_urls.upload URL")?
         } else {
-            "https://uploads.github.com"
+            anodizer_core::github_host::GITHUB_UPLOADS
                 .parse()
                 .unwrap_or_else(|e| panic!("hardcoded URI is valid: {e}"))
         };

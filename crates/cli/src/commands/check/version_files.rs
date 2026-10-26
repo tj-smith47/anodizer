@@ -203,7 +203,10 @@ fn unit_reference_version(
 /// paths so a `.`-relative unit path and the member's absolute `crate_dir`
 /// resolve to the same location.
 fn member_matches(member: &MemberInfo, unit_dir: &Path) -> bool {
-    match (member.crate_dir.canonicalize(), unit_dir.canonicalize()) {
+    match (
+        anodizer_core::path_util::canonicalize(&member.crate_dir),
+        anodizer_core::path_util::canonicalize(unit_dir),
+    ) {
         (Ok(a), Ok(b)) => a == b,
         // Fall back to a lexical compare when either side can't be canonicalized
         // (e.g. a fixture path that doesn't exist on disk).

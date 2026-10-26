@@ -52,6 +52,8 @@ pub(crate) mod util;
 pub mod winget;
 
 #[cfg(test)]
+mod enterprise_host_tests;
+#[cfg(test)]
 mod entry_gate_run_tests;
 mod poll;
 #[cfg(test)]
@@ -59,6 +61,8 @@ mod publish_pass_tests;
 #[cfg(test)]
 mod registry_versions_tests;
 mod report;
+#[cfg(test)]
+mod rollback_scope_tests;
 #[cfg(test)]
 mod top_level_gate_tests;
 

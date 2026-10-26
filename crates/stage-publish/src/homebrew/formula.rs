@@ -90,6 +90,8 @@ pub struct FormulaOptions<'a> {
     pub homepage: Option<&'a str>,
     /// GitHub owner/name for default homepage fallback (e.g. "owner/repo").
     pub github_slug: Option<String>,
+    /// The configured GitHub hosts the slug lives on; `None` is github.com.
+    pub github_urls: Option<&'a anodizer_core::config::GitHubUrlsConfig>,
     /// Package dependencies.
     pub dependencies: Option<&'a [anodizer_core::config::HomebrewDependency]>,
     /// Conflicting formula names (with optional reason).
@@ -247,7 +249,12 @@ pub fn generate_formula_with_opts(
     let default_homepage = opts
         .github_slug
         .as_deref()
-        .map(|slug| format!("https://github.com/{}", slug))
+        .map(|slug| {
+            format!(
+                "{}/{slug}",
+                anodizer_core::github_host::web_base(opts.github_urls)
+            )
+        })
         .unwrap_or_default();
     let homepage = opts.homepage.unwrap_or(&default_homepage);
     ctx.insert("homepage", homepage);

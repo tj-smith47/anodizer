@@ -279,12 +279,12 @@ pub(crate) fn release_token(
 /// for GitHub, `ANODIZER_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`. A GitLab
 /// or Gitea run token is never sent to GitHub.
 pub(crate) fn release_run_token(ctx: &Context, token_type: ScmTokenType) -> Option<String> {
-    let run = (ctx.token_type == token_type)
-        .then_some(ctx.options.token.as_deref())
-        .flatten();
     match token_type {
-        ScmTokenType::GitHub => git::resolve_github_token_with_env(run, &|k| ctx.env_var(k)),
-        _ => run.and_then(git::non_blank_token),
+        ScmTokenType::GitHub => ctx.github_run_or_env_token(),
+        _ => (ctx.token_type == token_type)
+            .then_some(ctx.options.token.as_deref())
+            .flatten()
+            .and_then(git::non_blank_token),
     }
 }
 

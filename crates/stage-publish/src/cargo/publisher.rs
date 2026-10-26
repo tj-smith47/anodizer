@@ -24,6 +24,19 @@ simple_publisher!(
     Some("CARGO_REGISTRY_TOKEN yank"),
 );
 
+impl CargoPublisher {
+    /// Every active crate publishes under Trusted Publishing and the OIDC
+    /// context is present, so the yank token is issued at rollback time.
+    fn yank_token_issued(&self, ctx: &Context) -> bool {
+        let active = active_cargo_configs(ctx);
+        !active.is_empty()
+            && active
+                .iter()
+                .all(|c| c.resolved_auth() == anodizer_core::config::CargoAuthMode::Oidc)
+            && super::oidc::oidc_context_available(ctx)
+    }
+}
+
 /// Operator-visible start line for the cargo publisher. Worded apart from
 /// [`crate::publisher_helpers::run_start_message`] on purpose: cargo
 /// processes every selected crate with no config-block scan, so
@@ -309,20 +322,41 @@ impl anodizer_core::Publisher for CargoPublisher {
     /// Under Trusted Publishing the yank credential is the token issued
     /// for the publish, kept live for the in-process rollback, so no stored
     /// `CARGO_REGISTRY_TOKEN` is expected while the OIDC context is present.
+    ///
+    /// Otherwise the yank reads every credential cargo itself reads for the
+    /// registry of each configured crate (`yank_credential_reachable`).
     fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
-        if self.retain_on_rollback() {
+        if self.retain_on_rollback() || self.yank_token_issued(ctx) {
             return None;
         }
         let active = active_cargo_configs(ctx);
-        let oidc_only = !active.is_empty()
-            && active
-                .iter()
-                .all(|c| c.resolved_auth() == anodizer_core::config::CargoAuthMode::Oidc);
-        if oidc_only && super::oidc::oidc_context_available(ctx) {
+        let reachable = if active.is_empty() {
+            super::yank_credential::yank_credential_reachable(ctx, None)
+        } else {
+            active.iter().all(|c| {
+                super::yank_credential::yank_credential_reachable(ctx, c.registry.as_deref())
+            })
+        };
+        Self::ROLLBACK_SCOPE.filter(|_| !reachable)
+    }
+
+    /// A recorded run is gated on the registries its yank targets name.
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        let targets = decode_cargo_yank_targets(&evidence.extra);
+        if targets.is_empty() {
+            return self.missing_rollback_scope(ctx);
+        }
+        if self.retain_on_rollback() || self.yank_token_issued(ctx) {
             return None;
         }
-        Self::ROLLBACK_SCOPE
-            .filter(|label| !anodizer_core::rollback_scope_label_available(label, ctx.env_source()))
+        let reachable = targets
+            .iter()
+            .all(|t| super::yank_credential::yank_credential_reachable(ctx, t.registry.as_deref()));
+        Self::ROLLBACK_SCOPE.filter(|_| !reachable)
     }
 
     fn run(&self, ctx: &mut Context) -> anyhow::Result<anodizer_core::PublishEvidence> {

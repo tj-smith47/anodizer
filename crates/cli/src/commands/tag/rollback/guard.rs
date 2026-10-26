@@ -398,10 +398,5 @@ pub(super) fn resolve_dist_dir(
     cwd: &std::path::Path,
     repo_config: &anodizer_core::config::Config,
 ) -> std::path::PathBuf {
-    // The default `./dist` would print as `<cwd>/./dist/run-…` in every
-    // message naming a run directory.
-    cwd.join(&repo_config.dist)
-        .components()
-        .filter(|c| !matches!(c, std::path::Component::CurDir))
-        .collect()
+    anodizer_core::path_util::join_under_root(cwd, &repo_config.dist)
 }

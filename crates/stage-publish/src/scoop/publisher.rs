@@ -64,6 +64,20 @@ pub(crate) fn should_warn_no_eligible(processed: usize, selected_len: usize) -> 
 /// [`anodizer_core::Publisher::preflight`], and
 /// [`anodizer_core::Publisher::config_fully_inactive`] so the active-entry
 /// gate cannot diverge across the three call sites.
+/// The variable a scoop push reads its token from when no
+/// `repository.token` is set.
+const TOKEN_ENV_VAR: &str = "SCOOP_BUCKET_TOKEN";
+
+/// Every `repository:` block a scoop rollback may push back to; the one that
+/// names a recorded bucket supplies its `repository.token`.
+fn rollback_repositories(ctx: &Context) -> Vec<&anodizer_core::config::RepositoryConfig> {
+    ctx.config
+        .crate_universe()
+        .into_iter()
+        .filter_map(|c| c.publish.as_ref()?.scoop.as_ref()?.repository.as_ref())
+        .collect()
+}
+
 fn active_scoop_configs(ctx: &Context) -> Vec<&anodizer_core::config::ScoopConfig> {
     let selected = &ctx.options.selected_crates;
     ctx.config
@@ -120,6 +134,10 @@ pub(crate) fn build_scoop_reconcile_target(
     let version = ctx.version();
     Ok(Some(crate::util::PrReconcileTarget {
         publisher: ScoopPublisher::PUBLISHER_NAME.into(),
+        api_base: anodizer_core::github_host::api_base(
+            ctx.config.github_urls.as_ref(),
+            ctx.env_source(),
+        ),
         title: crate::scoop::publish::pr_title(&package, &version),
         upstream_owner,
         upstream_repo,
@@ -151,6 +169,27 @@ impl anodizer_core::Publisher for ScoopPublisher {
     }
     fn rollback_scope_needed(&self) -> Option<&'static str> {
         Self::ROLLBACK_SCOPE
+    }
+
+    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+        crate::scope::missing_unless_every_resolves(
+            self,
+            active_scoop_configs(ctx).into_iter().map(|cfg| {
+                util::resolve_repo_token(ctx, cfg.repository.as_ref(), Some(TOKEN_ENV_VAR))
+            }),
+        )
+    }
+
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        let unique = dedup_scoop_targets(&decode_scoop_targets(&evidence.extra));
+        crate::scope::missing_unless_any_resolves(
+            self,
+            util::token_revert_credentials(ctx, &unique, &rollback_repositories(ctx)),
+        )
     }
     fn skips_on_nightly(&self) -> bool {
         true
@@ -314,18 +353,13 @@ impl anodizer_core::Publisher for ScoopPublisher {
     ) -> anyhow::Result<()> {
         let targets = decode_scoop_targets(&evidence.extra);
         let unique = dedup_scoop_targets(&targets);
-        let repos: Vec<_> = ctx
-            .config
-            .crate_universe()
-            .into_iter()
-            .filter_map(|c| c.publish.as_ref()?.scoop.as_ref()?.repository.as_ref())
-            .collect();
+        let repos = rollback_repositories(ctx);
         util::run_token_revert_rollback(
             ctx,
             &unique,
             &repos,
             "scoop",
-            "SCOOP_BUCKET_TOKEN",
+            TOKEN_ENV_VAR,
             "bucket clone targets",
             "bucket",
         )
@@ -339,9 +373,9 @@ impl anodizer_core::Publisher for ScoopPublisher {
         let policy = anodizer_core::retry::RetryPolicy::PREFLIGHT;
         Ok(crate::publisher_preflight::for_each_active_github_repo(
             ctx,
+            crate::publisher_preflight::RepoHome::configured(ctx),
             &policy,
             "SCOOP_BUCKET_TOKEN",
-            None,
             active_scoop_configs(ctx).into_iter(),
             |_s| true,
             |s| s.repository.as_ref(),

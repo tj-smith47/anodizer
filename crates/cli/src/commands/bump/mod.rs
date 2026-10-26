@@ -84,9 +84,6 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
         crate::pipeline::emit_config_advisories(cfg, &log);
     }
 
-    // Reject an incoherent flat-aggregate config (members sharing one tag prefix
-    // but disagreeing on `[package].version`) before any work, identically to
-    // `tag` and `changelog`.
     if let Some(ref cfg) = bump_config {
         crate::commands::tag::refuse_a_layout_cargo_refuses(
             &workspace_root,
@@ -101,6 +98,9 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
         bump_workspace.as_ref(),
         "bump",
     )?;
+    // Reject an incoherent flat-aggregate config (members sharing one tag prefix
+    // but disagreeing on `[package].version`) before any work, identically to
+    // `tag` and `changelog`.
     crate::commands::tag::guard_flat_aggregate_coherence(
         bump_config.as_ref(),
         bump_workspace.as_ref(),
@@ -146,19 +146,21 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
         }
     }
 
-    let dep_edits = cargo_edit::apply_plan(&workspace_root, &rows, opts.exact, &log)?;
-
-    if opts.commit {
-        commit_plan(
-            &workspace_root,
-            &rows,
-            &dep_edits,
-            &opts,
-            bump_config.as_ref(),
-            bump_workspace.as_ref(),
-            &log,
-        )?;
-    }
+    crate::commands::tag::guard_the_writeback(&workspace_root, || {
+        let dep_edits = cargo_edit::apply_plan(&workspace_root, &rows, opts.exact, &log)?;
+        if opts.commit {
+            commit_plan(
+                &workspace_root,
+                &rows,
+                &dep_edits,
+                &opts,
+                bump_config.as_ref(),
+                bump_workspace.as_ref(),
+                &log,
+            )?;
+        }
+        Ok(())
+    })?;
 
     log.status(&format!(
         "bumped {}",

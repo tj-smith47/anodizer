@@ -183,8 +183,8 @@ pub(crate) fn resolve_download_url(
         )
     });
     Ok(format!(
-        "https://github.com/{}/{}/archive/refs/tags/{}.tar.gz",
-        owner, repo, tag
+        "{}/archive/refs/tags/{tag}.tar.gz",
+        anodizer_core::github_host::repo_url(ctx.config.github_urls.as_ref(), &owner, &repo)
     ))
 }
 

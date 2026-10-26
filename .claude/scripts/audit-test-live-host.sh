@@ -56,8 +56,8 @@ declare -A HOST_CONST_ENTRY=(
     [COMMUNITY_PUSH_SOURCE]='publish_to_chocolatey'
     [CURRENT_SCHEMA_URL]='-'
     [DEFAULT_BASE_URL]='-'
-    [DEFAULT_GITEA_INSTANCE]='run_gitea_backend'
-    [DEFAULT_GITLAB_API]='run_gitlab_backend delete_forge_release'
+    [DEFAULT_GITEA_INSTANCE]='run_gitea_backend gitea_release_access release_preflight'
+    [DEFAULT_GITLAB_API]='run_gitlab_backend delete_forge_release gitlab_release_access release_preflight'
     [DEFAULT_GITLAB_DOWNLOAD]='-'
     [DEFAULT_GITHUB_SERVER_URL]='-'
     [DEFAULT_KREW_RELEASE_BOT_WEBHOOK_URL]='publish_to_krew'
@@ -66,7 +66,10 @@ declare -A HOST_CONST_ENTRY=(
     [DEFAULT_REGISTRY_URL]='publish_to_mcp'
     [DEFAULT_REPOSITORY]='publish_to_pypi'
     [DEFAULT_TIMESTAMP_URL]='-'
+    [GITHUB_API]='build_octocrab_client check_github_rate_limit_with_sleep close_pr_via_api_with_env create_pr_via_api_with_env fetch_default_branch_with_env github_release_access github_repo_check list_prs_for_head pull_request_token_check repo_push_check close_milestones_with is_plugin_in_krew_index'
     [GITHUB_OIDC_ISSUER]='-'
+    [GITHUB_UPLOADS]='build_octocrab_client run_github_backend'
+    [GITHUB_WEB]='clone_repo maybe_submit_pr_with_env sync_to_upstream'
     [GRAPHQL_URL]='do_mutation'
     [MINT_URL]='mint_trusted_publishing_token revoke_trusted_publishing_token'
     [PUSH_BASE]='publish_to_gemfury'
@@ -77,9 +80,10 @@ declare -A HOST_CONST_ENTRY=(
     [TWITTER_TWEETS_URL]='send_twitter'
 )
 
-# The GitHub API has no constant of its own — octocrab compiles its host in —
-# so its entry points are named directly.
-EXTRA_ENTRIES='close_milestones delete_version publish_to_artifactory publish_to_cargo run_github_backend version_already_published'
+# Entry points whose request reaches a default host through something other
+# than one of the constants above: octocrab's own release calls behind
+# run_github_backend, and the registries whose host a resolver hands over.
+EXTRA_ENTRIES='close_milestones delete_version github_release_access publish_to_artifactory publish_to_cargo release_preflight run_github_backend version_already_published'
 
 # Scan 1: every non-loopback absolute-URL constant declared in production must
 # have a row above. The URL is read off the CODE half, so a URL inside a
@@ -146,6 +150,47 @@ if [[ ${#FILES[@]} -eq 0 ]]; then
     echo "audit-test-live-host: no network entry-point call sites found."
     exit 0
 fi
+
+# Scan 3: an entry name is matched by name alone, so a test-context function
+# of the same name (a fixture helper `gitlab(…)`) would make every call of the
+# helper read as a call of the entry. Such a name cannot be registered without
+# flagging tests that reach nothing, which is how a request path came to be
+# left out of the table; the entry takes a name no test helper carries.
+# A test build of the entry itself (a `#[cfg(test)]` wrapper that sends the
+# same request) carries `// live-host-entry: <why>` in the run above it.
+run_scanner shadowed -v ENTRY_RE="$ENTRY_RE" \
+    -f "$LIB_DIR/rust-lex.awk" -f "$LIB_DIR/test-regions.awk" -f - "${FILES[@]}" <<'AWK'
+    FNR == 1 { whole_file_is_test = is_test_file(FILENAME); marked = 0 }
+    {
+        code = strip_code($0)
+        if (comment_part($0) ~ /live-host-entry:/) marked = 1
+        is_fn = (code ~ ("(^|[^A-Za-z0-9_])fn[ \t]+(" ENTRY_RE ")[ \t]*[(<]"))
+        was_marked = marked
+        # The marker covers the attribute/comment run above one fn.
+        if (is_fn || (code !~ /^[ \t]*(#\[.*)?$/)) marked = 0
+        if (!(whole_file_is_test || in_test_region)) next
+        if (!is_fn || was_marked) next
+        name = code
+        sub(/^.*(^|[^A-Za-z0-9_])fn[ \t]+/, "", name)
+        sub(/[^A-Za-z0-9_].*$/, "", name)
+        printf("%s:%d: %s\n", FILENAME, FNR, name)
+    }
+AWK
+
+if [[ -n "$shadowed" ]]; then
+    echo "ENTRY NAME SHADOWED BY A TEST HELPER — a call of the helper reads as a call of the entry."
+    echo
+    echo "$shadowed"
+    echo
+    echo "Each function above is test code with the name of a network entry point in"
+    echo "audit-test-live-host.sh's table. Scan 2 matches calls by name, so the tests"
+    echo "calling the helper are judged as if they drove the entry."
+    echo
+    echo "Fix: rename the helper, or give the entry point a name of its own and"
+    echo "register that name in the table."
+    exit 1
+fi
+
 
 # One function body at a time: a `fn` in test context buffers its lines until
 # its brace block closes. Depth is counted on `strip_code` output so a brace

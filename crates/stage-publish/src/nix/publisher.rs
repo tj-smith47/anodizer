@@ -97,6 +97,20 @@ pub(crate) fn should_warn_no_eligible(processed: usize, selected_len: usize) -> 
 /// [`anodizer_core::Publisher::preflight`], and
 /// [`anodizer_core::Publisher::config_fully_inactive`] so the active-entry
 /// gate cannot diverge across the four call sites.
+/// The variable a nix push reads its token from when no
+/// `repository.token` is set.
+const TOKEN_ENV_VAR: &str = "NIX_PKGS_TOKEN";
+
+/// Every `repository:` block a nix rollback may push back to; the one that
+/// names a recorded overlay supplies its `repository.token`.
+fn rollback_repositories(ctx: &Context) -> Vec<&anodizer_core::config::RepositoryConfig> {
+    ctx.config
+        .crate_universe()
+        .into_iter()
+        .filter_map(|c| c.publish.as_ref()?.nix.as_ref()?.repository.as_ref())
+        .collect()
+}
+
 fn active_nix_configs(ctx: &Context) -> Vec<&anodizer_core::config::NixConfig> {
     let selected = &ctx.options.selected_crates;
     ctx.config
@@ -161,6 +175,10 @@ pub(crate) fn build_nix_reconcile_target(
     let version = ctx.version();
     Ok(Some(crate::util::PrReconcileTarget {
         publisher: NixPublisher::PUBLISHER_NAME.into(),
+        api_base: anodizer_core::github_host::api_base(
+            ctx.config.github_urls.as_ref(),
+            ctx.env_source(),
+        ),
         title: crate::nix::publish::build::pr_title(&name, &version),
         upstream_owner,
         upstream_repo,
@@ -192,6 +210,27 @@ impl anodizer_core::Publisher for NixPublisher {
     }
     fn rollback_scope_needed(&self) -> Option<&'static str> {
         Self::ROLLBACK_SCOPE
+    }
+
+    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+        crate::scope::missing_unless_every_resolves(
+            self,
+            active_nix_configs(ctx).into_iter().map(|cfg| {
+                crate::util::resolve_repo_token(ctx, cfg.repository.as_ref(), Some(TOKEN_ENV_VAR))
+            }),
+        )
+    }
+
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        let unique = dedup_nix_targets(&decode_nix_targets(&evidence.extra));
+        crate::scope::missing_unless_any_resolves(
+            self,
+            crate::util::token_revert_credentials(ctx, &unique, &rollback_repositories(ctx)),
+        )
     }
     fn skips_on_nightly(&self) -> bool {
         true
@@ -396,18 +435,13 @@ impl anodizer_core::Publisher for NixPublisher {
     ) -> anyhow::Result<()> {
         let targets = decode_nix_targets(&evidence.extra);
         let unique = dedup_nix_targets(&targets);
-        let repos: Vec<_> = ctx
-            .config
-            .crate_universe()
-            .into_iter()
-            .filter_map(|c| c.publish.as_ref()?.nix.as_ref()?.repository.as_ref())
-            .collect();
+        let repos = rollback_repositories(ctx);
         crate::util::run_token_revert_rollback(
             ctx,
             &unique,
             &repos,
             "nix",
-            "NIX_PKGS_TOKEN",
+            TOKEN_ENV_VAR,
             "overlay clone targets",
             "overlay",
         )
@@ -421,9 +455,9 @@ impl anodizer_core::Publisher for NixPublisher {
         let policy = anodizer_core::retry::RetryPolicy::PREFLIGHT;
         Ok(crate::publisher_preflight::for_each_active_github_repo(
             ctx,
+            crate::publisher_preflight::RepoHome::configured(ctx),
             &policy,
             "NIX_PKGS_TOKEN",
-            None,
             active_nix_configs(ctx).into_iter(),
             |_n| true,
             |n| n.repository.as_ref(),

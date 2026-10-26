@@ -578,7 +578,8 @@ fn probe_mount_strategy(probe_image: &str) -> MountStrategy {
     if std::fs::write(&sentinel, token).is_err() {
         return MountStrategy::Copy;
     }
-    let abs = std::fs::canonicalize(&sentinel).unwrap_or_else(|_| sentinel.clone());
+    let abs =
+        anodizer_core::path_util::canonicalize(&sentinel).unwrap_or_else(|_| sentinel.clone());
     let mut argv = vec!["run".to_string(), "--rm".to_string()];
     // Pin the probe to the host platform: a prior cross-arch pull may have
     // re-tagged the shared image tag to a foreign variant, and an unpinned

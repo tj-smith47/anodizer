@@ -1107,10 +1107,9 @@ fn deselected_publisher_contributes_no_state_probe_entry() {
 //
 // These tests resolve rollback-scope token availability
 // (CARGO_REGISTRY_TOKEN, GITHUB_TOKEN, ANODIZER_GITHUB_TOKEN) through
-// the Context's injected `EnvSource` (`scope_available_with_env`), so
-// they inject or omit tokens via a `MapEnvSource` installed with
-// `ctx.set_env_source(..)` rather than mutating process-wide env. No
-// shared-lock serialization is needed.
+// the Context's injected `EnvSource` (`rollback_scope_label_available`),
+// so they inject or omit tokens through a `MapEnvSource` installed with
+// `ctx.set_env_source(..)` and need no shared-lock serialization.
 
 /// Build a Context where a single crate has `publish.cargo`
 /// configured. Used by the rollback-scope tests below; the

@@ -9,6 +9,8 @@ pub(crate) struct ManifestOptions<'a> {
     pub(crate) homepage: Option<&'a str>,
     /// GitHub owner/name for default homepage fallback (e.g. "owner/repo").
     pub(crate) github_slug: Option<String>,
+    /// The configured GitHub hosts the slug lives on; `None` is github.com.
+    pub(crate) github_urls: Option<&'a anodizer_core::config::GitHubUrlsConfig>,
     /// Data paths persisted between updates.
     pub(crate) persist: Option<&'a [String]>,
     /// Application dependencies.
@@ -372,11 +374,12 @@ pub(crate) fn generate_manifest_with_opts(
     opts: &ManifestOptions<'_>,
 ) -> Result<String> {
     // Homepage: explicit > GitHub owner/repo > bare name fallback.
+    let web = anodizer_core::github_host::web_base(opts.github_urls);
     let default_homepage = opts
         .github_slug
         .as_deref()
-        .map(|slug| format!("https://github.com/{}", slug))
-        .unwrap_or_else(|| format!("https://github.com/{}", name));
+        .map(|slug| format!("{web}/{slug}"))
+        .unwrap_or_else(|| format!("{web}/{name}"));
     let homepage = opts.homepage.unwrap_or(&default_homepage);
 
     // Scoop bin entry: use explicit binary names when provided, otherwise

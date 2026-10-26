@@ -269,7 +269,7 @@ fn close_milestones_with(
                         // `github_urls.api` on GHES, else the shared resolver — a
                         // hardcoded github.com would close (or 404 on) the wrong
                         // host's milestone.
-                        let api_base = anodizer_core::http::github_api_base_with_config(
+                        let api_base = anodizer_core::github_host::api_base(
                             ctx.config.github_urls.as_ref(),
                             ctx.env_source(),
                         );
@@ -424,7 +424,7 @@ fn resolve_milestone_repo(
 ///
 /// `api_base` is the resolved GitHub REST base (no trailing slash) — the
 /// caller routes it through
-/// [`anodizer_core::http::github_api_base_with_config`] so GHES releases
+/// [`anodizer_core::github_host::api_base`] so GHES releases
 /// close milestones on the configured host.
 #[allow(clippy::too_many_arguments)]
 fn close_milestone_github(
@@ -1822,7 +1822,7 @@ mod tests {
         });
         let env = anodizer_core::MapEnvSource::new()
             .with("ANODIZER_GITHUB_API_BASE", format!("http://{addr}"));
-        let api_base = anodizer_core::http::github_api_base_with_config(None, &env);
+        let api_base = anodizer_core::github_host::api_base(None, &env);
 
         let rt = dummy_rt();
         let outcome = close_milestone_github(

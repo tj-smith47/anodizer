@@ -41,7 +41,7 @@ pub fn display_under_root(root: &Path, path: &Path) -> String {
     // `/private/var`) strips under neither spelling alone.
     let relative = match path.strip_prefix(root) {
         Ok(relative) => relative.to_path_buf(),
-        Err(_) => std::fs::canonicalize(root)
+        Err(_) => crate::path_util::canonicalize(root)
             .ok()
             .and_then(|real_root| path.strip_prefix(real_root).ok().map(Path::to_path_buf))
             .unwrap_or_else(|| path.to_path_buf()),
@@ -108,6 +108,38 @@ pub fn absolute_from_caller(path: &Path) -> PathBuf {
     absolute
 }
 
+/// `written`, a path the config wrote, joined under the project root `root`
+/// with its `.` components dropped. When `root` is the directory the run
+/// reads its config from and the run was started there, the joined path is
+/// remembered with its relative spelling, so a message prints `dist/run-x`
+/// rather than the absolute path; from any other directory it prints whole.
+/// An absolute `written` is returned unchanged and prints whole.
+///
+/// ```
+/// let p = anodizer_core::path_util::join_under_root(std::path::Path::new("/work/repo"), std::path::Path::new("./dist"));
+/// assert_eq!(p, std::path::Path::new("/work/repo/dist"));
+/// ```
+pub fn join_under_root(root: &Path, written: &Path) -> PathBuf {
+    let without_dots = |p: &Path| -> PathBuf {
+        p.components()
+            .filter(|c| !matches!(c, std::path::Component::CurDir))
+            .collect()
+    };
+    let joined = without_dots(&root.join(written));
+    let is_run_root = run_root().is_some_and(|run| {
+        run == root || matches!((canonicalize(run), canonicalize(root)), (Ok(a), Ok(b)) if a == b)
+    });
+    if written.is_relative() && is_run_root && entered_elsewhere().is_none() {
+        let shown = without_dots(written);
+        if !shown.as_os_str().is_empty()
+            && let Ok(mut typed) = TYPED.lock()
+        {
+            typed.push((joined.clone(), shown.into_os_string()));
+        }
+    }
+    joined
+}
+
 /// Every path [`absolute_from_caller`] made, beside the text it was typed as.
 static TYPED: std::sync::Mutex<Vec<(PathBuf, std::ffi::OsString)>> =
     std::sync::Mutex::new(Vec::new());
@@ -130,27 +162,46 @@ fn typed_spelling(path: &Path) -> Option<String> {
         .max_by_key(|(len, _, _)| *len)
         .map(|(_, written, rest)| {
             let mut shown = written.to_string_lossy().into_owned();
-            shown.push_str(&String::from_utf8_lossy(rest));
+            let rest = in_separator_of(&shown, &String::from_utf8_lossy(rest));
+            shown.push_str(&rest);
             shown
         })
 }
 
 /// A path made by [`absolute_from_caller`], printed as the operator typed it:
 /// the typed text exactly (`./o/../x`, `out/`, `out\`, an absolute path),
-/// followed by whatever the run joined under it. Any other path prints
-/// relative to the directory the command was started from when it lies under
-/// it, whole otherwise.
+/// followed by whatever the run joined under it, in the separator the typed
+/// text used. Any other absolute path prints whole: a dist the config wrote
+/// as `/work/out` reads `/work/out/...` from every directory.
 pub fn display_as_typed(path: &Path) -> String {
-    if let Some(shown) = typed_spelling(path) {
-        return shown;
+    typed_spelling(path).unwrap_or_else(|| path.display().to_string())
+}
+
+/// `rest`, the part of a path a run joined under the text `written`, in the
+/// separator `written` starts with. On Windows `Path::join` adds `\`, so `./dist`
+/// joined with `app.zip` reads `./dist\app.zip`; a config or a flag spelled
+/// with `/` keeps `/` throughout.
+fn in_separator_of(written: &str, rest: &str) -> String {
+    let first_separator = written.chars().find(|c| matches!(c, '/' | '\\'));
+    if cfg!(windows) && first_separator == Some('/') {
+        rest.replace('\\', "/")
+    } else {
+        rest.to_string()
     }
-    caller_dir()
-        .and_then(|dir| path.strip_prefix(dir).ok())
-        .filter(|rest| !rest.as_os_str().is_empty())
-        .map_or_else(
-            || path.display().to_string(),
-            |rest| rest.display().to_string(),
-        )
+}
+
+/// [`std::fs::canonicalize`] with the Windows verbatim prefix (`\\?\C:\`)
+/// dropped wherever the plain spelling names the same file
+/// ([`dunce::canonicalize`]). A verbatim path printed in a message is not
+/// the path the operator typed, and cargo handed one names every member
+/// with the prefix too. Every canonical path anodizer makes comes from here.
+///
+/// ```
+/// let here = anodizer_core::path_util::canonicalize(std::path::Path::new(".")).unwrap();
+/// assert!(!here.display().to_string().starts_with(r"\\?\"));
+/// ```
+pub fn canonicalize<P: AsRef<Path>>(path: P) -> std::io::Result<PathBuf> {
+    dunce::canonicalize(path)
 }
 
 /// `path` with its `.` and `..` components resolved by text: `a/./b/../c`
@@ -185,10 +236,27 @@ fn entered_elsewhere() -> Option<&'static Path> {
     let entered = ENTERED_DIR.get()?;
     let caller = caller_dir()?;
     let same = |a: &Path, b: &Path| {
-        a == b
-            || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+        a == b || matches!((canonicalize(a), canonicalize(b)), (Ok(x), Ok(y)) if x == y)
     };
     (!same(entered, caller)).then_some(entered.as_path())
+}
+
+/// The directory the run reads its config from: the one a `-f` run entered,
+/// else the one it was started in.
+fn run_root() -> Option<&'static Path> {
+    ENTERED_DIR.get().map(PathBuf::as_path).or_else(caller_dir)
+}
+
+/// An absolute path anodizer resolved on its own (a manifest cargo named, a
+/// canonical path), printed under the directory the run reads its config
+/// from: [`display_in_project`] with that directory as the root, so a path
+/// in the project reads relative from the config's directory and absolute
+/// from anywhere else, and a path outside it reads absolute.
+pub fn display_resolved(path: &Path) -> String {
+    match run_root() {
+        Some(root) => display_in_project(root, path),
+        None => display_path(path),
+    }
 }
 
 /// A path printed in a message, spelled so the operator can find it from
@@ -219,7 +287,10 @@ pub fn display_path(path: &Path) -> String {
                 .collect();
             joined.display().to_string()
         }
-        None => path.display().to_string(),
+        None => {
+            let shown = path.display().to_string();
+            in_separator_of(&shown, &shown)
+        }
     }
 }
 
@@ -317,19 +388,18 @@ mod tests {
     /// argument).
     const MESSAGE_OPENER: &str = r"\.(?:status|verbose|warn|error|context|with_context)\(|\b(?:bail|anyhow|ensure|panic|format)!\(";
 
-    /// Each `.display()` printed in a message of `text` (see
-    /// [`MESSAGE_OPENER`]), by its receiver. A message spells a path through
-    /// [`display_path`] (or [`display_in_project`]), which return a `String`,
-    /// so a `.display()` left in one is a `Path` printed raw or another type's
-    /// own `display` (`RenderedUrl`), which [`NOT_A_PATH`] names.
-    fn raw_path_prints(text: &str) -> Vec<String> {
-        use crate::test_helpers::test_sources::{cached_regex, literal_spans, without_comments};
-        let code = without_comments(text);
-        let literals = literal_spans(&code);
+    /// The byte ranges of `code` (comments already left out) that a message
+    /// prints (see [`MESSAGE_OPENER`]), each from its opener to its closing
+    /// bracket.
+    fn message_spans(
+        code: &str,
+        literals: &[std::ops::Range<usize>],
+    ) -> Vec<std::ops::Range<usize>> {
+        use crate::test_helpers::test_sources::cached_regex;
         let literal_at = |i: usize| literals.iter().find(|r| r.contains(&i)).cloned();
         let bytes = code.as_bytes();
-        let mut found = std::collections::BTreeMap::new();
-        for opener in cached_regex(MESSAGE_OPENER).find_iter(&code) {
+        let mut spans = Vec::new();
+        for opener in cached_regex(MESSAGE_OPENER).find_iter(code) {
             if literal_at(opener.start()).is_some() {
                 continue;
             }
@@ -351,20 +421,118 @@ mod tests {
                     b')' | b']' | b'}' => depth -= 1,
                     _ => {}
                 }
-                if code[i..].starts_with(".display()") {
-                    found.entry(i).or_insert_with(|| receiver(&code, i));
-                }
                 i += 1;
+            }
+            spans.push(opener.start()..i);
+        }
+        spans
+    }
+
+    /// Each `.display()` printed in a message of `text` (see
+    /// [`MESSAGE_OPENER`]), by its receiver, and each `display_under_root(`
+    /// call there, which spells a git pathspec and never a message. A
+    /// message spells a path through [`display_path`] (or
+    /// [`display_in_project`]), which return a `String`, so a `.display()`
+    /// left in one is a `Path` printed raw or another type's own `display`
+    /// (`RenderedUrl`), which [`NOT_A_PATH`] names.
+    fn raw_path_prints(text: &str) -> Vec<String> {
+        use crate::test_helpers::test_sources::{literal_spans, without_comments};
+        let code = without_comments(text);
+        let literals = literal_spans(&code);
+        let in_literal = |i: usize| literals.iter().any(|r| r.contains(&i));
+        let mut found = std::collections::BTreeMap::new();
+        for span in message_spans(&code, &literals) {
+            for needle in [".display()", "display_under_root("] {
+                for (at, _) in code[span.clone()].match_indices(needle) {
+                    let at = span.start + at;
+                    if in_literal(at) {
+                        continue;
+                    }
+                    found.entry(at).or_insert_with(|| match needle {
+                        ".display()" => receiver(&code, at),
+                        _ => "display_under_root(..)".to_string(),
+                    });
+                }
             }
         }
         found.into_values().collect()
+    }
+
+    /// Each name a function body binds from a `.display()` (`let s =
+    /// p.display().to_string();`, `let s = format!("{}", p.display());`) or
+    /// fills with one (`names.push(p.display().to_string())`, `.insert(`,
+    /// `.extend(`), that a later message of the same body prints, as
+    /// `name (from receiver)`. A name is printed when it stands as a word in
+    /// the message's code or as `{name}` / `{name:…}` in its literal.
+    fn bound_path_prints(body: &str) -> Vec<String> {
+        use crate::test_helpers::test_sources::{cached_regex, literal_spans, without_comments};
+        let code = without_comments(body);
+        let literals = literal_spans(&code);
+        let in_literal = |i: usize| literals.iter().any(|r| r.contains(&i));
+        let binders = cached_regex(
+            r"\blet\s+(?:mut\s+)?([a-z_][a-z0-9_]*)\b[^=;]*=|\b([a-z_][a-z0-9_]*)\s*\.\s*(?:push|insert|extend)\(",
+        );
+        let spans = message_spans(&code, &literals);
+        let mut found = Vec::new();
+        for bind in binders.captures_iter(&code) {
+            let whole = bind.get(0).unwrap();
+            if in_literal(whole.start()) {
+                continue;
+            }
+            let name = bind.get(1).or_else(|| bind.get(2)).unwrap().as_str();
+            // The bound value runs to the `;` that ends its statement at its
+            // own depth.
+            let (mut i, mut depth) = (whole.end(), 0isize);
+            let bytes = code.as_bytes();
+            while i < bytes.len() {
+                if let Some(lit) = literals.iter().find(|r| r.contains(&i)) {
+                    i = lit.end;
+                    continue;
+                }
+                match bytes[i] {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth -= 1,
+                    b';' if depth <= 0 => break,
+                    _ => {}
+                }
+                if depth < 0 {
+                    break;
+                }
+                i += 1;
+            }
+            let value = whole.end()..i;
+            let Some(at) = code[value.clone()]
+                .match_indices(".display()")
+                .map(|(at, _)| value.start + at)
+                .find(|&at| !in_literal(at))
+            else {
+                continue;
+            };
+            let word = cached_regex(format!(r"\b{name}\b"));
+            let captured = cached_regex(format!(r"\{{{name}[}}:]"));
+            let printed = spans
+                .iter()
+                .filter(|span| span.start >= i && !span.contains(&value.start))
+                .any(|span| {
+                    word.find_iter(&code[span.clone()])
+                        .any(|m| !in_literal(span.start + m.start()))
+                        || captured.is_match(&code[span.clone()])
+                });
+            if printed {
+                found.push(format!("{name} (from {})", receiver(&code, at)));
+            }
+        }
+        found.sort();
+        found.dedup();
+        found
     }
 
     /// The expression before the `.display()` at `at`: names, paths, fields
     /// and calls with their arguments.
     fn receiver(code: &str, at: usize) -> String {
         let bytes = code.as_bytes();
-        let mut j = at;
+        let end = code[..at].trim_end().len();
+        let mut j = end;
         while j > 0 {
             match bytes[j - 1] {
                 b')' | b']' => {
@@ -387,29 +555,244 @@ mod tests {
                 _ => break,
             }
         }
-        code[j..at].to_string()
+        code[j..end].to_string()
     }
 
-    /// Files whose messages print a `.display()` that is no `Path`: each
-    /// receiver is a `RenderedUrl` (`http/display.rs`), whose `display`
-    /// prints a URL with any secret in it held back. The count is exact, so
-    /// a `Path` printed raw beside them fails.
-    const NOT_A_PATH: &[(&str, usize)] = &[
-        ("crates/stage-blob/src/preflight.rs", 1),
-        ("crates/stage-blob/src/upload.rs", 1),
-        ("crates/stage-publish/src/artifactory/upload.rs", 2),
-        ("crates/stage-publish/src/iru/publish.rs", 4),
-        ("crates/stage-publish/src/iru/publisher.rs", 3),
-        ("crates/stage-publish/src/mcp/auth.rs", 3),
-        ("crates/stage-publish/src/mcp/mod.rs", 6),
-        ("crates/stage-publish/src/mcp/publisher.rs", 2),
-        ("crates/stage-publish/src/npm/auth.rs", 2),
-        ("crates/stage-publish/src/npm/publish.rs", 4),
-        ("crates/stage-publish/src/npm/publisher.rs", 3),
-        ("crates/stage-publish/src/npm/unpublish.rs", 3),
-        ("crates/stage-publish/src/pypi/oidc.rs", 1),
-        ("crates/stage-publish/src/pypi/publisher.rs", 5),
-        ("crates/stage-publish/src/uploads.rs", 2),
+    /// The receivers whose `.display()` a message prints, or whose
+    /// `.display()` a binding holds that a message prints, and that are no
+    /// path the operator looks for on disk: `(file, receiver as the scan
+    /// names it, count in that file, reason)`. The count is exact and an
+    /// entry the scan no longer finds fails, so a `Path` printed raw beside
+    /// them is reported.
+    const NOT_A_PATH: &[(&str, &str, usize, &str)] = &[
+        (
+            "crates/core/src/content_source.rs",
+            "shown (from rendered_url)",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-blob/src/preflight.rs",
+            "ep",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-blob/src/publisher.rs",
+            "shown (from path)",
+            1,
+            "a `<provider>://<bucket>/<key>` object URL the publish evidence records",
+        ),
+        (
+            "crates/stage-blob/src/upload.rs",
+            "e",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-blob/src/upload.rs",
+            "endpoint (from e)",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/artifactory/rollback.rs",
+            "shown (from job.url)",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/artifactory/upload.rs",
+            "shown (from url)",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/artifactory/upload.rs",
+            "target_url",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/artifactory/upload.rs",
+            "url",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/cargo/already_published.rs",
+            "path_str (from path)",
+            1,
+            "an entry's path inside the `.crate` archive",
+        ),
+        (
+            "crates/stage-publish/src/dockerhub/description.rs",
+            "shown (from url)",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/iru/api.rs",
+            "shown (from RenderedUrl::new(url.to_string(), carries_secret))",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/iru/publish.rs",
+            "resolved.url",
+            4,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/iru/publisher.rs",
+            "probe",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/iru/publisher.rs",
+            "resolved.url",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/iru/publisher.rs",
+            "shown (from url)",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/iru/publisher.rs",
+            "url",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/mcp/auth.rs",
+            "exchange_url",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/mcp/auth.rs",
+            "url",
+            2,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/mcp/mod.rs",
+            "publish_url",
+            2,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/mcp/mod.rs",
+            "registry",
+            4,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/mcp/publisher.rs",
+            "patch_url",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/mcp/publisher.rs",
+            "shown (from registry)",
+            2,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/mcp/publisher.rs",
+            "version_url",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/npm/auth.rs",
+            "registry",
+            2,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/npm/promote.rs",
+            "shown (from registry)",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/npm/publish.rs",
+            "registry",
+            4,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/npm/publish.rs",
+            "shown (from registry)",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/npm/publisher.rs",
+            "registry",
+            3,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/npm/unpublish.rs",
+            "registry",
+            3,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/pypi/oidc.rs",
+            "repository",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/pypi/publisher.rs",
+            "anodizer_core::http::RenderedUrl::new(url, repository.carries_secret())",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/pypi/publisher.rs",
+            "repository",
+            4,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/pypi/upload.rs",
+            "shown (from repository)",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/uploads.rs",
+            "shown (from job.url)",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/uploads.rs",
+            "target_url",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/uploads.rs",
+            "url",
+            1,
+            "a `RenderedUrl`, printed with any secret in it held back",
+        ),
+        (
+            "crates/stage-publish/src/util/clone.rs",
+            "path (from key_path)",
+            1,
+            "the key path inside the `ssh -i` command git runs, which needs the absolute path",
+        ),
     ];
 
     #[test]
@@ -436,6 +819,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_path_bound_from_a_display_call_and_printed_later_is_found() {
+        assert_eq!(
+            bound_path_prints(
+                "fn f(p: &Path) { let shown = p.display().to_string(); \
+                 log.warn(&format!(\"cannot read {shown}\")); \
+                 let mut missing = Vec::new(); missing.push(dir.join(\"a\").display().to_string()); \
+                 bail!(\"missing: {}\", missing.join(\", \")); \
+                 let m = format!(\"in {}\", cfg.display()); x.context(m)?; \
+                 let w: String = w.display().to_string(); log.status(&format!(\"{w:>4}\")); }"
+            ),
+            [
+                "m (from cfg)",
+                "missing (from dir.join(\"a\"))",
+                "shown (from p)",
+                "w (from w)",
+            ]
+        );
+        assert!(
+            bound_path_prints(
+                "fn f(p: &Path) { let arg = p.display().to_string(); cmd.arg(&arg); \
+                 let shown = display_path(p); log.warn(&format!(\"cannot read {shown}\")); \
+                 let glob = format!(\"{}/*.bin\", dir.display()); for g in glob::glob(&glob) {} \
+                 log.status(\"arg\"); let unused = q.display().to_string(); }"
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            raw_path_prints(
+                "fn f() { log.status(&format!(\"staged {}\", display_under_root(root, p))); \
+                 git(&[\"add\", &display_under_root(root, p)]); }"
+            ),
+            ["display_under_root(..)"]
+        );
+    }
+
     /// Every message that prints a path spells it through [`display_path`]
     /// (or [`display_in_project`]), so a `-f` run started in another
     /// directory names each one so it can be found from there; a raw
@@ -452,27 +871,37 @@ mod tests {
                 continue;
             }
             through_helper += source.text.matches("display_path(").count();
-            let prints = raw_path_prints(&source.text);
+            let mut prints = raw_path_prints(&source.text);
+            for body in &source.bodies {
+                prints.extend(bound_path_prints(body));
+            }
             if !prints.is_empty() {
                 let key = path.find("crates/").map_or(path.as_str(), |at| &path[at..]);
                 found.insert(key.to_string(), prints);
             }
         }
         let mut problems = Vec::new();
+        let mut counted = std::collections::BTreeMap::<(String, String), usize>::new();
         for (file, prints) in &found {
-            match NOT_A_PATH.iter().find(|(f, _)| f == file) {
-                Some((_, n)) if *n == prints.len() => {}
-                Some((_, n)) => problems.push(format!(
-                    "{file}: {} `.display()` in messages, NOT_A_PATH says {n}: {}",
-                    prints.len(),
-                    prints.join(", ")
-                )),
-                None => problems.push(format!("{file}: {}", prints.join(", "))),
+            for print in prints {
+                *counted.entry((file.clone(), print.clone())).or_default() += 1;
             }
         }
-        for (file, _) in NOT_A_PATH {
-            if !found.contains_key(*file) {
-                problems.push(format!("{file}: stale NOT_A_PATH entry"));
+        for ((file, print), n) in &counted {
+            match NOT_A_PATH
+                .iter()
+                .find(|(f, r, _, _)| f == file && r == print)
+            {
+                Some((_, _, listed, _)) if listed == n => {}
+                Some((_, _, listed, _)) => problems.push(format!(
+                    "{file}: `{print}` printed {n} times, NOT_A_PATH says {listed}"
+                )),
+                None => problems.push(format!("{file}: {print} ({n})")),
+            }
+        }
+        for (file, receiver, _, _) in NOT_A_PATH {
+            if !counted.contains_key(&(file.to_string(), receiver.to_string())) {
+                problems.push(format!("{file}: stale NOT_A_PATH entry `{receiver}`"));
             }
         }
         assert!(
@@ -483,6 +912,67 @@ mod tests {
         assert!(
             through_helper >= 500,
             "only {through_helper} prints go through display_path; the scan read too little"
+        );
+    }
+
+    /// The spellings of a canonicalize other than [`canonicalize`] in `text`
+    /// (comments and literals left out): `std::fs::canonicalize(`,
+    /// `fs::canonicalize(`, `.canonicalize()` and `dunce::canonicalize(`,
+    /// any path before them.
+    fn other_canonicalize_calls(text: &str) -> Vec<String> {
+        use crate::test_helpers::test_sources::{cached_regex, without_comments_or_literals};
+        let code = without_comments_or_literals(text);
+        cached_regex(r"\b(?:fs|dunce)::canonicalize\s*\(|\.canonicalize\s*\(\s*\)")
+            .find_iter(&code)
+            .map(|m| m.as_str().split_whitespace().collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_canonicalize_outside_the_helper_is_found_in_every_spelling() {
+        assert_eq!(
+            other_canonicalize_calls(
+                "fn f(p: &Path) { let a = std::fs::canonicalize(p); let b = p.canonicalize(); \
+                 let c = dunce::canonicalize(p); let d = fs::canonicalize ( p ); }"
+            ),
+            [
+                "fs::canonicalize(",
+                ".canonicalize()",
+                "dunce::canonicalize(",
+                "fs::canonicalize(",
+            ]
+        );
+        assert!(
+            other_canonicalize_calls(
+                "fn f(p: &Path) { let a = crate::path_util::canonicalize(p); \
+                 let b = canonicalize(p); // std::fs::canonicalize(p)\n \
+                 let s = \"p.canonicalize()\"; }"
+            )
+            .is_empty()
+        );
+    }
+
+    /// Every canonical path production code makes comes from [`canonicalize`],
+    /// so none carries the Windows verbatim prefix into a message or a
+    /// comparison; the helper's own `dunce` call is the one exception.
+    #[test]
+    fn every_production_canonicalize_goes_through_the_helper() {
+        let mut found = Vec::new();
+        for source in crate::test_helpers::test_sources::production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            if path.contains("/test_helpers/") || path.contains("crates/xtask/") {
+                continue;
+            }
+            let calls = other_canonicalize_calls(&source.text);
+            let allowed = usize::from(path.ends_with("crates/core/src/path_util.rs"));
+            if calls.len() != allowed {
+                found.push(format!("{path}: {}", calls.join(", ")));
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "canonicalize through anodizer_core::path_util::canonicalize:\n{}",
+            found.join("\n")
         );
     }
 
@@ -523,6 +1013,29 @@ mod tests {
         assert_eq!(
             display_as_typed(&absolute_from_caller(Path::new("win-slash/"))),
             "win-slash/"
+        );
+    }
+
+    /// On Windows a path the config or a flag wrote with `/` keeps `/` in
+    /// what the run joins under it, and a canonical path carries no `\\?\`
+    /// verbatim prefix.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_keeps_the_slash_written_and_drops_the_verbatim_prefix() {
+        assert_eq!(
+            display_path(&Path::new("./dist").join("app.zip")),
+            "./dist/app.zip"
+        );
+        let typed = absolute_from_caller(Path::new("win-joined/"));
+        assert_eq!(
+            display_as_typed(&typed.join("sub").join("report.json")),
+            "win-joined/sub/report.json"
+        );
+        let canonical = canonicalize(std::env::current_dir().unwrap()).unwrap();
+        assert!(
+            !canonical.display().to_string().starts_with(r"\\?\"),
+            "{}",
+            canonical.display()
         );
     }
 

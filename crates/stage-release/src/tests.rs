@@ -3475,6 +3475,7 @@ fn with_tokio<F: FnOnce()>(f: F) {
 
 #[test]
 fn test_build_octocrab_client_default_no_github_urls() {
+    // live-host-ok: the client is built and never asked anything, so no request leaves the process.
     // When github_urls is None, build_octocrab_client should succeed
     // with standard GitHub.com endpoints.
     with_tokio(|| {
@@ -3539,6 +3540,7 @@ fn test_build_octocrab_client_with_skip_tls_verify() {
 
 #[test]
 fn test_build_octocrab_client_invalid_api_url_errors() {
+    // live-host-ok: the build is refused before any client exists, so nothing is sent.
     with_tokio(|| {
         let urls = Some(GitHubUrlsConfig {
             api: Some("not a valid url \x00".to_string()),

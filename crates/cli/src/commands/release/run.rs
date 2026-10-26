@@ -570,7 +570,7 @@ pub(super) fn refuse_a_tag_the_inherited_version_does_not_carry(
         if same {
             continue;
         }
-        let manifests = anodizer_core::config::InheritedManifests::of(&crate_dir);
+        let manifests = anodizer_core::config::InheritedManifests::of(&root, &crate_dir);
         let siblings = crate::commands::tag::repo_shape::inheriting_crates_outside(
             &ctx.config,
             &root,

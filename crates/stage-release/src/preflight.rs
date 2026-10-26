@@ -53,9 +53,9 @@ pub fn release_preflight(ctx: &Context) -> PreflightCheck {
         return blocked;
     }
     blocked.merge(match ctx.token_type {
-        ScmTokenType::GitHub => github(ctx, targets),
-        ScmTokenType::GitLab => gitlab(ctx, targets),
-        ScmTokenType::Gitea => gitea(ctx, targets),
+        ScmTokenType::GitHub => github_release_access(ctx, targets),
+        ScmTokenType::GitLab => gitlab_release_access(ctx, targets),
+        ScmTokenType::Gitea => gitea_release_access(ctx, targets),
     })
 }
 
@@ -151,13 +151,11 @@ fn apply_fail_on_error(
     }
 }
 
-fn github(ctx: &Context, targets: Vec<Target<'_>>) -> PreflightCheck {
+fn github_release_access(ctx: &Context, targets: Vec<Target<'_>>) -> PreflightCheck {
     let policy = RetryPolicy::PREFLIGHT;
     let log = ctx.logger("preflight");
-    let base = anodizer_core::http::github_api_base_with_config(
-        ctx.config.github_urls.as_ref(),
-        ctx.env_source(),
-    );
+    let base =
+        anodizer_core::github_host::api_base(ctx.config.github_urls.as_ref(), ctx.env_source());
     // Crates sharing a release repository share one probe; each still applies
     // its own `fail_on_error` to the answer.
     let mut access: HashMap<(String, String, String), PreflightCheck> = HashMap::new();
@@ -298,7 +296,7 @@ fn existing_release_check(
     }
 }
 
-fn gitlab(ctx: &Context, targets: Vec<Target<'_>>) -> PreflightCheck {
+fn gitlab_release_access(ctx: &Context, targets: Vec<Target<'_>>) -> PreflightCheck {
     let urls = ctx.config.gitlab_urls.clone().unwrap_or_default();
     let api = urls
         .api
@@ -379,7 +377,7 @@ fn gitlab_access(project: &str, v: &Value) -> PreflightCheck {
     }
 }
 
-fn gitea(ctx: &Context, targets: Vec<Target<'_>>) -> PreflightCheck {
+fn gitea_release_access(ctx: &Context, targets: Vec<Target<'_>>) -> PreflightCheck {
     let urls = ctx.config.gitea_urls.clone().unwrap_or_default();
     let api = anodizer_core::gitea_url::gitea_api_base(urls.api.as_deref());
     let skip_tls = urls.skip_tls_verify.unwrap_or(false);
@@ -512,7 +510,7 @@ fn forge_probe(
 }
 
 /// Probe `GET {api_base}/repos/{owner}/{repo}` for push access, resolving
-/// the base through [`anodizer_core::http::github_api_base_with_config`] so
+/// the base through [`anodizer_core::github_host::api_base`] so
 /// the probe asks the host the release backend writes to (`github_urls.api`
 /// on GitHub Enterprise Server).
 /// See [`repo_push_check_at`] for the status/permission mapping.
@@ -522,7 +520,7 @@ pub(crate) fn repo_push_check<E: anodizer_core::EnvSource + ?Sized>(
     env: &E,
     log: &anodizer_core::log::StageLogger,
 ) -> PreflightCheck {
-    let base = anodizer_core::http::github_api_base_with_config(github_urls, env);
+    let base = anodizer_core::github_host::api_base(github_urls, env);
     let url = format!("{base}/repos/{}/{}", probe.owner, probe.repo);
     repo_push_check_at(&url, probe, log)
 }
@@ -639,7 +637,7 @@ mod tests {
     #[test]
     fn repo_push_check_resolves_base_from_env_override() {
         use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
-        // The probe must route through the shared github_api_base resolver:
+        // The probe must route through the shared github_host::api_base resolver:
         // the env override sends it to the local responder.
         let (addr, calls) =
             spawn_oneshot_http_responder(vec![http("200 OK", r#"{"permissions":{"push":true}}"#)]);
@@ -796,11 +794,16 @@ mod tests {
             }),
             ..Default::default()
         };
-        let ctx = anodizer_core::test_helpers::TestContextBuilder::new()
+        let mut ctx = anodizer_core::test_helpers::TestContextBuilder::new()
             .sealed_env()
             .crates(vec![crate_cfg])
             .token(Some("ghp_run".into()))
             .build();
+        let dead = anodizer_core::test_helpers::refusing_addr::refusing_addr();
+        ctx.config.github_urls = Some(anodizer_core::config::GitHubUrlsConfig {
+            api: Some(format!("http://{dead}")),
+            ..Default::default()
+        });
         match release_preflight(&ctx) {
             PreflightCheck::Blocker(m) => {
                 assert!(m.contains("release.github.token does not render"), "{m}");

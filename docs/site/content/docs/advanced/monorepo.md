@@ -54,13 +54,15 @@ A config in a crate's own directory whose `Cargo.toml` takes
 move that version: the writeback reads the manifests under the config's
 directory, and the shared field lives above it. `anodizer tag` and
 `anodizer bump` refuse the crate before anything is written, and `anodizer
-check config` warns with the same text, naming both manifests by their path
-from the workspace root:
+check config` warns with the same text. The crate's manifest is named from
+the config's directory, and the workspace manifest above it by its whole
+path (here the Cargo workspace root is `/home/me/work`, the config is in
+`/home/me/work/crates/x`):
 
 ```text
 $ anodizer check config
    • validating configuration
-     Warning cannot tag or bump crate 'x': crates/x/Cargo.toml takes its version from [workspace.package].version (1.0.0) in Cargo.toml through `version.workspace = true`, so a bump of this crate alone cannot change the version cargo builds; write the crate's own `version = "1.0.0"` in crates/x/Cargo.toml
+     Warning cannot tag or bump crate 'x': Cargo.toml takes its version from [workspace.package].version (1.0.0) in /home/me/work/Cargo.toml through `version.workspace = true`, so a bump of this crate alone cannot change the version cargo builds; write the crate's own `version = "1.0.0"` in Cargo.toml
 ```
 
 Move the config to the workspace root, with each crate's `path:` relative to
@@ -112,6 +114,34 @@ See
 for the changelog side, including the flat-aggregate
 [coherence rule](@/docs/more/changelog.md#package-version-agreement-across-members)
 (all members of a shared-prefix list must agree on `[package].version`).
+
+### A layout cargo refuses
+
+The Cargo workspace a crate belongs to is the one `cargo metadata` reads for
+its manifest. When cargo refuses the layout (a `members` entry that names no
+package, a package below a workspace that does not list it, a
+`package.workspace` that names no workspace, an inherited version the root
+does not define), `anodizer tag`, `anodizer bump`, `anodizer release` and
+`anodizer check config` stop before anything is written. The line names the
+manifest, the command to run to see the same answer, and quotes cargo (here a
+lockstep workspace at `/home/me/work/repo` whose `members` lists a `gone`
+directory that does not exist):
+
+```text
+$ anodizer tag
+       Error cannot tag crate 'a'
+  caused by: cargo cannot read the Cargo workspace of a/Cargo.toml (`cargo metadata --no-deps --offline --format-version 1 --manifest-path a/Cargo.toml`):
+error: failed to load manifest for workspace member `/home/me/work/repo/gone`
+referenced by workspace at `/home/me/work/repo/Cargo.toml`
+
+Caused by:
+  failed to read `/home/me/work/repo/gone/Cargo.toml`
+
+Caused by:
+  No such file or directory (os error 2)
+```
+
+Fix the layout until `cargo metadata` reads it, then run the command again.
 
 ## Crate-level defaults
 

@@ -428,17 +428,54 @@ pub(crate) fn reachability_outcome(
     }
 }
 
+/// Where a GitHub-backed publisher's repositories live, which decides the
+/// API host its probes read and the repository its pull request goes to.
+#[derive(Clone, Copy)]
+pub(crate) enum RepoHome<'a> {
+    /// The user's own tap, bucket or overlay, on the host `github_urls.api`
+    /// names (github.com when unset).
+    Configured(Option<&'a anodizer_core::config::GitHubUrlsConfig>),
+    /// A fork of a public index on github.com, whose pull request goes to
+    /// `upstream` unless `pull_request.base` names another repository.
+    PublicIndex {
+        upstream: Option<(&'a str, &'a str)>,
+    },
+}
+
+impl<'a> RepoHome<'a> {
+    /// The user's own repository on the run's configured GitHub host.
+    pub(crate) fn configured(ctx: &'a Context) -> Self {
+        Self::Configured(ctx.config.github_urls.as_ref())
+    }
+
+    /// The API base this home's repositories are read from, through the same
+    /// resolvers the publish path's PR and branch lookups use.
+    fn api_base<E: anodizer_core::EnvSource + ?Sized>(self, env: &E) -> String {
+        match self {
+            Self::Configured(urls) => anodizer_core::github_host::api_base(urls, env),
+            Self::PublicIndex { .. } => anodizer_core::github_host::public_index_api_base(env),
+        }
+    }
+
+    fn default_pr_upstream(self) -> Option<(&'a str, &'a str)> {
+        match self {
+            Self::Configured(_) => None,
+            Self::PublicIndex { upstream } => upstream,
+        }
+    }
+}
+
 /// Probe `GET {api_base}/repos/{owner}/{repo}` to prove the target
-/// index/fork repo exists and `token` can push to it, resolving the base
-/// through [`anodizer_core::http::github_api_base`] — the same resolver the
-/// publish path's PR/branch lookups use, so one override redirects the whole
-/// run. See [`github_repo_check_at`] for the outcome mapping.
+/// index/fork repo exists and `token` can push to it, the base read from
+/// `home` (see [`RepoHome`]). See [`github_repo_check_at`] for the outcome
+/// mapping.
 pub(crate) fn github_repo_check<E: anodizer_core::EnvSource + ?Sized>(
     probe: &GithubRepoProbe<'_>,
+    home: RepoHome<'_>,
     env: &E,
     log: &anodizer_core::log::StageLogger,
 ) -> PreflightCheck {
-    let base = anodizer_core::http::github_api_base(env);
+    let base = home.api_base(env);
     let url = format!("{base}/repos/{}/{}", probe.owner, probe.repo);
     github_repo_check_at(&url, probe, log)
 }
@@ -497,8 +534,8 @@ pub(crate) fn github_repo_check_at(
 pub(crate) fn github_repo_config_check(
     ctx: &Context,
     repo: Option<&anodizer_core::config::RepositoryConfig>,
+    home: RepoHome<'_>,
     preferred_env: &str,
-    default_pr_upstream: Option<(&str, &str)>,
     policy: &RetryPolicy,
 ) -> PreflightCheck {
     // A `git.url` override routes the push over SSH / to a self-hosted GHE
@@ -533,16 +570,17 @@ pub(crate) fn github_repo_config_check(
             deadline: ctx.retry_deadline(),
             strict: ctx.preflight_is_strict(),
         },
+        home,
         ctx.env_source(),
         &ctx.logger("preflight"),
     );
     push.merge(pull_request_token_check(
         ctx,
         repo,
+        home,
         (&owner, &name),
         token.as_deref(),
         preferred_env,
-        default_pr_upstream,
         policy,
     ))
 }
@@ -552,7 +590,7 @@ pub(crate) fn github_repo_config_check(
 ///
 /// The pull request opens when `pull_request.enabled` is true, against
 /// `pull_request.base` (else the fork), or always, against `pull_request.base`
-/// else `default_pr_upstream`, for a publisher that has one (krew, winget).
+/// else the upstream of a [`RepoHome::PublicIndex`] (krew, winget).
 /// Opening a pull request needs read access to that repository, so a
 /// repository the token cannot read is a blocker and push access is not
 /// asked. Nothing is probed when no token resolves (`gh` then opens the pull
@@ -561,16 +599,16 @@ pub(crate) fn github_repo_config_check(
 fn pull_request_token_check(
     ctx: &Context,
     repo: Option<&anodizer_core::config::RepositoryConfig>,
+    home: RepoHome<'_>,
     (fork_owner, fork_name): (&str, &str),
     push_token: Option<&str>,
     preferred_env: &str,
-    default_pr_upstream: Option<(&str, &str)>,
     policy: &RetryPolicy,
 ) -> PreflightCheck {
     let pr_enabled = repo
         .and_then(|r| r.pull_request.as_ref())
         .is_some_and(|pr| pr.enabled == Some(true));
-    let (fallback_owner, fallback_name) = match (pr_enabled, default_pr_upstream) {
+    let (fallback_owner, fallback_name) = match (pr_enabled, home.default_pr_upstream()) {
         (true, _) => (fork_owner, fork_name),
         (false, Some(upstream)) => upstream,
         (false, None) => return PreflightCheck::Pass,
@@ -595,7 +633,7 @@ fn pull_request_token_check(
         deadline: ctx.retry_deadline(),
         strict: ctx.preflight_is_strict(),
     };
-    let base = anodizer_core::http::github_api_base(ctx.env_source());
+    let base = home.api_base(ctx.env_source());
     github_pull_request_repo_check_at(
         &format!("{base}/repos/{owner}/{name}"),
         &probe,
@@ -640,9 +678,9 @@ pub(crate) fn github_pull_request_repo_check_at(
 /// repository coordinates. Inactive entries are skipped without probing.
 pub(crate) fn for_each_active_github_repo<'e, E, G, R>(
     ctx: &Context,
+    home: RepoHome<'_>,
     policy: &RetryPolicy,
     token_env: &str,
-    default_pr_upstream: Option<(&str, &str)>,
     entries: impl Iterator<Item = E>,
     is_active: G,
     repo: R,
@@ -653,7 +691,7 @@ where
     R: Fn(E) -> Option<&'e anodizer_core::config::RepositoryConfig>,
 {
     fold_active_checks(entries, is_active, |entry| {
-        github_repo_config_check(ctx, repo(entry), token_env, default_pr_upstream, policy)
+        github_repo_config_check(ctx, repo(entry), home, token_env, policy)
     })
 }
 
@@ -931,7 +969,7 @@ mod tests {
 
     #[test]
     fn github_repo_check_resolves_base_from_env_override() {
-        // The probe must route through the shared github_api_base resolver:
+        // The probe must route through the shared github_host::api_base resolver:
         // the env override redirects it to the local responder instead of
         // the hardcoded public host.
         let (addr, calls) = spawn_oneshot_http_responder(vec![Box::leak(
@@ -949,6 +987,7 @@ mod tests {
                     deadline: None,
                     strict: false,
                 },
+                RepoHome::Configured(None),
                 &env,
                 anodizer_core::test_helpers::test_logger(),
             ),
@@ -1154,7 +1193,13 @@ mod tests {
         };
         let ctx = anodizer_core::context::Context::test_fixture();
         assert!(matches!(
-            github_repo_config_check(&ctx, Some(&repo), "GITHUB_TOKEN", None, &fast_retry()),
+            github_repo_config_check(
+                &ctx,
+                Some(&repo),
+                RepoHome::Configured(None),
+                "GITHUB_TOKEN",
+                &fast_retry(),
+            ),
             PreflightCheck::Pass
         ));
     }

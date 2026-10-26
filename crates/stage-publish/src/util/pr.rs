@@ -11,7 +11,7 @@
 //! crosses repos.
 
 use anodizer_core::PublisherOutcome;
-use anodizer_core::config::RepositoryConfig;
+use anodizer_core::config::{GitHubUrlsConfig, RepositoryConfig};
 use anodizer_core::log::StageLogger;
 use anodizer_core::retry::{RetryLog, RetryPolicy, RetryStep, retry_steps_sync};
 use anodizer_core::run::run_capture_timeout;
@@ -21,7 +21,6 @@ use std::time::Duration;
 
 use super::branch::fetch_default_branch_with_env;
 use super::cmd::{PushLadder, run_git_in, run_git_in_timeout, run_git_push_retrying};
-use anodizer_core::http::github_api_base;
 
 /// Wall-clock bound on `gh pr create` — a lightweight PR submission against the
 /// GitHub API. A hung API call would otherwise hang the release with no
@@ -185,6 +184,9 @@ pub(crate) struct PrSpec<'a> {
 pub(crate) struct Upstream<'a> {
     pub owner: &'a str,
     pub name: &'a str,
+    /// The configured GitHub hosts the upstream lives on; `None` is
+    /// github.com.
+    pub github_urls: Option<&'a GitHubUrlsConfig>,
 }
 
 pub(crate) use super::pr_submission::{PrSubmission, pull_request_url_in};
@@ -203,12 +205,14 @@ pub(crate) use super::pr_submission::{PrSubmission, pull_request_url_in};
 /// silent failures as `succeeded`.
 fn create_pr_via_gh_cli(
     repo_path: &Path,
-    upstream_repo: &str,
+    upstream: (&str, Option<&GitHubUrlsConfig>),
     spec: &PrSpec<'_>,
     token: Option<&str>,
     label: &str,
     log: &StageLogger,
 ) -> PrSubmission {
+    let (upstream_repo, github_urls) = upstream;
+    let gh = anodizer_core::git::GhCli::for_urls(Path::new("gh"), github_urls);
     let PrSpec {
         title,
         body,
@@ -271,7 +275,7 @@ fn create_pr_via_gh_cli(
             // `GH_TOKEN` outranks gh's own stored login and `GITHUB_TOKEN`, so
             // the token the config chose for the pull request is the one gh
             // authenticates with.
-            let mut gh_cmd = anodizer_core::git::gh_command(Path::new("gh"), token);
+            let mut gh_cmd = anodizer_core::git::gh_command(&gh, token);
             gh_cmd.current_dir(repo_path).args(&args);
             let child_log = log.with_child_env(&gh_cmd);
             let pr_result = run_capture_timeout(
@@ -426,7 +430,11 @@ fn create_pr_via_api_with_env<E: EnvSource + ?Sized>(
     log: &StageLogger,
     env: &E,
 ) -> PrSubmission {
-    let Upstream { owner, name } = *upstream;
+    let Upstream {
+        owner,
+        name,
+        github_urls,
+    } = *upstream;
     let PrSpec {
         title,
         body,
@@ -435,7 +443,7 @@ fn create_pr_via_api_with_env<E: EnvSource + ?Sized>(
         draft,
         update_existing_pr,
     } = *spec;
-    let base = github_api_base(env);
+    let base = anodizer_core::github_host::api_base(github_urls, env);
     let url = format!("{base}/repos/{owner}/{name}/pulls");
     let payload = serde_json::json!({
         "title": title, "head": head, "base": base_branch, "body": body, "draft": draft,
@@ -512,6 +520,11 @@ pub(crate) struct PrOrigin<'a> {
     pub branch_name: &'a str,
     /// When true, force-push to an existing PR branch rather than skipping.
     pub update_existing_pr: bool,
+    /// The configured GitHub hosts (`github_urls:`) the fork and its
+    /// upstream live on: a tap, bucket or nix repository of the user's own.
+    /// `None` is github.com, for an index whose upstream is a public
+    /// github.com project.
+    pub github_urls: Option<&'a GitHubUrlsConfig>,
 }
 
 /// Resolve the `(owner, repo)` a PR-mode publisher submits AGAINST:
@@ -549,6 +562,8 @@ pub(crate) fn resolve_upstream_coords(
 pub(crate) struct PrReconcileTarget {
     /// Publisher name, used only to label the probe's log lines and errors.
     pub publisher: String,
+    /// The API base the upstream lives on ([`crate::preflight::OpenPrQuery::api_base`]).
+    pub api_base: String,
     /// The EXACT pull-request title this publisher's submitter would open
     /// for `package` at `version`. Source it by calling the submitter's own
     /// title-building code rather than re-deriving the format here: a probe
@@ -586,6 +601,7 @@ pub(crate) fn reconcile_open_prs(
     for t in targets {
         let query = OpenPrQuery {
             publisher: &t.publisher,
+            api_base: &t.api_base,
             expect_title: Some(&t.title),
             upstream_owner: &t.upstream_owner,
             upstream_repo: &t.upstream_repo,
@@ -699,6 +715,7 @@ pub(crate) fn maybe_submit_pr_with_env<E: EnvSource + ?Sized>(
         repo_name,
         branch_name,
         update_existing_pr,
+        github_urls,
     } = *origin;
     let pr_cfg = match repo.and_then(|r| r.pull_request.as_ref()) {
         Some(pr) if pr.enabled == Some(true) => pr,
@@ -729,10 +746,8 @@ pub(crate) fn maybe_submit_pr_with_env<E: EnvSource + ?Sized>(
     // Fork sync: when the PR targets a different upstream repository, sync first.
     let is_cross_repo = upstream_owner != repo_owner || upstream_name != repo_name;
     if is_cross_repo {
-        let upstream_url = format!(
-            "https://github.com/{}/{}.git",
-            upstream_owner, upstream_name
-        );
+        let upstream_url =
+            anodizer_core::github_host::clone_url(github_urls, upstream_owner, upstream_name);
         sync_fork(repo_path, &upstream_url, &base_branch, label, log);
         if let Err(e) = run_git_push_retrying(
             repo_path,
@@ -763,6 +778,7 @@ pub(crate) fn maybe_submit_pr_with_env<E: EnvSource + ?Sized>(
     let upstream = Upstream {
         owner: upstream_owner,
         name: upstream_name,
+        github_urls,
     };
 
     // PR creation: try gh CLI first, fall back to GitHub API.
@@ -770,7 +786,7 @@ pub(crate) fn maybe_submit_pr_with_env<E: EnvSource + ?Sized>(
         match classify_pr_transport(gh_is_available(log), token.is_some()) {
             PrTransport::GhCli => create_pr_via_gh_cli(
                 repo_path,
-                &upstream_slug,
+                (&upstream_slug, github_urls),
                 &spec,
                 token.as_deref(),
                 label,
@@ -846,6 +862,10 @@ pub(crate) struct SubmitPrOpts {
 ///
 /// Falls back to the GitHub REST API when `gh` is unavailable and a token
 /// can be resolved from the environment.
+///
+/// The upstream is a public index on github.com (krew-index, winget-pkgs,
+/// SchemaStore), so the default-branch lookup and the API fallback ask
+/// github.com's API whatever `github_urls:` names.
 ///
 /// Returns `Some(PublisherOutcome::PendingValidation)` when the PR
 /// already exists and could not be updated, or `Some(Failed(msg))` when
@@ -928,7 +948,7 @@ pub(crate) fn submit_pr_via_gh_with_opts_with_env<E: EnvSource + ?Sized>(
     match classify_pr_transport(gh_is_available(log), token.is_some()) {
         PrTransport::GhCli => create_pr_via_gh_cli(
             repo_path,
-            upstream_repo,
+            (upstream_repo, None),
             &spec,
             token.as_deref(),
             label,
@@ -939,7 +959,11 @@ pub(crate) fn submit_pr_via_gh_with_opts_with_env<E: EnvSource + ?Sized>(
                 .as_deref()
                 .expect("classified Api implies token present");
             if let Some((owner, name)) = upstream_repo.split_once('/') {
-                let upstream = Upstream { owner, name };
+                let upstream = Upstream {
+                    owner,
+                    name,
+                    github_urls: None,
+                };
                 create_pr_via_api_with_env(&upstream, &spec, tok, label, log, env)
             } else {
                 let msg = format!(
@@ -1011,6 +1035,7 @@ mod tests {
             repo_name: "fork-repo",
             branch_name: "release/v1.2.3",
             update_existing_pr: false,
+            github_urls: None,
         }
     }
 
@@ -1294,6 +1319,7 @@ mod tests {
         let upstream = Upstream {
             owner: "o",
             name: "n",
+            github_urls: None,
         };
         let submission =
             create_pr_via_api_with_env(&upstream, &spec(false), "tok", "label", &log, &env);
@@ -1319,6 +1345,7 @@ mod tests {
         let upstream = Upstream {
             owner: "o",
             name: "n",
+            github_urls: None,
         };
         let submission =
             create_pr_via_api_with_env(&upstream, &spec(false), "tok", "label", &log, &env);
@@ -1378,7 +1405,8 @@ mod tests {
                 .exit(0)
                 .install();
             let _guard = tools.activate();
-            let submission = create_pr_via_gh_cli(work.path(), "o/n", &spec, None, "label", &log);
+            let submission =
+                create_pr_via_gh_cli(work.path(), ("o/n", None), &spec, None, "label", &log);
             assert!(submission.outcome.is_none(), "gh exit 0 is a success");
             assert_eq!(
                 submission.url.as_deref(),
@@ -1395,7 +1423,8 @@ mod tests {
                 )
                 .install();
             let _guard = tools.activate();
-            let submission = create_pr_via_gh_cli(work.path(), "o/n", &spec, None, "label", &log);
+            let submission =
+                create_pr_via_gh_cli(work.path(), ("o/n", None), &spec, None, "label", &log);
             assert!(
                 matches!(
                     submission.outcome,
@@ -1429,6 +1458,7 @@ mod tests {
         let upstream = Upstream {
             owner: "o",
             name: "n",
+            github_urls: None,
         };
         let outcome =
             create_pr_via_api_with_env(&upstream, &spec(false), "tok", "label", &log, &env).outcome;
@@ -1457,6 +1487,7 @@ mod tests {
         let upstream = Upstream {
             owner: "o",
             name: "n",
+            github_urls: None,
         };
         let outcome =
             create_pr_via_api_with_env(&upstream, &spec(true), "tok", "label", &log, &env).outcome;
@@ -1483,6 +1514,7 @@ mod tests {
         let upstream = Upstream {
             owner: "o",
             name: "n",
+            github_urls: None,
         };
         let outcome =
             create_pr_via_api_with_env(&upstream, &spec(false), "tok", "label", &log, &env).outcome;
@@ -1509,6 +1541,7 @@ mod tests {
         let upstream = Upstream {
             owner: "o",
             name: "n",
+            github_urls: None,
         };
         let outcome =
             create_pr_via_api_with_env(&upstream, &spec(false), "tok", "label", &log, &env).outcome;
@@ -1533,6 +1566,7 @@ mod tests {
         let upstream = Upstream {
             owner: "o",
             name: "n",
+            github_urls: None,
         };
         let outcome =
             create_pr_via_api_with_env(&upstream, &spec(false), "tok", "label", &log, &env).outcome;
@@ -1550,6 +1584,7 @@ mod tests {
         let upstream = Upstream {
             owner: "o",
             name: "n",
+            github_urls: None,
         };
         let outcome =
             create_pr_via_api_with_env(&upstream, &spec(false), "tok", "label", &log, &env).outcome;
@@ -1575,6 +1610,7 @@ mod tests {
         let upstream = Upstream {
             owner: "o",
             name: "n",
+            github_urls: None,
         };
         let outcome =
             create_pr_via_api_with_env(&upstream, &spec(false), "tok", "label", &log, &env).outcome;
@@ -1596,6 +1632,7 @@ mod tests {
         let upstream = Upstream {
             owner: "o",
             name: "n",
+            github_urls: None,
         };
         let outcome =
             create_pr_via_api_with_env(&upstream, &spec(false), "tok", "label", &log, &env).outcome;
@@ -1628,6 +1665,7 @@ mod tests {
             repo_name: "fork-repo",
             branch_name: "release/v1.2.3",
             update_existing_pr: true,
+            github_urls: None,
         };
         let outcome = maybe_submit_pr(
             Path::new("/nonexistent/should-never-be-touched"),
@@ -1924,6 +1962,7 @@ mod tests {
             repo_name: "fork-repo",
             branch_name: "release/v9.9.9",
             update_existing_pr: false,
+            github_urls: None,
         };
 
         let env = MapEnvSource::new().with("ANODIZER_GITHUB_API_BASE", format!("http://{addr}"));
@@ -2017,6 +2056,7 @@ mod tests {
             repo_name: "fork-repo",
             branch_name: "release/v8.8.8",
             update_existing_pr: false,
+            github_urls: None,
         };
         let env = MapEnvSource::new().with("ANODIZER_GITHUB_API_BASE", format!("http://{addr}"));
         let outcome = maybe_submit_pr_with_env(
@@ -2052,6 +2092,71 @@ mod tests {
         let entries = req_log.lock().unwrap();
         assert_eq!(entries.len(), 1, "same-repo PR must still POST a create");
         assert_eq!(entries[0].path, "/repos/fork-owner/fork-repo/pulls");
+        drop(work);
+    }
+
+    /// A pull request on a GitHub Enterprise host is opened through the
+    /// configured `github_urls.api`, ahead of `ANODIZER_GITHUB_API_BASE`.
+    #[cfg(unix)]
+    #[test]
+    #[serial(path_env)]
+    fn a_pull_request_on_an_enterprise_host_is_opened_through_the_configured_api() {
+        let (_tools, _guard) = gh_absent_path();
+        let (_origin_url, _bare, work) = init_origin_with_work();
+        git_ok(work.path(), &["checkout", "-b", "release/v8.8.8"]);
+        write_commit(work.path(), "manifest.rb", "formula\n", "add manifest");
+
+        let (addr, req_log) = spawn_scripted_responder(vec![ScriptedRoute {
+            method: "POST",
+            path_pattern: "/api/v3/repos/fork-owner/fork-repo/pulls",
+            response: "HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\n{}",
+            times: Some(1),
+        }]);
+        let urls = anodizer_core::config::GitHubUrlsConfig {
+            api: Some(format!("http://{addr}/api/v3")),
+            ..Default::default()
+        };
+        let repo = RepositoryConfig {
+            owner: Some("fork-owner".into()),
+            name: Some("fork-repo".into()),
+            token: Some("ghp_test".into()),
+            pull_request: Some(PullRequestConfig {
+                enabled: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let origin = PrOrigin {
+            repo_owner: "fork-owner",
+            repo_name: "fork-repo",
+            branch_name: "release/v8.8.8",
+            update_existing_pr: false,
+            github_urls: Some(&urls),
+        };
+        let refusing = anodizer_core::test_helpers::refusing_addr::refusing_addr();
+        let env =
+            MapEnvSource::new().with("ANODIZER_GITHUB_API_BASE", format!("http://{refusing}"));
+        let outcome = maybe_submit_pr_with_env(
+            work.path(),
+            Some(&repo),
+            &origin,
+            "title",
+            "body",
+            "homebrew",
+            &quiet_log(),
+            Some("ghp_test"),
+            &no_render,
+            &env,
+        )
+        .expect("the PR token templates render")
+        .outcome;
+        assert!(
+            outcome.is_none(),
+            "201 PR create is success; got {outcome:?}"
+        );
+        let entries = req_log.lock().unwrap();
+        assert_eq!(entries.len(), 1, "one create on the enterprise API");
+        assert_eq!(entries[0].path, "/api/v3/repos/fork-owner/fork-repo/pulls");
         drop(work);
     }
 
@@ -2095,6 +2200,7 @@ mod tests {
             repo_name: "fork-repo",
             branch_name: "release/v7.7.7",
             update_existing_pr: false,
+            github_urls: None,
         };
         let env = MapEnvSource::new().with("ANODIZER_GITHUB_API_BASE", format!("http://{addr}"));
         let outcome = maybe_submit_pr_with_env(
@@ -2166,6 +2272,7 @@ mod tests {
             repo_name: "fork-repo",
             branch_name: "release/v6.6.6",
             update_existing_pr: false,
+            github_urls: None,
         };
         let env = MapEnvSource::new()
             .with("ANODIZER_GITHUB_API_BASE", format!("http://{addr}"))
@@ -2207,6 +2314,7 @@ mod tests {
     #[test]
     #[serial(path_env)]
     fn maybe_submit_pr_no_gh_no_token_returns_failed() {
+        // live-host-ok: the pull request targets its own repository, so no fork sync clones, and with no gh and no token no request is made.
         let (_tools, _guard) = gh_absent_path();
         let (_origin_url, _bare, work) = init_origin_with_work();
         git_ok(work.path(), &["checkout", "-b", "release/v5.5.5"]);
@@ -2229,6 +2337,7 @@ mod tests {
             repo_name: "fork-repo",
             branch_name: "release/v5.5.5",
             update_existing_pr: false,
+            github_urls: None,
         };
         // MapEnvSource carries NO token vars, so token resolution yields
         // None; gh stub is unavailable => NoneAvailable.
@@ -2302,6 +2411,7 @@ mod tests {
             repo_name: "fork-repo",
             branch_name: "release/v7.7.7",
             update_existing_pr: false,
+            github_urls: None,
         };
         let env = MapEnvSource::new()
             .with("ANODIZER_GITHUB_API_BASE", format!("http://{addr}"))
@@ -2342,6 +2452,7 @@ mod tests {
     #[test]
     #[serial(path_env)]
     fn gh_pr_create_receives_the_pull_request_token_as_gh_token() {
+        // live-host-ok: the pull request targets its own repository, so no fork sync clones, and the stub gh answers the create.
         let tools = FakeToolDir::new();
         let seen = tools.bin_dir().join("gh-token-seen");
         tools
@@ -2373,6 +2484,7 @@ mod tests {
             repo_name: "fork-repo",
             branch_name: "release/v8.8.8",
             update_existing_pr: false,
+            github_urls: None,
         };
         let env = MapEnvSource::new().with("ANODIZER_GITHUB_TOKEN", "env-token");
         let outcome = maybe_submit_pr_with_env(
@@ -2423,6 +2535,7 @@ mod tests {
         let upstream = Upstream {
             owner: "up-owner",
             name: "up-repo",
+            github_urls: None,
         };
         let pr_spec = PrSpec {
             title: "Update myapp to 1.2.3",
@@ -2467,6 +2580,7 @@ mod tests {
         let upstream = Upstream {
             owner: "o",
             name: "n",
+            github_urls: None,
         };
         let pr_spec = PrSpec {
             title: "t",
@@ -2532,6 +2646,7 @@ mod tests {
             repo_name: "fork-repo",
             branch_name: "release/v1.0.0",
             update_existing_pr: false,
+            github_urls: None,
         };
         let env = MapEnvSource::new().with("ANODIZER_GITHUB_API_BASE", format!("http://{addr}"));
         let outcome = maybe_submit_pr_with_env(
@@ -2596,6 +2711,7 @@ mod tests {
     fn probe_target(package: &str, title: &str) -> super::PrReconcileTarget {
         super::PrReconcileTarget {
             publisher: "scoop".to_string(),
+            api_base: anodizer_core::github_host::GITHUB_API.to_string(),
             title: title.to_string(),
             upstream_owner: "upstream-org".to_string(),
             upstream_repo: "bucket".to_string(),
@@ -2605,25 +2721,60 @@ mod tests {
         }
     }
 
+    /// Runs the probe with every target's API base pointed at a responder.
     fn run_probe(
         targets: &[super::PrReconcileTarget],
         responses: Vec<&'static str>,
     ) -> anodizer_core::ReconcileState {
         let (addr, _hits) = spawn_oneshot_http_responder(responses);
-        let _lock = anodizer_core::test_helpers::env::env_mutex()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _base = anodizer_core::test_helpers::env::EnvGuard::set(
-            "ANODIZER_GITHUB_API_BASE",
-            format!("http://{addr}"),
-        );
+        let aimed: Vec<super::PrReconcileTarget> = targets
+            .iter()
+            .map(|t| super::PrReconcileTarget {
+                publisher: t.publisher.clone(),
+                api_base: format!("http://{addr}"),
+                title: t.title.clone(),
+                upstream_owner: t.upstream_owner.clone(),
+                upstream_repo: t.upstream_repo.clone(),
+                package: t.package.clone(),
+                version: t.version.clone(),
+                token: t.token.clone(),
+            })
+            .collect();
         let log = StageLogger::new("publish", Verbosity::Quiet);
         super::reconcile_open_prs(
-            targets,
+            &aimed,
             &anodizer_core::retry::RetryPolicy::PREFLIGHT,
             None,
             &log,
         )
+    }
+
+    /// A target's API base is where its search goes: an enterprise tap is
+    /// searched under the configured `/api/v3` path.
+    #[test]
+    fn the_open_pr_search_asks_the_targets_own_api_base() {
+        let (addr, req_log) = spawn_scripted_responder(Vec::new());
+        let mut t = probe_target("mytool", "Update mytool manifest to 1.2.3");
+        t.api_base = format!("http://{addr}/api/v3");
+        let log = StageLogger::new("publish", Verbosity::Quiet);
+        let _ = super::reconcile_open_prs(
+            std::slice::from_ref(&t),
+            &anodizer_core::retry::RetryPolicy::PREFLIGHT,
+            None,
+            &log,
+        );
+        let entries = req_log.lock().unwrap();
+        assert!(
+            !entries.is_empty(),
+            "the search must reach the configured host"
+        );
+        assert!(
+            entries
+                .iter()
+                .all(|e| e.path.starts_with("/api/v3/search/issues?")),
+            "every search goes under the configured API path: {:?}",
+            entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>()
+        );
     }
 
     #[test]

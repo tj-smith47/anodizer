@@ -514,46 +514,6 @@ pub fn async_client(timeout: Duration) -> Result<reqwest::Client> {
         .context("build async HTTP client")
 }
 
-/// Resolve the GitHub REST API base URL through an injected env source.
-///
-/// Honors the undocumented `ANODIZER_GITHUB_API_BASE` override so unit tests
-/// can redirect GitHub REST calls to an in-process responder via a
-/// [`MapEnvSource`](crate::MapEnvSource); defaults to the canonical
-/// `https://api.github.com` in production where callers pass
-/// [`ProcessEnvSource`](crate::ProcessEnvSource) and the var is unset. Any
-/// trailing `/` is stripped so callers can unconditionally `format!` with a
-/// `/`-prefixed suffix without producing a double slash.
-///
-/// Every GitHub REST caller (release-stage rate-limit polls, publish-stage
-/// default-branch / PR lookups) must resolve its base through this one
-/// helper so a single override redirects the whole run to the same host.
-pub fn github_api_base<E: crate::EnvSource + ?Sized>(env: &E) -> String {
-    let raw = env
-        .var("ANODIZER_GITHUB_API_BASE")
-        .unwrap_or_else(|| "https://api.github.com".to_string());
-    raw.trim_end_matches('/').to_string()
-}
-
-/// Like [`github_api_base`], but honoring a configured `github_urls.api`
-/// (GitHub Enterprise Server) first.
-///
-/// Preflight probes and milestone operations must contact the same host the
-/// release backend will (see `build_octocrab_client`): probing github.com
-/// for a repo that lives on a GHES host false-404s (Blocker for a release
-/// that would succeed), or worse, returns a verdict for an unrelated
-/// same-named public repo. Precedence: `github_urls.api` >
-/// `ANODIZER_GITHUB_API_BASE` > `https://api.github.com`. Any trailing `/`
-/// is stripped, as in [`github_api_base`].
-pub fn github_api_base_with_config<E: crate::EnvSource + ?Sized>(
-    github_urls: Option<&crate::config::GitHubUrlsConfig>,
-    env: &E,
-) -> String {
-    github_urls
-        .and_then(|u| u.api.as_deref())
-        .map(|api| api.trim_end_matches('/').to_string())
-        .unwrap_or_else(|| github_api_base(env))
-}
-
 /// A `reqwest::Error` as an [`anyhow::Error`], with the request URL cut to
 /// its origin.
 ///

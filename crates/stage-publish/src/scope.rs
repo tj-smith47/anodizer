@@ -1,189 +1,123 @@
-//! Shared scope-label availability check for the rollback dispatch
-//! and preflight paths.
-//!
-//! Parses a rollback-scope label like `"GITHUB_TOKEN delete_repo"` or
-//! `"CARGO_REGISTRY_TOKEN yank"` and returns `true` when the env var
-//! named in the first whitespace-separated token is set to a non-empty
-//! value in the process environment. The trailing scope description
-//! after the space is informational only — scope strings cannot be
-//! verified against the actual token's permissions without an API
-//! round-trip.
-//!
-//! Special-case: `GITHUB_TOKEN` also accepts the anodizer-specific
-//! override `ANODIZER_GITHUB_TOKEN` (the same fallback pattern that
-//! publish / rollback paths use for GitHub-credentialed publishers).
-//!
-//! # Why a shared helper
-//!
-//! `rollback::scope_available` and `preflight::scope_label_is_available`
-//! were character-for-character identical (the latter had an unused
-//! `_ctx` parameter that gave the illusion of a difference). Two
-//! definitions of the same env-lookup is one too many: a future
-//! scope-label scheme change has to be
-//! mirrored across both call sites or the rollback path silently
-//! diverges from preflight.
-//!
-//! Lives in `stage-publish` (not `core`) because the label format is
-//! a stage-publish-internal detail: the `Publisher::rollback_scope_needed`
-//! trait method returns the label string, but every consumer of that
-//! string is inside `stage-publish` (rollback dispatch, preflight).
+//! The warning the rollback dispatch and the preflight print when a
+//! publisher's rollback credential does not reach the run
+//! ([`anodizer_core::Publisher::missing_rollback_scope`]), and the two
+//! gates a publisher answers that question with from the credentials its own
+//! rollback resolves.
 
-/// Format a uniform "scope unavailable" warn line for the two
-/// call sites that consume `Publisher::rollback_scope_needed`
+use anodizer_core::Publisher;
+
+/// The label of `publisher` when one of `credentials` does not resolve, for
+/// the preflight question over every active entry: each entry's rollback
+/// reads its own credential, so one entry without one leaves that entry's
+/// work in place. `None` when the publisher keeps its work on rollback, names
+/// no scope, or has no entry. A credential that does not render (`Err`)
+/// counts as missing, since the rollback fails on it the same way.
+pub(crate) fn missing_unless_every_resolves<P: Publisher + ?Sized>(
+    publisher: &P,
+    credentials: impl IntoIterator<Item = anyhow::Result<Option<String>>>,
+) -> Option<&'static str> {
+    if publisher.retain_on_rollback() {
+        return None;
+    }
+    let label = publisher.rollback_scope_needed()?;
+    credentials
+        .into_iter()
+        .any(|c| !matches!(c, Ok(Some(_))))
+        .then_some(label)
+}
+
+/// The label of `publisher` when none of `credentials` resolves, for the
+/// rollback of recorded work: a target with a credential is still unwound,
+/// and the rollback itself reports each target it could not reach. `None`
+/// when the publisher keeps its work on rollback, names no scope, or the
+/// record holds no target.
+pub(crate) fn missing_unless_any_resolves<P: Publisher + ?Sized>(
+    publisher: &P,
+    credentials: impl IntoIterator<Item = anyhow::Result<Option<String>>>,
+) -> Option<&'static str> {
+    if publisher.retain_on_rollback() {
+        return None;
+    }
+    let label = publisher.rollback_scope_needed()?;
+    let mut any = false;
+    for c in credentials {
+        if matches!(c, Ok(Some(_))) {
+            return None;
+        }
+        any = true;
+    }
+    any.then_some(label)
+}
+
+/// Format a uniform "credential unavailable" warn line for the two
+/// call sites that consume [`anodizer_core::Publisher::missing_rollback_scope`]
 /// (`rollback::run_with_publishers`,
-/// `preflight::run_publisher_preflight_extension`). Centralizing the
-/// wording keeps those messages byte-identical — when each
-/// site formatted its own string they drifted character-by-character.
+/// `preflight::run_publisher_preflight_extension`), so their messages
+/// stay byte-identical.
 ///
 /// `prefix` identifies the calling subsystem (`"rollback"`,
 /// `"preflight"`); `publisher` and `label` are the publisher name and
 /// the raw scope label string.
-///
-/// The output explicitly names "env scope" so the operator sees
-/// the remedy is `export <VAR>=...`, not some other class of
-/// credential.
 pub(crate) fn warn_scope_unavailable_msg(prefix: &str, publisher: &str, label: &str) -> String {
     format!(
-        "'{publisher}' skipped during {prefix} — env scope '{label}' unavailable \
-         (set the env var to enable rollback)"
+        "'{publisher}' skipped during {prefix} — rollback credential '{label}' unavailable \
+         (set the variable the label names, or the token or key the publish read from the \
+         config, a token file or a login)"
     )
-}
-
-/// Returns `true` when the env var named by the first whitespace-
-/// separated token of `label` is set to a non-empty value, OR when
-/// the var is `GITHUB_TOKEN` and `ANODIZER_GITHUB_TOKEN` is set.
-///
-/// See module docs for the label-format rationale.
-///
-/// # Why not `util::config::resolve_token`?
-///
-/// The sibling `resolve_token` helper covers a *narrower* problem:
-/// "given a `Context` and a publisher-specific env-var hint, produce
-/// the resolved token string (with fallbacks)". This helper is broader
-/// — it answers "is the env var named by an arbitrary scope label
-/// set?" for any rollback-scope label the publisher returns. Routing
-/// through `resolve_token` would force the rollback path to thread
-/// `Context` everywhere just to do an env-var presence check, and
-/// would still need a special case for non-`GITHUB_TOKEN` labels
-/// (e.g. `KREW_INDEX_TOKEN write`). The two helpers share the
-/// `ANODIZER_GITHUB_TOKEN` alias by design; the duplication is
-/// bounded to that one block.
-///
-/// Delegates to [`scope_available_with_env`] against
-/// [`anodizer_core::ProcessEnvSource`]; rollback / preflight call
-/// sites that already hold a [`Context`](anodizer_core::context::Context) route through
-/// [`scope_available_with_env`] directly so the lookup honors any
-/// injected [`MapEnvSource`](anodizer_core::MapEnvSource).
-#[allow(dead_code)]
-pub(crate) fn scope_available(label: &str) -> bool {
-    scope_available_with_env(label, &anodizer_core::ProcessEnvSource)
-}
-
-/// Env-injectable form of [`scope_available`]. Production call sites
-/// in `rollback.rs` / `preflight.rs` thread the
-/// active [`Context`](anodizer_core::context::Context)'s env source through here so a unit test can
-/// drive the available/unavailable branches without mutating the
-/// process env.
-pub(crate) fn scope_available_with_env<E: anodizer_core::EnvSource + ?Sized>(
-    label: &str,
-    env: &E,
-) -> bool {
-    anodizer_core::rollback_scope_label_available(label, env)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anodizer_core::MapEnvSource;
+    use anodizer_core::context::Context;
+    use anodizer_core::{
+        EnvSource, LayeredEnvSource, MapEnvSource, rollback_scope_label_available,
+    };
+    use std::sync::Arc;
 
     #[test]
-    fn scope_available_returns_true_when_env_set() {
-        let env = MapEnvSource::new().with("SCOPE_TEST_TOKEN_SET", "xyz");
-        assert!(scope_available_with_env("SCOPE_TEST_TOKEN_SET write", &env));
-        // No trailing scope text is fine — bare name also matches.
-        assert!(scope_available_with_env("SCOPE_TEST_TOKEN_SET", &env));
-    }
-
-    #[test]
-    fn scope_available_returns_false_when_env_unset() {
-        let env = MapEnvSource::new();
-        assert!(!scope_available_with_env(
-            "SCOPE_TEST_TOKEN_UNSET write",
-            &env
-        ));
-    }
-
-    #[test]
-    fn scope_available_returns_false_when_env_empty() {
-        let env = MapEnvSource::new().with("SCOPE_TEST_TOKEN_EMPTY", "");
-        assert!(!scope_available_with_env(
-            "SCOPE_TEST_TOKEN_EMPTY write",
-            &env
-        ));
-    }
-
-    #[test]
-    fn scope_available_true_when_layered_overlay_supplies_token() {
-        use anodizer_core::{EnvSource, LayeredEnvSource};
-        use std::sync::Arc;
-
+    fn an_issued_token_overlaid_on_the_env_is_available() {
         // Base has NO ambient CARGO_REGISTRY_TOKEN (the OIDC case); the issued
         // token is overlaid on top. The rollback gate must see it as available.
+        let mut ctx = Context::test_fixture();
         let base: Arc<dyn EnvSource> = Arc::new(MapEnvSource::new());
-        let overlaid = LayeredEnvSource::new(base, [("CARGO_REGISTRY_TOKEN", "cio-minted-xyz")]);
-        assert!(scope_available_with_env(
+        ctx.set_env_source(LayeredEnvSource::new(
+            base,
+            [("CARGO_REGISTRY_TOKEN", "cio-minted-xyz")],
+        ));
+        assert!(rollback_scope_label_available(
             "CARGO_REGISTRY_TOKEN yank",
-            &overlaid
+            &ctx
         ));
 
-        // Without the overlay entry, the same bare base is unavailable.
         let bare_base: Arc<dyn EnvSource> = Arc::new(MapEnvSource::new());
-        let no_token = LayeredEnvSource::new(bare_base, [("SOMETHING_ELSE", "v")]);
-        assert!(!scope_available_with_env(
+        ctx.set_env_source(LayeredEnvSource::new(bare_base, [("SOMETHING_ELSE", "v")]));
+        assert!(!rollback_scope_label_available(
             "CARGO_REGISTRY_TOKEN yank",
-            &no_token
+            &ctx
         ));
     }
 
     #[test]
-    fn scope_available_honors_anodizer_github_token_fallback() {
-        let env = MapEnvSource::new().with("ANODIZER_GITHUB_TOKEN", "yyy");
-        assert!(scope_available_with_env(
-            "GITHUB_TOKEN contents:write",
-            &env
-        ));
+    fn the_github_alias_applies_only_to_the_github_label() {
+        let mut ctx = Context::test_fixture();
+        ctx.set_env_source(MapEnvSource::new().with("ANODIZER_OTHER_TOKEN", "yyy"));
+        assert!(!rollback_scope_label_available("OTHER_TOKEN write", &ctx));
     }
-
-    #[test]
-    fn scope_available_anodizer_fallback_only_applies_to_github_token() {
-        // The ANODIZER_ fallback is hard-coded to GITHUB_TOKEN; sibling
-        // vars do NOT get the same alias treatment.
-        let env = MapEnvSource::new().with("ANODIZER_OTHER_TOKEN", "yyy");
-        assert!(!scope_available_with_env("OTHER_TOKEN write", &env));
-    }
-
-    // warn_scope_unavailable_msg
 
     #[test]
     fn warn_msg_includes_prefix_publisher_label_and_remedy() {
         let msg = warn_scope_unavailable_msg("rollback", "homebrew", "GITHUB_TOKEN contents:write");
-        assert!(msg.contains("during rollback —"), "missing prefix: {msg}");
-        assert!(msg.contains("'homebrew'"), "missing publisher: {msg}");
-        assert!(
-            msg.contains("'GITHUB_TOKEN contents:write'"),
-            "missing label: {msg}"
-        );
-        assert!(
-            msg.contains("set the env var"),
-            "missing remedy hint: {msg}",
+        assert_eq!(
+            msg,
+            "'homebrew' skipped during rollback — rollback credential 'GITHUB_TOKEN \
+             contents:write' unavailable (set the variable the label names, or the token or \
+             key the publish read from the config, a token file or a login)"
         );
     }
 
     #[test]
     fn warn_msg_uses_supplied_prefix_verbatim() {
-        // Regression guard: every call site sets its own prefix. The
-        // helper must NOT lowercase / dash-normalize / otherwise
-        // mangle it.
         let r = warn_scope_unavailable_msg("tag-rollback", "p", "X");
         assert!(r.contains("during tag-rollback —"), "got {r}");
         let p = warn_scope_unavailable_msg("preflight", "p", "X");

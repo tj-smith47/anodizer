@@ -478,7 +478,8 @@ fn infer_repository_from_release(ctx: &Context, mcp: &mut McpConfig) {
     }
     let resolved = resolve_repository_host(&ctx.config)
         .or_else(|| github_repo_from_remote(&ctx.project_dir()));
-    apply_inferred_repository(mcp, resolved);
+    let github_web = anodizer_core::github_host::web_base(ctx.config.github_urls.as_ref());
+    apply_inferred_repository(mcp, resolved, &github_web);
 }
 
 /// Resolve `(host, owner, name)` from the configured `release.<host>` block.
@@ -515,15 +516,18 @@ fn github_repo_from_remote(root: &std::path::Path) -> Option<(&'static str, Stri
 /// Apply a resolved `(host, owner, name)` to `mcp.repository`, leaving any
 /// user-set `source` untouched. Pure over its inputs so both derivation
 /// branches (release block, git remote) funnel through one tested writer.
+/// `github_web` is the configured GitHub web host (`github_urls.download`),
+/// so a GitHub Enterprise repository links to its own host.
 fn apply_inferred_repository(
     mcp: &mut McpConfig,
     resolved: Option<(&'static str, String, String)>,
+    github_web: &str,
 ) {
     let Some((host, owner, name)) = resolved else {
         return;
     };
     let base = match host {
-        "github" => "https://github.com",
+        "github" => github_web,
         "gitlab" => "https://gitlab.com",
         "gitea" => "https://gitea.com",
         _ => return,

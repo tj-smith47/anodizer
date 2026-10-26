@@ -516,7 +516,7 @@ fn load_yaml_config_with_includes(path: &Path, content: &str) -> Result<Config> 
     // hosts with a small main-thread stack reservation (Windows: 1 MiB)
     // cannot overflow inside serde's monomorphised visitor for the 60+
     // field Config struct.
-    let path_display = path.display().to_string();
+    let path_display = anodizer_core::path_util::display_path(path);
     anodizer_core::config::deserialize_on_worker(move || {
         serde_path_to_error::deserialize::<_, Config>(merged)
             .with_context(|| format!("failed to deserialize config: {}", path_display))
@@ -551,7 +551,7 @@ fn load_toml_config_with_includes(path: &Path, content: &str) -> Result<Config> 
         // No includes — fast path: deserialize directly from TOML on a
         // worker thread so the host's main-thread stack reservation cannot
         // bound serde's monomorphised visitor for the giant `Config` struct.
-        let path_display = path.display().to_string();
+        let path_display = anodizer_core::path_util::display_path(path);
         let content_owned = content.to_string();
         return anodizer_core::config::deserialize_on_worker(move || {
             toml::Deserializer::parse(&content_owned)
@@ -593,7 +593,7 @@ fn load_toml_config_with_includes(path: &Path, content: &str) -> Result<Config> 
     // Merge base config on top of the accumulated defaults (base wins).
     merge_yaml(&mut merged, &base_yaml);
 
-    let path_display = path.display().to_string();
+    let path_display = anodizer_core::path_util::display_path(path);
     anodizer_core::config::deserialize_on_worker(move || {
         serde_path_to_error::deserialize::<_, Config>(merged)
             .with_context(|| format!("failed to deserialize config: {}", path_display))
@@ -733,7 +733,7 @@ fn fetch_url_as_yaml(
 /// raw path string when canonicalization fails (file missing, permission
 /// denied) — those callers will hit a clearer downstream error.
 fn canonical_path_key(path: &Path) -> Option<String> {
-    match std::fs::canonicalize(path) {
+    match anodizer_core::path_util::canonicalize(path) {
         Ok(p) => Some(p.to_string_lossy().to_string()),
         Err(_) => path.to_str().map(|s| s.to_string()),
     }

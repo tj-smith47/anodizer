@@ -1169,3 +1169,18 @@ fn the_rollback_no_token_warning_lists_the_sources_the_rollback_reads() {
         );
     }
 }
+
+#[test]
+fn the_krew_index_is_searched_on_github_com_whatever_host_the_config_names_in_every_config_mode() {
+    use crate::enterprise_host_tests::{ENV_API, enterprise_ctx};
+    for mode in anodizer_core::test_helpers::tag_families::SCOPE_MODES {
+        let (_repo, ctx) = enterprise_ctx(mode, |c| c.publish = krew_crate(&c.name).publish);
+        let t = crate::krew::publisher::build_krew_reconcile_target(&ctx, "app")
+            .expect("builder ok")
+            .expect("target built");
+        assert_eq!(
+            t.api_base, ENV_API,
+            "mode {mode}: the public index ignores github_urls"
+        );
+    }
+}

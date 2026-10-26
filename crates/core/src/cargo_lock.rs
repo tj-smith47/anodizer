@@ -5,6 +5,7 @@
 //! `Command::new("cargo")` from inside the CLI crate — that was outside
 //! the allow-list and counted as a boundary violation.
 
+use anyhow::Context as _;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -62,7 +63,7 @@ pub fn is_program_missing(err: &anyhow::Error) -> bool {
 pub const CARGO_METADATA_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What `cargo metadata` answered for one manifest.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CargoMetadata {
     /// cargo read the workspace: its JSON document on stdout.
     Read(Vec<u8>),
@@ -77,7 +78,7 @@ pub enum CargoMetadata {
 pub fn cargo_metadata_command(manifest: &Path) -> String {
     format!(
         "cargo metadata --no-deps --offline --format-version 1 --manifest-path {}",
-        crate::path_util::display_path(manifest)
+        crate::path_util::display_resolved(manifest)
     )
 }
 
@@ -96,6 +97,106 @@ pub fn cargo_metadata_command(manifest: &Path) -> String {
 /// `Err(_)` is a run that could not finish (an OS error other than a missing
 /// binary, or the time limit).
 pub fn cargo_metadata_no_deps(manifest: &Path) -> anyhow::Result<CargoMetadata> {
+    let key = memo_key(manifest)?;
+    if let Some(answer) = remembered(&key) {
+        return Ok(answer);
+    }
+    let answer = spawn_cargo_metadata(manifest)
+        .with_context(|| format!("run `{}`", cargo_metadata_command(manifest)))?;
+    // cargo gives every member of a workspace the same document, so one
+    // answer serves each member's manifest too.
+    let mut keys = vec![key];
+    keys.extend(member_manifests(&answer));
+    keys.sort();
+    keys.dedup();
+    if let Ok(mut memo) = METADATA_MEMO.lock() {
+        for key in keys {
+            let inputs = manifest_inputs(&key, &answer);
+            memo.insert(key, (answer.clone(), inputs));
+        }
+    }
+    Ok(answer)
+}
+
+/// The memo's key for `manifest`: its canonical path, which is how cargo
+/// names each member's manifest, else its absolute path with `.` and `..`
+/// resolved by text.
+fn memo_key(manifest: &Path) -> anyhow::Result<std::path::PathBuf> {
+    Ok(
+        crate::path_util::canonicalize(manifest).unwrap_or(crate::path_util::lexically_normal(
+            &std::path::absolute(manifest)?,
+        )),
+    )
+}
+
+/// The manifest of every package a `Read` answer lists.
+fn member_manifests(answer: &CargoMetadata) -> Vec<std::path::PathBuf> {
+    let CargoMetadata::Read(json) = answer else {
+        return Vec::new();
+    };
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    doc.get("packages")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.get("manifest_path")?.as_str())
+        .map(std::path::PathBuf::from)
+        .collect()
+}
+
+/// Every answer [`cargo_metadata_no_deps`] got, by manifest, beside the
+/// bytes of each manifest it was read from. A command asks for the same
+/// workspace once per crate and once per check, and a cargo that hangs costs
+/// [`CARGO_METADATA_TIMEOUT`] per call, so a process asks cargo once per
+/// manifest until one of those manifests changes on disk (a version bump
+/// rewrites one, and the next read asks cargo again).
+static METADATA_MEMO: std::sync::LazyLock<std::sync::Mutex<MetadataMemo>> =
+    std::sync::LazyLock::new(Default::default);
+
+type MetadataMemo =
+    std::collections::HashMap<std::path::PathBuf, (CargoMetadata, Vec<ManifestBytes>)>;
+
+/// A manifest path and its bytes when it was read (`None`: it did not exist).
+type ManifestBytes = (std::path::PathBuf, Option<Vec<u8>>);
+
+/// The remembered answer for `key`, when every manifest it was read from
+/// still holds the bytes it held then.
+fn remembered(key: &Path) -> Option<CargoMetadata> {
+    let memo = METADATA_MEMO.lock().ok()?;
+    let (answer, inputs) = memo.get(key)?;
+    inputs
+        .iter()
+        .all(|(path, bytes)| std::fs::read(path).ok() == *bytes)
+        .then(|| answer.clone())
+}
+
+/// The manifests cargo read to answer for `manifest`: a `Cargo.toml` in its
+/// directory and in each one above it (a workspace there may claim the
+/// package), and every package the answer lists. A member directory a glob
+/// would match that is created after the read is not among them; anodizer
+/// writes no new package during a run.
+fn manifest_inputs(manifest: &Path, answer: &CargoMetadata) -> Vec<ManifestBytes> {
+    let mut paths: Vec<std::path::PathBuf> = manifest
+        .parent()
+        .into_iter()
+        .flat_map(Path::ancestors)
+        .map(|dir| dir.join("Cargo.toml"))
+        .collect();
+    paths.extend(member_manifests(answer));
+    paths.sort();
+    paths.dedup();
+    paths
+        .into_iter()
+        .map(|path| {
+            let bytes = std::fs::read(&path).ok();
+            (path, bytes)
+        })
+        .collect()
+}
+
+fn spawn_cargo_metadata(manifest: &Path) -> anyhow::Result<CargoMetadata> {
     let program = std::env::var_os("CARGO")
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "cargo".into());

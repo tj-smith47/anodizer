@@ -3892,14 +3892,16 @@ fn the_membership_errors_quoted_in_the_docs_are_what_the_guard_produces() {
     // `a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refused`,
     // `a_shared_bump_below_a_familys_newest_tag_is_refused_before_any_write`
     // (two lines) and
-    // `a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release`.
+    // `a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release`;
+    // the fifth is the layout refusal, held by
+    // `the_layout_refusal_quoted_in_the_monorepo_docs_is_what_tag_prints`.
     let monorepo = quoted_error_lines("advanced/monorepo.md");
     assert_eq!(
-        monorepo[4..],
+        monorepo[5..],
         produced[..1],
         "the monorepo page's Error lines"
     );
-    assert_eq!(monorepo.len(), 5, "the errors the monorepo page quotes");
+    assert_eq!(monorepo.len(), 6, "the errors the monorepo page quotes");
 
     let resilience = quoted_error_lines("advanced/release-resilience.md");
     assert_eq!(

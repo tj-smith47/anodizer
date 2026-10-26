@@ -65,6 +65,9 @@ pub(crate) struct GithubAssetClient {
     /// ([`rate_limit_client`](super::rate_limit_client)), shared by every
     /// asset.
     pub rate_limit_client: reqwest::Client,
+    /// The configured GitHub hosts, so the `/rate_limit` probe asks the API
+    /// the assets go to.
+    pub github_urls: Option<anodizer_core::config::GitHubUrlsConfig>,
     pub env_source: Arc<dyn anodizer_core::EnvSource>,
     pub log: anodizer_core::log::StageLogger,
 }
@@ -130,6 +133,7 @@ impl crate::forge::ForgeAssetClient for GithubAssetClient {
             retry_after: Some(&self.retry_after),
             token: &self.token,
             rate_limit_client: &self.rate_limit_client,
+            github_urls: self.github_urls.as_ref(),
             env_source: self.env_source.as_ref(),
         })
         .await
@@ -179,6 +183,8 @@ pub(crate) struct UploadAssetRequest<'a> {
     pub token: &'a str,
     /// The client the `/rate_limit` probe goes through.
     pub rate_limit_client: &'a reqwest::Client,
+    /// The configured GitHub hosts the `/rate_limit` probe resolves its API from.
+    pub github_urls: Option<&'a anodizer_core::config::GitHubUrlsConfig>,
     pub env_source: &'a dyn anodizer_core::EnvSource,
 }
 
@@ -233,6 +239,7 @@ pub(crate) async fn upload_release_asset(
         retry_after,
         token,
         rate_limit_client: rate_limit_probe,
+        github_urls,
         env_source,
     } = req;
 
@@ -516,6 +523,7 @@ pub(crate) async fn upload_release_asset(
                             rate_limit_probe,
                             token,
                             100,
+                            github_urls,
                             env_source,
                         )
                         .await;
@@ -768,6 +776,7 @@ mod tests {
             retry_after: None,
             token: "test-token",
             rate_limit_client: &crate::github::rate_limit_client().expect("rate-limit client"),
+            github_urls: None,
             env_source,
         })
         .await

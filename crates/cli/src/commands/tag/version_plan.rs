@@ -294,43 +294,45 @@ pub(crate) fn bump_repo_level(
         Ok(Some(_)) => {}
     }
 
-    anodizer_stage_build::version_sync::sync_version(
-        root,
-        bump.manifest_dir,
-        bump.new_version,
-        bump.dry_run,
-        log,
-    )?;
+    super::guard_the_writeback(root, || {
+        anodizer_stage_build::version_sync::sync_version(
+            root,
+            bump.manifest_dir,
+            bump.new_version,
+            bump.dry_run,
+            log,
+        )?;
 
-    let mut changed: Vec<String> = Vec::new();
-    if let Some(old) = git::version_from_tag(bump.old_tag) {
-        let plan = version_files_plan(bump.files, &old, bump.new_version, bump.project_name)?;
-        changed = rewrite_and_stage_version_files(root, &plan, bump.dry_run, log)?;
-    }
-    if bump.dry_run {
-        return Ok(());
-    }
+        let mut changed: Vec<String> = Vec::new();
+        if let Some(old) = git::version_from_tag(bump.old_tag) {
+            let plan = version_files_plan(bump.files, &old, bump.new_version, bump.project_name)?;
+            changed = rewrite_and_stage_version_files(root, &plan, bump.dry_run, log)?;
+        }
+        if bump.dry_run {
+            return Ok(());
+        }
 
-    // A bumped Cargo.toml beside a stale Cargo.lock dirties the tree the moment
-    // anything cargo-shaped runs against the tagged commit.
-    let lockfile = super::refresh_cargo_lock(root, &root.join(bump.manifest_dir), log)?;
+        // A bumped Cargo.toml beside a stale Cargo.lock dirties the tree the moment
+        // anything cargo-shaped runs against the tagged commit.
+        let lockfile = super::refresh_cargo_lock(root, &root.join(bump.manifest_dir), log)?;
 
-    let mut staged: Vec<&str> = vec![&manifest_rel];
-    if let Some(lockfile) = lockfile.as_deref() {
-        staged.push(lockfile);
-    }
-    for f in &changed {
-        staged.push(f);
-    }
-    git::stage_and_commit_in(
-        root,
-        &staged,
-        &git::release_bump_subject(
-            &git::release_bump_summary([(bump.project_name, bump.new_version)]),
-            bump.skip_ci_suffix,
-        ),
-    )?;
-    Ok(())
+        let mut staged: Vec<&str> = vec![&manifest_rel];
+        if let Some(lockfile) = lockfile.as_deref() {
+            staged.push(lockfile);
+        }
+        for f in &changed {
+            staged.push(f);
+        }
+        git::stage_and_commit_in(
+            root,
+            &staged,
+            &git::release_bump_subject(
+                &git::release_bump_summary([(bump.project_name, bump.new_version)]),
+                bump.skip_ci_suffix,
+            ),
+        )?;
+        Ok(())
+    })
 }
 
 /// The plan for a bump where every enrolled owner shares one `old` → `new` —

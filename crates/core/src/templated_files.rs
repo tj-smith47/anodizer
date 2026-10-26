@@ -460,6 +460,12 @@ mod tests {
     /// (path suffix, impl owner (empty for a free function), function, reason).
     const UNGATED_WRITERS: &[(&str, &str, &str, &str)] = &[
         (
+            "core/src/git/tree_guard.rs",
+            "TreeGuard",
+            "put_back",
+            "puts back checkout files a version writeback rewrote, never a path under dist; a dry run rewrites none, so every path still holds the bytes taken before and nothing is written",
+        ),
+        (
             "cli/src/commands/init.rs",
             "",
             "run",

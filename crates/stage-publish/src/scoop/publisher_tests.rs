@@ -598,3 +598,20 @@ fn missing_repository_skips_the_entry_and_keeps_the_next_one() {
         "the entry after the skipped one must still run; got: {logged}"
     );
 }
+
+#[test]
+fn a_bucket_on_an_enterprise_host_is_searched_through_the_configured_api_in_every_config_mode() {
+    use crate::enterprise_host_tests::{ENTERPRISE_API, enterprise_ctx};
+    let bucket = RepositoryConfig {
+        owner: Some("acme".to_string()),
+        name: Some("scoop-bucket".to_string()),
+        ..Default::default()
+    };
+    for mode in anodizer_core::test_helpers::tag_families::SCOPE_MODES {
+        let (_repo, ctx) = enterprise_ctx(mode, |c| {
+            c.publish = scoop_crate_with(&c.name, bucket.clone(), None).publish;
+        });
+        let t = reconcile_target(&ctx, "app").expect("target built");
+        assert_eq!(t.api_base, ENTERPRISE_API, "mode {mode}");
+    }
+}

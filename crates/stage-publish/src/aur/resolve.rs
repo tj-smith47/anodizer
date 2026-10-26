@@ -378,7 +378,7 @@ pub(crate) fn aur_resolve_fields(
     let url_raw = if let Some(u) = url_override {
         u
     } else if let Some(gh) = crate_cfg.release.as_ref().and_then(|r| r.github.as_ref()) {
-        format!("https://github.com/{}/{}", gh.owner, gh.name)
+        anodizer_core::github_host::repo_url(ctx.config.github_urls.as_ref(), &gh.owner, &gh.name)
     } else {
         anyhow::bail!(
             "aur: no url configured for '{}' and no release.github owner/name available. \

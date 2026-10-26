@@ -512,46 +512,6 @@ fn a_download_is_read_up_to_one_byte_past_its_cap() {
 }
 
 #[test]
-fn github_api_base_strips_trailing_slash() {
-    let env =
-        crate::MapEnvSource::new().with("ANODIZER_GITHUB_API_BASE", "https://example.com/api/");
-    assert_eq!(github_api_base(&env), "https://example.com/api");
-}
-
-#[test]
-fn github_api_base_defaults_when_env_unset() {
-    let env = crate::MapEnvSource::new();
-    assert_eq!(github_api_base(&env), "https://api.github.com");
-}
-
-#[test]
-fn github_api_base_with_config_prefers_configured_ghes_api() {
-    let urls = crate::config::GitHubUrlsConfig {
-        api: Some("https://github.example.com/api/v3/".to_string()),
-        ..Default::default()
-    };
-    let env = crate::MapEnvSource::new().with("ANODIZER_GITHUB_API_BASE", "https://override.test");
-    assert_eq!(
-        github_api_base_with_config(Some(&urls), &env),
-        "https://github.example.com/api/v3"
-    );
-}
-
-#[test]
-fn github_api_base_with_config_falls_back_to_env_resolver() {
-    let env = crate::MapEnvSource::new().with("ANODIZER_GITHUB_API_BASE", "https://override.test/");
-    assert_eq!(
-        github_api_base_with_config(None, &env),
-        "https://override.test"
-    );
-    let unset = crate::MapEnvSource::new();
-    assert_eq!(
-        github_api_base_with_config(None, &unset),
-        "https://api.github.com"
-    );
-}
-
-#[test]
 fn test_body_read_error_message_uses_descriptive_prefix() {
     // Check the exact wording: callers may parse / match on this string,
     // and the error-body contract requires the

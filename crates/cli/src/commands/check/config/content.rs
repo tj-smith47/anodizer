@@ -774,7 +774,7 @@ pub(super) fn check_inherited_versions(
                 "crate '{}' is tagged on its own cadence: {}",
                 c.name,
                 anodizer_core::config::inherited_version_shared_conflict(
-                    &anodizer_core::config::InheritedManifests::of(&crate_dir),
+                    &anodizer_core::config::InheritedManifests::of(base_dir, &crate_dir),
                     &inherited,
                     &siblings,
                     "list them in one `workspaces:` group",

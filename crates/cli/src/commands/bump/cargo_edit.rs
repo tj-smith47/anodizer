@@ -111,7 +111,7 @@ pub fn load_workspace(dir: &Path) -> Result<Option<WorkspaceInfo>> {
 fn respelled_under(base: &Path, path: &Path) -> PathBuf {
     base.ancestors()
         .find_map(|spelled| {
-            let real = std::fs::canonicalize(spelled).ok()?;
+            let real = anodizer_core::path_util::canonicalize(spelled).ok()?;
             let rest = path.strip_prefix(&real).ok()?;
             Some(if rest.as_os_str().is_empty() {
                 spelled.to_path_buf()
@@ -651,7 +651,7 @@ struct HealScope<'a> {
     dirs: &'a BTreeMap<String, PathBuf>,
     propagated: &'a BTreeMap<String, String>,
     manifest_dir: PathBuf,
-    manifest_rel: String,
+    manifest_shown: String,
     dry_run: bool,
 }
 
@@ -683,7 +683,7 @@ fn heal_dep_table(
         };
         // A registry dep may share a member's name; only a `path` that reaches
         // that member's directory is an internal minimum.
-        if std::fs::canonicalize(scope.manifest_dir.join(path))
+        if anodizer_core::path_util::canonicalize(scope.manifest_dir.join(path))
             .ok()
             .as_ref()
             != Some(dir)
@@ -697,11 +697,11 @@ fn heal_dep_table(
             match semver::VersionReq::parse(spec) {
                 Ok(req) if req.comparators.len() > 1 => log.warn(&format!(
                     "multi-comparator version requirement {dep_name} = \"{spec}\" in {}; dependency minimum left unchanged",
-                    scope.manifest_rel
+                    scope.manifest_shown
                 )),
                 Err(_) => log.warn(&format!(
                     "unparseable version requirement {dep_name} = \"{spec}\" in {}; dependency minimum left unchanged",
-                    scope.manifest_rel
+                    scope.manifest_shown
                 )),
                 _ => {}
             }
@@ -734,12 +734,12 @@ fn heal_dep_table(
         if scope.dry_run {
             log.status(&format!(
                 "(dry-run) would heal dependency minimum {dep_name} {old} → {next} in {}",
-                scope.manifest_rel
+                scope.manifest_shown
             ));
         } else {
             log.status(&format!(
                 "healed dependency minimum {dep_name} {old} → {next} in {}",
-                scope.manifest_rel
+                scope.manifest_shown
             ));
         }
         changed = true;
@@ -795,7 +795,8 @@ pub(crate) fn heal_dep_minimums(
         resolved.insert(m.name.clone(), version);
         dirs.insert(
             m.name.clone(),
-            std::fs::canonicalize(&m.crate_dir).unwrap_or_else(|_| m.crate_dir.clone()),
+            anodizer_core::path_util::canonicalize(&m.crate_dir)
+                .unwrap_or_else(|_| m.crate_dir.clone()),
         );
     }
     if resolved.is_empty() {
@@ -834,7 +835,7 @@ pub(crate) fn heal_dep_minimums(
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| scope_root.to_path_buf()),
-            manifest_rel: anodizer_core::path_util::display_under_root(scope_root, &manifest),
+            manifest_shown: anodizer_core::path_util::display_in_project(scope_root, &manifest),
             dry_run,
         };
 

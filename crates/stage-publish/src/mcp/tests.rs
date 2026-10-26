@@ -584,6 +584,21 @@ fn infer_repository_github_from_release_config() {
 }
 
 #[test]
+fn infer_repository_on_an_enterprise_host_links_to_that_host() {
+    let mut cfg = cfg_with_release("github", "myorg", "myapp");
+    cfg.github_urls = Some(anodizer_core::config::GitHubUrlsConfig {
+        download: Some("https://ghe.example.com/".to_string()),
+        ..Default::default()
+    });
+    let ctx = Context::new(cfg, ContextOptions::default());
+
+    let mut mcp = McpConfig::default();
+    infer_repository_from_release(&ctx, &mut mcp);
+    assert_eq!(mcp.repository.url, "https://ghe.example.com/myorg/myapp");
+    assert_eq!(mcp.repository.source, "github");
+}
+
+#[test]
 fn infer_repository_gitlab_from_release_config() {
     let ctx = Context::new(
         cfg_with_release("gitlab", "myorg", "myapp"),
@@ -774,6 +789,7 @@ fn apply_inferred_repository_preserves_user_source() {
     apply_inferred_repository(
         &mut mcp,
         Some(("github", "acme".to_string(), "widget".to_string())),
+        anodizer_core::github_host::GITHUB_WEB,
     );
     assert_eq!(mcp.repository.url, "https://github.com/acme/widget");
     assert_eq!(mcp.repository.source, "ghe", "user-set source must win");

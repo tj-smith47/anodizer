@@ -140,6 +140,32 @@ fn decode_targets(extra: &anodizer_core::PublishEvidenceExtra) -> Vec<HomebrewCo
 /// [`anodizer_core::Publisher::config_fully_inactive`] so the two cannot
 /// diverge. `preflight` keeps its own loop (it needs per-entry repository
 /// resolution alongside the filter as well as a boolean).
+/// The token a rollback undoes the bump of `t` with. The entry that bumped
+/// the formula made the change, so its token undoes it: the bump token for a
+/// direct commit, the pull-request token for a pull request. An entry no
+/// longer in the config falls back to the publisher's token variables.
+fn rollback_token(
+    ctx: &Context,
+    t: &anodizer_core::publish_evidence::HomebrewCoreTargetSnapshot,
+) -> anyhow::Result<Option<super::resolve::ResolvedToken>> {
+    let fallback = anodizer_core::config::HomebrewCoreConfig::default();
+    let entry = ctx
+        .config
+        .homebrew_cores
+        .iter()
+        .flatten()
+        .find(|c| {
+            resolve_formula_name(ctx, c).is_ok_and(|f| f == t.formula)
+                && resolve_upstream(c) == (t.upstream_owner.clone(), t.upstream_repo.clone())
+        })
+        .unwrap_or(&fallback);
+    if t.direct_commit {
+        resolve_token(ctx, entry)
+    } else {
+        resolve_pr_token(ctx, entry)
+    }
+}
+
 pub(crate) fn active_homebrew_core_configs(
     ctx: &Context,
 ) -> Vec<&anodizer_core::config::HomebrewCoreConfig> {
@@ -176,6 +202,44 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
 
     fn rollback_scope_needed(&self) -> Option<&'static str> {
         Self::ROLLBACK_SCOPE
+    }
+
+    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+        crate::scope::missing_unless_every_resolves(
+            self,
+            active_homebrew_core_configs(ctx).into_iter().map(|cfg| {
+                let pr_disabled = cfg
+                    .repository
+                    .as_ref()
+                    .and_then(|r| r.pull_request.as_ref())
+                    .and_then(|p| p.enabled)
+                    == Some(false);
+                let direct = match cfg.direct_commit.as_ref() {
+                    Some(s) => s.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))?,
+                    None => pr_disabled,
+                };
+                let resolved = if direct {
+                    resolve_token(ctx, cfg)
+                } else {
+                    resolve_pr_token(ctx, cfg)
+                };
+                resolved.map(|t| t.map(|t| t.token))
+            }),
+        )
+    }
+
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        crate::scope::missing_unless_any_resolves(
+            self,
+            decode_targets(&evidence.extra)
+                .iter()
+                .filter(|t| !(t.direct_commit && t.direct_commit_file.is_none()))
+                .map(|t| rollback_token(ctx, t).map(|t| t.map(|t| t.token))),
+        )
     }
 
     /// `true` — homebrew-core is a moderated public index; a nightly bump
@@ -278,6 +342,7 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
             };
             targets.push(crate::util::PrReconcileTarget {
                 publisher: HomebrewCorePublisher::PUBLISHER_NAME.into(),
+                api_base: anodizer_core::github_host::public_index_api_base(ctx.env_source()),
                 title,
                 upstream_owner,
                 upstream_repo,
@@ -364,28 +429,7 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
                 outcome.left_by_design(t.formula.clone());
                 continue;
             }
-            // The entry that bumped this formula opened the pull request, so
-            // its token closes it; an entry no longer in the config falls
-            // back to the publisher's token variables.
-            let fallback = anodizer_core::config::HomebrewCoreConfig::default();
-            let entry = ctx
-                .config
-                .homebrew_cores
-                .iter()
-                .flatten()
-                .find(|c| {
-                    resolve_formula_name(ctx, c).is_ok_and(|f| f == t.formula)
-                        && resolve_upstream(c)
-                            == (t.upstream_owner.clone(), t.upstream_repo.clone())
-                })
-                .unwrap_or(&fallback);
-            // A direct commit was pushed with the bump token; a pull request
-            // was opened with the pull-request token, which closes it.
-            let resolved = if t.direct_commit {
-                resolve_token(ctx, entry)
-            } else {
-                resolve_pr_token(ctx, entry)
-            };
+            let resolved = rollback_token(ctx, t);
             let token = match resolved {
                 Ok(token) => token.map(|resolved| resolved.token),
                 Err(e) => {
@@ -580,7 +624,7 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
                     deadline: ctx.retry_deadline(),
                     strict: ctx.preflight_is_strict(),
                 };
-                let base = anodizer_core::http::github_api_base(ctx.env_source());
+                let base = anodizer_core::github_host::public_index_api_base(ctx.env_source());
                 let check = crate::publisher_preflight::github_pull_request_repo_check_at(
                     &format!("{base}/repos/{up_owner}/{up_repo}"),
                     &probe,

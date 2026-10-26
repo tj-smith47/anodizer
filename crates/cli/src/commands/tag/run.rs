@@ -755,7 +755,10 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         anyhow::bail!(
             "cannot tag crate '{name}' at {new_version}: {}",
             anodizer_core::config::inherited_version_shared_conflict(
-                &anodizer_core::config::InheritedManifests::of(&workspace_root_path.join(path)),
+                &anodizer_core::config::InheritedManifests::of(
+                    &workspace_root_path,
+                    &workspace_root_path.join(path)
+                ),
                 inherited,
                 siblings,
                 bump_together_remedy(&loaded_config, name, siblings),

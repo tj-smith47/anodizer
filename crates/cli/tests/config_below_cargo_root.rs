@@ -297,10 +297,18 @@ fn a_crate_inheriting_a_version_above_its_config_is_refused_alike_by_tag_bump_an
         write(&x.join("NOTE"), "x\n");
         commit(dir, "feat: x change");
 
-        let reason = "crates/x/Cargo.toml takes its version from [workspace.package].version \
-                      (1.0.0) in Cargo.toml through `version.workspace = true`, so a bump of \
-                      this crate alone cannot change the version cargo builds; write the \
-                      crate's own `version = \"1.0.0\"` in crates/x/Cargo.toml";
+        // Run in the config's directory, the crate's own manifest is
+        // `Cargo.toml` there, and the workspace manifest above it is named
+        // whole.
+        let outer = anodizer_core::path_util::canonicalize(dir)
+            .unwrap()
+            .join("Cargo.toml");
+        let reason = format!(
+            "Cargo.toml takes its version from [workspace.package].version (1.0.0) in {} \
+             through `version.workspace = true`, so a bump of this crate alone cannot change \
+             the version cargo builds; write the crate's own `version = \"1.0.0\"` in Cargo.toml",
+            outer.display()
+        );
         let (ok, out) = anodizer(&x, &["tag", "--dry-run"]);
         assert!(!ok, "lockstep={lockstep}: {out}");
         assert!(
@@ -328,7 +336,10 @@ fn a_crate_inheriting_a_version_above_its_config_is_refused_alike_by_tag_bump_an
             .into_iter()
             .filter(|l| l.starts_with("cannot tag or bump"))
             .collect();
-        assert_eq!(ours, [&warning["Warning ".len()..]]);
+        // The page writes the Cargo workspace root as /home/me/work.
+        let root = outer.parent().unwrap().display().to_string();
+        let shown = warning["Warning ".len()..].replace(&root, "/home/me/work");
+        assert_eq!(ours, [shown.as_str()]);
         assert_eq!(git_out(dir, &["tag", "--list"]), "v1.0.0");
     }
 }

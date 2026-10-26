@@ -54,6 +54,26 @@ pub(crate) fn load_changelog_config(
     Ok(Some(cfg))
 }
 
+/// The web base a resolved login links under: the configured GitHub host
+/// (`github_urls`, through [`anodizer_core::github_host::web_base`]), so a
+/// GitHub Enterprise Server changelog links its own profiles.
+pub(crate) fn load_github_web(workspace_root: &std::path::Path) -> Result<String> {
+    let Some(cfg_path) = anodizer_core::config::find_config_candidate_in(workspace_root) else {
+        return Ok(anodizer_core::github_host::web_base(None));
+    };
+    let raw = anodizer_core::config::load_raw_config_value(&cfg_path)?;
+    let urls: Option<anodizer_core::config::GitHubUrlsConfig> = match raw.get("github_urls") {
+        Some(v) => Some(serde_yaml_ng::from_value(v.clone()).with_context(|| {
+            format!(
+                "failed to deserialize github_urls from {}",
+                anodizer_core::path_util::display_path(&cfg_path)
+            )
+        })?),
+        None => None,
+    };
+    Ok(anodizer_core::github_host::web_base(urls.as_ref()))
+}
+
 /// The scoping inputs read from the anodizer config beyond the `changelog`
 /// block: every declared crate's directory and the optional `monorepo.dir`,
 /// used to build the aggregate union in [`anodizer_core::changelog_scope`].
@@ -389,6 +409,7 @@ pub(crate) fn render_section_body(
     };
 
     let abbrev = cfg.resolved_abbrev();
+    let github_web = load_github_web(workspace_root)?;
     let body = render_changelog_with_provider(
         &grouped,
         ChangelogRenderOpts {
@@ -401,7 +422,7 @@ pub(crate) fn render_section_body(
             scm_provider: None,
             // On-disk Markdown gets no GitHub autolinking, so resolved
             // logins render as explicit links.
-            login_style: LoginStyle::Linked,
+            login_style: LoginStyle::Linked(&github_web),
         },
     )?;
     // `title: Some("")` above suppresses the `## <title>` heading entirely, so

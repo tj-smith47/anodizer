@@ -145,19 +145,43 @@ fn a_workspace_above_the_repository_is_the_one_cargo_reads_in_every_config_mode(
     for mode in MODES {
         let (_sup, repo) = workspace_above_the_repository(mode);
         let head = git_out(&repo, &["rev-parse", "HEAD"]);
-        let refusal = "takes its version from [workspace.package].version (2.0.0) in Cargo.toml \
-                       through `version.workspace = true`";
-
-        let (ok, out) = anodizer(&repo, &["bump", "--crate", "r", "--dry-run"]);
-        assert!(
-            !ok && out.contains("cannot bump crate 'r'") && out.contains(refusal),
-            "{mode}: {out}"
-        );
-        let (ok, out) = anodizer(&repo, &["tag", "--crate", "r", "--dry-run"]);
-        assert!(
-            !ok && out.contains("cannot tag crate 'r'") && out.contains(refusal),
-            "{mode}: {out}"
-        );
+        // The workspace manifest is outside the repository, so it is named
+        // whole from any directory; the member manifest is named as the
+        // config's directory reads it, or whole from another directory.
+        let real_repo = anodizer_core::path_util::canonicalize(&repo).unwrap();
+        let outer = real_repo.parent().unwrap().join("Cargo.toml");
+        let member_rel = match mode {
+            "single crate" => "Cargo.toml".to_string(),
+            _ => "r/Cargo.toml".to_string(),
+        };
+        let member_abs = real_repo.join(&member_rel);
+        let config = repo.join(".anodizer.yaml");
+        let elsewhere = TempDir::new().unwrap();
+        for (cwd, member, prefix) in [
+            (repo.as_path(), member_rel.clone(), vec![]),
+            (
+                elsewhere.path(),
+                member_abs.display().to_string(),
+                vec!["-f".to_string(), config.display().to_string()],
+            ),
+        ] {
+            let refusal = format!(
+                "{member} takes its version from [workspace.package].version (2.0.0) in {} \
+                 through `version.workspace = true`",
+                outer.display()
+            );
+            for verb in ["bump", "tag"] {
+                let mut args: Vec<&str> = prefix.iter().map(String::as_str).collect();
+                args.extend([verb, "--crate", "r", "--dry-run"]);
+                let (ok, out) = anodizer(cwd, &args);
+                assert!(
+                    !ok && out.contains(&format!("cannot {verb} crate 'r'"))
+                        && out.contains(&refusal),
+                    "{mode} from {}: {refusal}\n{out}",
+                    cwd.display()
+                );
+            }
+        }
 
         let (ok, out) = anodizer(
             &repo,
@@ -311,4 +335,234 @@ fn a_layout_cargo_refuses_stops_tag_with_cargos_message_before_any_write_in_ever
             "{mode}: the release stopped before any stage"
         );
     }
+}
+
+/// A layout cargo reads, in one config mode, with a committed `Cargo.lock`,
+/// and the crate `tag --crate` names.
+fn a_layout_cargo_reads(mode: &str) -> (TempDir, std::path::PathBuf, &'static str) {
+    let top = TempDir::new().unwrap();
+    let repo = top.path().join("repo");
+    let (name, config, tags, crate_dir): (&str, &str, &[&str], std::path::PathBuf) = match mode {
+        "single crate" => {
+            package(&repo, "n", "version = \"1.0.0\"");
+            (
+                "n",
+                "crates:\n  - name: n\n    path: .\n    tag_template: \"v{{ .Version }}\"\n    version_sync:\n      enabled: true\n",
+                &["v1.0.0"],
+                repo.clone(),
+            )
+        }
+        "lockstep" => {
+            write(
+                &repo.join("Cargo.toml"),
+                "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"1.0.0\"\n",
+            );
+            package(&repo.join("a"), "a", "version.workspace = true");
+            package(&repo.join("b"), "b", "version.workspace = true");
+            (
+                "a",
+                "crates:\n  - name: a\n    path: a\n  - name: b\n    path: b\n",
+                &["v1.0.0"],
+                repo.join("a"),
+            )
+        }
+        "per-crate" => {
+            write(
+                &repo.join("Cargo.toml"),
+                "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n",
+            );
+            package(&repo.join("a"), "a", "version = \"1.0.0\"");
+            package(&repo.join("b"), "b", "version = \"1.0.0\"");
+            (
+                "b",
+                "crates:\n  - name: a\n    path: a\n    tag_template: \"a-v{{ .Version }}\"\n    version_sync:\n      enabled: true\n  - name: b\n    path: b\n    tag_template: \"b-v{{ .Version }}\"\n    version_sync:\n      enabled: true\n",
+                &["a-v1.0.0", "b-v1.0.0"],
+                repo.join("b"),
+            )
+        }
+        other => panic!("no config mode {other}"),
+    };
+    write(&repo.join(".anodizer.yaml"), config);
+    write(
+        &repo.join("Cargo.lock"),
+        &format!("version = 4\n\n[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n"),
+    );
+    commit_and_tag(&repo, tags, &crate_dir.join("src/main.rs"));
+    (top, repo, name)
+}
+
+/// A `cargo update` that fails after the version writeback stops `tag`
+/// with cargo's message, and every manifest the writeback rewrote is put
+/// back and named: no bump commit, no tag, a clean tree.
+#[test]
+fn a_refused_lock_refresh_puts_back_every_rewritten_file_in_every_config_mode() {
+    assert!(
+        tool_on_path("git") && tool_on_path("cargo"),
+        "this test runs git and cargo"
+    );
+    for mode in MODES {
+        let (_top, repo, name) = a_layout_cargo_reads(mode);
+        let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+        tools
+            .tool("cargo")
+            .stderr("error: the lock refresh was refused\n")
+            .exit(101)
+            .install();
+        let path = std::env::join_paths(
+            std::iter::once(tools.bin_dir().to_path_buf())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let head = git_out(&repo, &["rev-parse", "HEAD"]);
+        let tags = git_out(&repo, &["tag", "--list"]);
+
+        let args: &[&str] = match mode {
+            "per-crate" => &["tag", "--crate", name],
+            _ => &["tag"],
+        };
+        let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+            .args(args)
+            .current_dir(&repo)
+            .env("PATH", &path)
+            .env("NO_COLOR", "1")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_ACTIONS")
+            .env_remove("CI")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.status.success(), "{mode}: {text}");
+        assert!(
+            tools.was_called("cargo"),
+            "{mode}: the refresh ran the stub: {text}"
+        );
+        let rewritten = match mode {
+            "single crate" => "Cargo.toml",
+            "lockstep" => "Cargo.toml",
+            _ => "b/Cargo.toml",
+        };
+        assert!(
+            text.contains("the lock refresh was refused")
+                && text.contains(
+                    "the run put back what it rewrote, leaving the tree as it found it: "
+                )
+                && text.contains(rewritten),
+            "{mode}: {text}"
+        );
+        assert_eq!(
+            git_out(&repo, &["rev-parse", "HEAD"]),
+            head,
+            "{mode}: no bump commit"
+        );
+        assert_eq!(git_out(&repo, &["tag", "--list"]), tags, "{mode}: no tag");
+        assert_eq!(
+            git_out(&repo, &["status", "--porcelain"]),
+            "",
+            "{mode}: the tree is clean"
+        );
+    }
+}
+
+/// cargo is asked for a workspace once per process, not once per crate or
+/// per check: `check config` on a lockstep workspace of ten crates runs
+/// `cargo metadata` at most eleven times (here once), counted through a
+/// `$CARGO` that logs each call and runs the real cargo.
+#[cfg(unix)]
+#[test]
+fn check_config_asks_cargo_for_a_ten_crate_workspace_at_most_once_per_crate_and_once_more() {
+    assert!(
+        tool_on_path("git") && tool_on_path("cargo"),
+        "this test runs git and cargo"
+    );
+    let top = TempDir::new().unwrap();
+    let repo = top.path().join("repo");
+    let names: Vec<String> = (0..10).map(|i| format!("c{i}")).collect();
+    write(
+        &repo.join("Cargo.toml"),
+        &format!(
+            "[workspace]\nmembers = [{}]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"1.0.0\"\n",
+            names
+                .iter()
+                .map(|n| format!("\"{n}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    );
+    let mut config = "crates:\n".to_string();
+    for name in &names {
+        package(&repo.join(name), name, "version.workspace = true");
+        config.push_str(&format!("  - name: {name}\n    path: {name}\n"));
+    }
+    write(&repo.join(".anodizer.yaml"), &config);
+    commit_and_tag(&repo, &["v1.0.0"], &repo.join("c0/src/main.rs"));
+
+    let real = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let log = top.path().join("calls.log");
+    let wrapper = top.path().join("cargo-wrapper");
+    anodizer_core::test_helpers::fake_tool::write_executable_script(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{real}' \"$@\"\n",
+            log.display()
+        ),
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+        .args(["check", "config"])
+        .current_dir(&repo)
+        .env("CARGO", &wrapper)
+        .env("NO_COLOR", "1")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GITHUB_ACTIONS")
+        .env_remove("CI")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    let metadata = calls.lines().filter(|l| l.starts_with("metadata ")).count();
+    assert!(
+        (1..=names.len() + 1).contains(&metadata),
+        "{metadata} cargo metadata calls:\n{calls}\n{text}"
+    );
+}
+
+/// monorepo.md quotes the refusal `tag` prints for a lockstep workspace
+/// whose `members` names a directory that does not exist, the repository
+/// written as `/home/me/work/repo`. The OS error text is the Unix one.
+#[cfg(unix)]
+#[test]
+fn the_layout_refusal_quoted_in_the_monorepo_docs_is_what_tag_prints() {
+    assert!(
+        tool_on_path("git") && tool_on_path("cargo"),
+        "this test runs git and cargo"
+    );
+    let (_top, repo, _, _) = layout_cargo_refuses("lockstep");
+    let (ok, out) = anodizer(&repo, &["tag"]);
+    assert!(!ok, "{out}");
+    let mut printed = out.clone();
+    for root in [
+        anodizer_core::path_util::canonicalize(&repo).unwrap(),
+        repo.clone(),
+    ] {
+        printed = printed.replace(&root.display().to_string(), "/home/me/work/repo");
+    }
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/monorepo.md");
+    let start = page
+        .find("$ anodizer tag\n       Error cannot tag crate 'a'\n")
+        .expect("monorepo.md quotes the layout refusal");
+    let block = &page[start + "$ anodizer tag\n".len()..];
+    let block = &block[..block.find("\n```").unwrap()];
+    assert_eq!(
+        printed.trim_end(),
+        block,
+        "monorepo.md quotes what tag prints"
+    );
 }

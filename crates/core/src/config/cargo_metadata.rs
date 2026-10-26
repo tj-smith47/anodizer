@@ -185,18 +185,20 @@ pub struct InheritedManifests {
 }
 
 impl InheritedManifests {
-    /// The manifests of the crate at `crate_dir`, each relative to the root
-    /// of the Cargo workspace it belongs to ([`cargo_workspace_root`]), so a
-    /// message reads the same from any config directory: a config sitting in
-    /// the crate's own directory still names `crates/x/Cargo.toml`, never a
-    /// bare `Cargo.toml` the reader cannot tell from the workspace's.
-    pub fn of(crate_dir: &Path) -> Self {
-        let dir = std::fs::canonicalize(crate_dir).unwrap_or_else(|_| crate_dir.to_path_buf());
-        let root = cargo_workspace_root(&dir).unwrap_or_else(|| dir.clone());
-        let show = |path: &Path| crate::path_util::display_under_root(&root, path);
+    /// The manifests of the crate at `crate_dir`, each named as a message
+    /// names a path under the project root `root`
+    /// ([`display_in_project`](crate::path_util::display_in_project)): the
+    /// crate's manifest relative to the config's directory (absolute from a
+    /// `-f` run started elsewhere), and a workspace manifest above the
+    /// project absolute, so each names a file the operator can open.
+    pub fn of(root: &Path, crate_dir: &Path) -> Self {
+        let dir =
+            crate::path_util::canonicalize(crate_dir).unwrap_or_else(|_| crate_dir.to_path_buf());
+        let workspace = cargo_workspace_root(&dir).unwrap_or_else(|| dir.clone());
+        let show = |path: &Path| crate::path_util::display_in_project(root, path);
         InheritedManifests {
             member: show(&dir.join("Cargo.toml")),
-            workspace: show(&root.join("Cargo.toml")),
+            workspace: show(&workspace.join("Cargo.toml")),
         }
     }
 }

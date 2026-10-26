@@ -169,3 +169,15 @@ fn build_homebrew_top_cask_reconcile_target_defaults_the_name_to_the_project() {
         .expect("target built");
     assert_eq!(t.package, "myproj");
 }
+
+#[test]
+fn a_tap_on_an_enterprise_host_is_searched_through_the_configured_api_in_every_config_mode() {
+    use crate::enterprise_host_tests::{ENTERPRISE_API, enterprise_ctx};
+    for mode in anodizer_core::test_helpers::tag_families::SCOPE_MODES {
+        let (_repo, ctx) = enterprise_ctx(mode, |c| {
+            c.publish = brew_crate(&c.name, Some(tap(None)), None).publish;
+        });
+        let t = crate_target(&ctx, "app").expect("target built");
+        assert_eq!(t.api_base, ENTERPRISE_API, "mode {mode}");
+    }
+}

@@ -414,7 +414,7 @@ fn compare_control(
     expected: &ExpectedControl,
     fields: &std::collections::BTreeMap<String, String>,
 ) -> Vec<SchemaFinding> {
-    let display = path.display();
+    let display = anodizer_core::path_util::display_path(path);
     let finding = |field: &str, msg: String| SchemaFinding {
         publisher: "nfpm".to_string(),
         field: format!("{format}:{field}"),

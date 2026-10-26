@@ -312,6 +312,8 @@ pub fn publish_to_krew(
                 repo_name: &repo_name,
                 branch_name: &branch_name,
                 update_existing_pr,
+                // The krew index lives on github.com whatever host the config names.
+                github_urls: None,
             },
             &pr_title(crate_name, &version),
             &format!(

@@ -70,7 +70,7 @@ you require none of it:
 | `filename` | `install.sh` |
 | `binaries` | a single-element list of the project name |
 | `repo` | `owner/name` parsed from the git `origin` remote |
-| `base_url` | `https://github.com` (API base derived as `<base_url>/api/v3` for GHE) |
+| `base_url` | the GitHub host `github_urls` names (`github_urls.download`, else the host of `github_urls.api`), else `https://github.com`; the API base is derived as `<base_url>/api/v3` for GHE |
 | `verify_checksum` | `true` |
 | `install_dir` | `/usr/local/bin` (falls back to `$HOME/.local/bin` at run time) |
 | asset names | derived from the configured targets, version-templated |

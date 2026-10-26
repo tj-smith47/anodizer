@@ -257,7 +257,7 @@ impl anodizer_core::Publisher for BlobPublisher {
         // `AZURE_STORAGE_*`), and `rollback_scope_needed` is a static `&str`
         // with no access to the active provider. A scope label here would be
         // matched against its first whitespace token as an env-var name (see
-        // `scope::scope_available_with_env`), so any human-readable phrase
+        // `rollback_scope_label_available`), so any human-readable phrase
         // would gate to a var that is never set and silently skip every blob
         // rollback. `rollback_via_object_store` already reports a
         // missing/invalid credential (per-target `build_store` / `delete`

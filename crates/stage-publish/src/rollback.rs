@@ -891,9 +891,8 @@ pub(crate) fn execute_rollback_step(
 #[cfg(test)]
 mod tests {
     //! Scope-availability tests inject a closed `MapEnvSource` on the test
-    //! `Context` (read through `scope_available_with_env(ctx.env_source())`)
-    //! rather than mutating process env, so the suite is hermetic and runs
-    //! fully in parallel — no `serial_test` group is required.
+    //! `Context` (read by `rollback_scope_label_available`), so the suite
+    //! is hermetic and runs fully in parallel with no `serial_test` group.
     use super::*;
     use crate::testing::*;
     use anodizer_core::test_helpers::TestContextBuilder;
@@ -1047,9 +1046,8 @@ mod tests {
     #[test]
     fn rollback_skips_when_no_scope_available() {
         let (mut ctx, _tmp) = ctx_with_dist();
-        // Inject an empty env source so the scope reads as unset through
-        // `scope_available_with_env(ctx.env_source())` — no process-env
-        // mutation, so the test is hermetic and needs no serial group.
+        // An empty env source reads the scope as unset with no process-env
+        // mutation, so the test needs no serial group.
         ctx.set_env_source(anodizer_core::MapEnvSource::new());
         let mut report = PublishReport::default();
         report

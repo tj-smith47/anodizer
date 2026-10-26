@@ -24,7 +24,11 @@ fn span(login: &str) -> String {
 fn style_login_mentions_styles_only_the_sentinel_span() {
     let line = format!("remove @ada usage ({})", span("ada"));
     assert_eq!(
-        style_login_mentions(&line, "ada", LoginStyle::Linked),
+        style_login_mentions(
+            &line,
+            "ada",
+            LoginStyle::Linked(anodizer_core::github_host::GITHUB_WEB)
+        ),
         "remove @ada usage ([@ada](https://github.com/ada))"
     );
     assert_eq!(
@@ -43,7 +47,11 @@ fn style_login_mentions_collapses_template_at_before_span() {
         "x (@ada)"
     );
     assert_eq!(
-        style_login_mentions(&line, "ada", LoginStyle::Linked),
+        style_login_mentions(
+            &line,
+            "ada",
+            LoginStyle::Linked(anodizer_core::github_host::GITHUB_WEB)
+        ),
         "x ([@ada](https://github.com/ada))"
     );
 }
@@ -54,7 +62,10 @@ fn style_login_mentions_collapses_template_at_before_span() {
 fn style_login_mentions_never_leaks_sentinels() {
     let half = format!("{MENTION_SENTINEL}@ADA");
     let line = format!("x ({half})");
-    for style in [LoginStyle::Bare, LoginStyle::Linked] {
+    for style in [
+        LoginStyle::Bare,
+        LoginStyle::Linked(anodizer_core::github_host::GITHUB_WEB),
+    ] {
         let out = style_login_mentions(&line, "ada", style);
         assert!(
             !out.contains(MENTION_SENTINEL),
@@ -719,5 +730,40 @@ fn slot_sections_date_chronology_prepends_newest() {
             "## [v0.5.0] - 2026-01-01".to_string(),
             "- old".to_string(),
         ]
+    );
+}
+
+/// An on-disk changelog links a login under the configured GitHub host, so a
+/// GitHub Enterprise Server project links its own profiles; with no
+/// `github_urls` the link is github.com's.
+#[test]
+fn a_linked_login_points_at_the_configured_github_host() {
+    let line = span("ada");
+    assert_eq!(
+        style_login_mentions(&line, "ada", LoginStyle::Linked("https://ghe.example.com")),
+        "[@ada](https://ghe.example.com/ada)"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(".anodizer.yaml"),
+        "project_name: app\ngithub_urls:\n  api: https://ghe.example.com/api/v3/\n",
+    )
+    .unwrap();
+    assert_eq!(
+        super::section::load_github_web(dir.path()).unwrap(),
+        "https://ghe.example.com"
+    );
+
+    let plain = tempfile::tempdir().unwrap();
+    std::fs::write(plain.path().join(".anodizer.yaml"), "project_name: app\n").unwrap();
+    assert_eq!(
+        super::section::load_github_web(plain.path()).unwrap(),
+        anodizer_core::github_host::GITHUB_WEB
+    );
+    let none = tempfile::tempdir().unwrap();
+    assert_eq!(
+        super::section::load_github_web(none.path()).unwrap(),
+        anodizer_core::github_host::GITHUB_WEB
     );
 }

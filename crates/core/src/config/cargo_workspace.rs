@@ -127,7 +127,7 @@ pub fn cargo_workspace(dir: &Path) -> Result<Option<CargoWorkspace>> {
 fn cargo_refusal(manifest: &Path, message: &str) -> anyhow::Error {
     anyhow!(
         "cargo cannot read the Cargo workspace of {} (`{}`):\n{}",
-        crate::path_util::display_path(manifest),
+        crate::path_util::display_resolved(manifest),
         crate::cargo_lock::cargo_metadata_command(manifest),
         message
     )
@@ -179,7 +179,7 @@ fn read_metadata(json: &[u8], manifest: &Path) -> Result<(PathBuf, Vec<PathBuf>)
 /// std::fs::write(root.join("crates/a/Cargo.toml"), "[package]\nname = \"a\"\nversion = \"1.0.0\"\n").unwrap();
 /// std::fs::write(root.join("crates/a/src/lib.rs"), "").unwrap();
 /// let found = anodizer_core::config::cargo_workspace_root(&root.join("crates/a")).unwrap();
-/// assert_eq!(found, std::fs::canonicalize(root).unwrap());
+/// assert_eq!(found, anodizer_core::path_util::canonicalize(root).unwrap());
 /// ```
 pub fn cargo_workspace_root(dir: &Path) -> Option<PathBuf> {
     cargo_workspace(dir)
@@ -206,7 +206,7 @@ pub fn check_cargo_layout(dir: &Path) -> Result<()> {
 /// std::fs::create_dir_all(tmp.path().join("sub")).unwrap();
 /// std::fs::write(tmp.path().join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
 /// let found = anodizer_core::config::cargo_manifest_dir(&tmp.path().join("sub")).unwrap();
-/// assert_eq!(found, std::fs::canonicalize(tmp.path()).unwrap());
+/// assert_eq!(found, anodizer_core::path_util::canonicalize(tmp.path()).unwrap());
 /// ```
 pub fn cargo_manifest_dir(dir: &Path) -> Option<PathBuf> {
     nearest_manifest_dir(&absolute(dir)?)
@@ -262,7 +262,10 @@ pub fn cargo_workspace_members(root: &Path) -> Result<Vec<PathBuf>> {
 /// cargo does. A root whose members (globs expanded, path dependencies
 /// followed, `exclude` taken out) do not list the package, a pointer to a
 /// manifest that declares no `[workspace]`, and an ancestor manifest that
-/// does not parse are refused, as cargo refuses them.
+/// does not parse are refused, as cargo refuses them. A `members` entry is
+/// matched by the path as written and the package by its canonical path, so
+/// a member reached through a symlink (`crates/*` holding a link to
+/// `real/a`) is refused too.
 fn read_by_hand(package_dir: &Path) -> Result<CargoWorkspace> {
     let manifest = package_dir.join("Cargo.toml");
     let own = parse_manifest(&manifest)?;
@@ -414,7 +417,14 @@ impl MemberWalk<'_> {
     /// cargo's `find_path_deps`: a member and, through its path
     /// dependencies, every package inside the root that is not excluded.
     fn visit(&mut self, dir: &Path, is_path_dep: bool) -> Result<()> {
-        let dir = absolute(dir).unwrap_or_else(|| dir.to_path_buf());
+        // cargo keeps a `members` entry as written, `.` and `..` resolved by
+        // text, and compares it with the package's canonical path, so a
+        // member reached through a symlink is never the package.
+        let dir = if is_path_dep {
+            absolute(dir).unwrap_or_else(|| dir.to_path_buf())
+        } else {
+            crate::path_util::lexically_normal(dir)
+        };
         let manifest = dir.join("Cargo.toml");
         if self.found.contains(&dir) {
             return Ok(());
@@ -540,19 +550,20 @@ fn nearest_manifest_dir(dir: &Path) -> Option<PathBuf> {
 }
 
 fn absolute(dir: &Path) -> Option<PathBuf> {
-    std::fs::canonicalize(dir)
+    crate::path_util::canonicalize(dir)
         .or_else(|_| std::path::absolute(dir))
         .ok()
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    crate::path_util::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// `path` with its `.` and `..` components resolved by text, as cargo's
 /// `normalize_path` does, and canonicalized when it exists.
 fn normalize(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| crate::path_util::lexically_normal(path))
+    crate::path_util::canonicalize(path)
+        .unwrap_or_else(|_| crate::path_util::lexically_normal(path))
 }
 
 fn read_manifest(dir: &Path) -> Option<Value> {
@@ -605,7 +616,7 @@ mod tests {
     }
 
     fn canon(p: &Path) -> PathBuf {
-        std::fs::canonicalize(p).unwrap()
+        crate::path_util::canonicalize(p).unwrap()
     }
 
     /// `Some(root)` for the workspace root `cargo metadata` prints when run in
@@ -904,7 +915,7 @@ mod tests {
             let by_hand = read_by_hand(&cargo_manifest_dir(&q).unwrap())
                 .ok()
                 .map(|ws| ws.root);
-            if by_hand != cargo && !HAND_DIVERGES.contains(&name) {
+            if by_hand != cargo {
                 wrong.push(format!(
                     "{name}: cargo answers {cargo:?}, the hand reading {by_hand:?}"
                 ));
@@ -912,14 +923,6 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
-
-    /// Layouts the hand reading (used only with no cargo on `PATH`) answers
-    /// differently from cargo, each for a cargo detail it does not model.
-    const HAND_DIVERGES: &[&str] = &[
-        // cargo matches a glob member by the path as written and the package
-        // by its canonical path, so a symlinked member never matches.
-        "L12 symlinked glob member",
-    ];
 
     #[test]
     fn a_refused_layout_is_an_error_with_cargos_own_message() {

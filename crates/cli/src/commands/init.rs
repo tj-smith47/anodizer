@@ -126,8 +126,7 @@ pub fn generate_config(root: &str) -> Result<String> {
             .and_then(|p| p.name.as_deref())
             .map(|s| s.to_string())
             .unwrap_or_else(|| {
-                root_path
-                    .canonicalize()
+                anodizer_core::path_util::canonicalize(root_path)
                     .ok()
                     .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
                     .unwrap_or_else(|| "project".to_string())
@@ -160,8 +159,7 @@ pub fn generate_config(root: &str) -> Result<String> {
                 .map(|s| s.to_string())
         })
         .unwrap_or_else(|| {
-            root_path
-                .canonicalize()
+            anodizer_core::path_util::canonicalize(root_path)
                 .ok()
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
                 .unwrap_or_else(|| "project".to_string())
@@ -177,7 +175,7 @@ pub fn generate_config(root: &str) -> Result<String> {
 /// root package and path dependencies inside the root).
 fn discover_workspace_crates(root: &str) -> Result<Vec<CrateInfo>> {
     let root_path = Path::new(root);
-    let canonical_root = std::fs::canonicalize(root_path).with_context(|| {
+    let canonical_root = anodizer_core::path_util::canonicalize(root_path).with_context(|| {
         format!(
             "cannot resolve {}",
             anodizer_core::path_util::display_path(root_path)
@@ -353,7 +351,7 @@ pub fn enroll_version_files(
     let log = StageLogger::new("init", Verbosity::from_flags(quiet, verbose, debug));
 
     let config_file = config_override.unwrap_or(Path::new(".anodizer.yaml"));
-    let config_path = config_file.display().to_string();
+    let config_path = anodizer_core::path_util::display_path(config_file);
     if !config_file.exists() {
         anyhow::bail!(
             "no '{config_path}' found — run `anodizer init` to scaffold one before enrolling version files"

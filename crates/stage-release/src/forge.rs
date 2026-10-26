@@ -189,7 +189,7 @@ pub(crate) async fn run_upload_loop<C: ForgeAssetClient>(
         .iter()
         .filter_map(|(path, custom_name)| {
             if !path.exists() {
-                missing_files.push(path.display().to_string());
+                missing_files.push(anodizer_core::path_util::display_path(path));
                 return None;
             }
             Some((path.clone(), asset_file_name(path, custom_name.as_deref())))

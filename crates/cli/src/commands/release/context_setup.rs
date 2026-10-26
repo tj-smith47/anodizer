@@ -414,7 +414,7 @@ pub(crate) fn resolve_project_root(config_path: &std::path::Path) -> Option<Path
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
     let candidate = std::path::absolute(dir).ok()?;
-    Some(dunce::canonicalize(&candidate).unwrap_or(candidate))
+    Some(anodizer_core::path_util::canonicalize(&candidate).unwrap_or(candidate))
 }
 
 /// Resolve `--host-targets` into `opts.targets` against the detected host

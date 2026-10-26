@@ -47,7 +47,7 @@ pub fn sync_version(
             anyhow::bail!(
                 "cannot set the version to {version}: {}",
                 anodizer_core::config::inherited_version_conflict(
-                    &anodizer_core::config::InheritedManifests::of(&root.join(crate_path)),
+                    &anodizer_core::config::InheritedManifests::of(root, &root.join(crate_path)),
                     &inherited
                 )
             );
@@ -140,7 +140,8 @@ pub fn read_cargo_version_opt(root: &Path, crate_path: &str) -> Result<Option<St
 /// manifests are never rewritten; a manifest outside the repository is never
 /// written either, since the tag commit could not hold it.
 fn member_manifests(repo_root: &Path, crate_dir: &Path) -> Result<Vec<PathBuf>> {
-    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let canonical =
+        |p: &Path| anodizer_core::path_util::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let repo = canonical(repo_root);
     let Some(workspace) = anodizer_core::config::cargo_workspace(crate_dir)? else {
         return Ok(Vec::new());
@@ -165,8 +166,8 @@ fn member_manifests(repo_root: &Path, crate_dir: &Path) -> Result<Vec<PathBuf>> 
 /// rewrite pins inside its own workspace, never a sibling group on a different
 /// cadence.
 pub fn cargo_workspace_root_for(repo_root: &Path, crate_dir: &Path) -> PathBuf {
-    let repo_root_canon =
-        std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    let repo_root_canon = anodizer_core::path_util::canonicalize(repo_root)
+        .unwrap_or_else(|_| repo_root.to_path_buf());
     anodizer_core::config::cargo_workspace_root(crate_dir)
         .filter(|root| root.starts_with(&repo_root_canon) || repo_root_canon.starts_with(root))
         .unwrap_or(repo_root_canon)

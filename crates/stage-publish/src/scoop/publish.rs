@@ -214,7 +214,11 @@ pub fn publish_to_scoop(ctx: &mut Context, crate_name: &str, log: &StageLogger) 
             // this commit whatever happens after it.
             ctx.record_committed_work(super::publisher::scoop_evidence(vec![ScoopTarget {
                 target: crate_name.to_string(),
-                repo_url: format!("https://github.com/{repo_owner}/{repo_name}.git"),
+                repo_url: anodizer_core::github_host::clone_url(
+                    ctx.config.github_urls.as_ref(),
+                    &repo_owner,
+                    &repo_name,
+                ),
                 branch: branch.clone(),
                 token_env_var: Some("SCOOP_BUCKET_TOKEN".to_string()),
                 commit: Some(commit.clone()),
@@ -253,6 +257,7 @@ pub fn publish_to_scoop(ctx: &mut Context, crate_name: &str, log: &StageLogger) 
             // `ScoopConfig` because there's no real "blocked queue" to
             // recover from here.
             update_existing_pr: false,
+            github_urls: ctx.config.github_urls.as_ref(),
         },
         &pr_title(manifest_name, &version),
         &format!(

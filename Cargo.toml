@@ -153,8 +153,8 @@ flate2 = "1"
 tar = "0.4"
 zip = { version = "8", default-features = false, features = ["deflate"] }
 tempfile = "3"
-# Resolves a test fixture directory the way a child process reports its
-# cwd (macOS `/private`, no Windows `\\?\` prefix).
+# A canonical path without the Windows `\\?\` prefix
+# (`path_util::canonicalize`), which a message prints and cargo is handed.
 dunce = "1.0.5"
 # Cross-platform free-space probe (statvfs on unix, GetDiskFreeSpaceExW on
 # Windows) for the determinism harness's disk-headroom guard. `sync` only —

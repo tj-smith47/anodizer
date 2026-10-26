@@ -371,6 +371,7 @@ pub(crate) fn render_scoop_manifest_for_crate(
     let opts = ManifestOptions {
         homepage: homepage_rendered.as_deref(),
         github_slug,
+        github_urls: ctx.config.github_urls.as_ref(),
         persist: persist.as_deref(),
         depends: depends.as_deref(),
         pre_install: pre_install.as_deref(),

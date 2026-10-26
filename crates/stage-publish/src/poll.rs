@@ -295,7 +295,7 @@ pub(crate) fn run_post_publish_pollers(ctx: &mut Context, selected: &[String], l
                 jobs.push(post_publish::PollJob::Winget {
                     package_identifier: pkg_id,
                     version: version.clone(),
-                    api_base_url: "https://api.github.com".to_string(),
+                    api_base_url: anodizer_core::github_host::GITHUB_API.to_string(),
                     upstream_slug: format!("{upstream_owner}/{upstream_repo}"),
                     search_in_title: cfg.commit_msg_template.is_none(),
                     token,

@@ -18,6 +18,10 @@
 //!   on anything else. Mirrors the artifactory rollback bucketing in
 //!   [`crate::artifactory::DeleteOutcome`].
 //!
+//! Every caller rolls back a pull request against a public github.com
+//! index (krew-index, winget-pkgs, homebrew-core, SchemaStore), so the API
+//! base is github.com's whatever `github_urls:` names.
+//!
 //! Why a raw http helper instead of extending `anodizer_core::GitHubClient`?
 //! `GitHubClient` is a trait bound on release operations (create/list/
 //! delete release, upload asset). Adding PR ops would muddy that
@@ -35,8 +39,6 @@ use std::time::Duration;
 
 use anodizer_core::EnvSource;
 use anyhow::Context as _;
-
-use anodizer_core::http::github_api_base;
 
 // CloseOutcome — bucket the close-PR PATCH response
 
@@ -353,7 +355,7 @@ fn list_prs_for_head<E: EnvSource + ?Sized>(
     env: &E,
 ) -> Result<Vec<(OpenPullRequest, bool)>, FindPrError> {
     const PAGE_CAP: usize = 10;
-    let base = github_api_base(env);
+    let base = anodizer_core::github_host::public_index_api_base(env);
     let head = format!("{}:{}", fork_owner, branch);
     let first_url = format!(
         "{}/repos/{}/{}/pulls?state={state}&head={}&per_page=100",
@@ -492,7 +494,7 @@ pub(crate) fn close_pr_via_api_with_env<E: EnvSource + ?Sized>(
     token: &str,
     env: &E,
 ) -> CloseOutcome {
-    let base = github_api_base(env);
+    let base = anodizer_core::github_host::public_index_api_base(env);
     let url = format!(
         "{}/repos/{}/{}/pulls/{}",
         base, upstream_owner, upstream_repo, pr_number

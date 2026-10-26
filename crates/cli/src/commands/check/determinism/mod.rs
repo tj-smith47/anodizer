@@ -446,8 +446,10 @@ fn refuse_a_config_the_rebuild_cannot_find(
     root: &std::path::Path,
 ) -> Result<()> {
     let found = crate::pipeline::find_config_in(root).ok();
-    let same = |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize())
-    {
+    let same = |a: &std::path::Path, b: &std::path::Path| match (
+        anodizer_core::path_util::canonicalize(a),
+        anodizer_core::path_util::canonicalize(b),
+    ) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
     };

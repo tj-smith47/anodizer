@@ -512,7 +512,7 @@ fn run_snap_jobs(
             .snap_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| job.snap_path.display().to_string());
+            .unwrap_or_else(|| anodizer_core::path_util::display_path(&job.snap_path));
         thread_log.status(&format!("packed snap {snap_name}"));
 
         Ok(Artifact {

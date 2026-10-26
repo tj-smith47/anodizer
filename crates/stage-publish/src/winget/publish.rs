@@ -379,6 +379,7 @@ fn open_pr_for_target(
     crate::preflight::query_open_version_pr(
         &crate::preflight::OpenPrQuery {
             publisher: "winget",
+            api_base: &anodizer_core::github_host::public_index_api_base(ctx.env_source()),
             expect_title: expect_title.as_deref(),
             upstream_owner: &target.upstream_owner,
             upstream_repo: &target.upstream_repo,
@@ -405,6 +406,20 @@ pub(crate) fn run_per_crate_start_message(crate_name: &str) -> String {
 /// [`anodizer_core::Publisher::requirements`] and
 /// [`anodizer_core::Publisher::config_fully_inactive`] so the two cannot
 /// diverge.
+/// The token a rollback closes the pull request of `t` with: the one the
+/// submission opened it with, read from the winget block of the crate `t`
+/// names through [`util::resolve_pr_token`].
+fn rollback_pr_token(
+    ctx: &Context,
+    t: &anodizer_core::publish_evidence::WingetTargetSnapshot,
+) -> anyhow::Result<Option<String>> {
+    let repository = crate::util::find_crate_in_universe(ctx, &t.crate_name)
+        .and_then(|c| c.publish.as_ref())
+        .and_then(|p| p.winget.as_ref())
+        .and_then(|w| w.repository.as_ref());
+    util::resolve_pr_token(ctx, repository, Some("WINGET_PKGS_TOKEN"))
+}
+
 pub(crate) fn active_winget_configs(ctx: &Context) -> Vec<&anodizer_core::config::WingetConfig> {
     let selected = &ctx.options.selected_crates;
     ctx.config
@@ -429,8 +444,12 @@ fn winget_evidence(targets: Vec<WingetTarget>) -> anodizer_core::PublishEvidence
     let mut evidence = anodizer_core::PublishEvidence::new("winget");
     if let Some(first) = targets.first() {
         evidence.primary_ref = Some(format!(
-            "https://github.com/{}/{}/pulls?q=head%3A{}%3A{}",
-            first.upstream_owner, first.upstream_repo, first.fork_owner, first.branch
+            "{}/{}/{}/pulls?q=head%3A{}%3A{}",
+            anodizer_core::github_host::GITHUB_WEB,
+            first.upstream_owner,
+            first.upstream_repo,
+            first.fork_owner,
+            first.branch
         ));
     }
     evidence.extra =
@@ -452,6 +471,28 @@ impl anodizer_core::Publisher for WingetPublisher {
     }
     fn rollback_scope_needed(&self) -> Option<&'static str> {
         Self::ROLLBACK_SCOPE
+    }
+
+    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+        crate::scope::missing_unless_every_resolves(
+            self,
+            active_winget_configs(ctx).into_iter().map(|cfg| {
+                util::resolve_pr_token(ctx, cfg.repository.as_ref(), Some("WINGET_PKGS_TOKEN"))
+            }),
+        )
+    }
+
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        crate::scope::missing_unless_any_resolves(
+            self,
+            decode_winget_targets(&evidence.extra)
+                .iter()
+                .map(|t| rollback_pr_token(ctx, t)),
+        )
     }
 
     fn skips_on_nightly(&self) -> bool {
@@ -717,23 +758,20 @@ impl anodizer_core::Publisher for WingetPublisher {
         for t in &targets {
             let label = format!("{} {}", t.package_id, t.version);
             let upstream = format!("{}/{}", t.upstream_owner, t.upstream_repo);
-            let repository = crate::util::find_crate_in_universe(ctx, &t.crate_name)
-                .and_then(|c| c.publish.as_ref())
-                .and_then(|p| p.winget.as_ref())
-                .and_then(|w| w.repository.as_ref());
-            let token = match util::resolve_pr_token(ctx, repository, Some("WINGET_PKGS_TOKEN")) {
+            let token = match rollback_pr_token(ctx, t) {
                 Ok(Some(token)) => token,
                 Ok(None) => {
                     log.warn(&format!(
                         "skipped rollback for winget '{label}' — no token resolvable for \
                          {upstream} (the rollback read {}); close it via \
-                         https://github.com/{upstream}/pulls?q=is%3Apr+head%3A{}%3A{}",
+                         {}/{upstream}/pulls?q=is%3Apr+head%3A{}%3A{}",
                         crate::util::token_order_hint(
                             ctx,
                             crate::util::PR_TOKEN_ORDER,
                             "winget",
                             &["WINGET_PKGS_TOKEN"],
                         ),
+                        anodizer_core::github_host::GITHUB_WEB,
                         t.fork_owner,
                         t.branch
                     ));
@@ -802,7 +840,10 @@ impl anodizer_core::Publisher for WingetPublisher {
                 continue;
             }
             for n in prs {
-                let pr_url = format!("https://github.com/{upstream}/pull/{n}");
+                let pr_url = format!(
+                    "{}/{upstream}/pull/{n}",
+                    anodizer_core::github_host::GITHUB_WEB
+                );
                 log.status(&format!("closing winget PR for '{label}' ({pr_url})"));
                 match crate::util::close_pr_via_api_with_env(
                     &t.upstream_owner,
@@ -848,9 +889,11 @@ impl anodizer_core::Publisher for WingetPublisher {
         let policy = anodizer_core::retry::RetryPolicy::PREFLIGHT;
         Ok(crate::publisher_preflight::for_each_active_github_repo(
             ctx,
+            crate::publisher_preflight::RepoHome::PublicIndex {
+                upstream: Some(("microsoft", "winget-pkgs")),
+            },
             &policy,
             "WINGET_PKGS_TOKEN",
-            Some(("microsoft", "winget-pkgs")),
             ctx.config
                 .crate_universe()
                 .into_iter()

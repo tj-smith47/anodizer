@@ -489,6 +489,7 @@ fn test_manifest_all_new_fields_together() {
     let opts = ManifestOptions {
         homepage: Some("https://example.com"),
         github_slug: None,
+        github_urls: None,
         persist: Some(&persist),
         depends: Some(&depends),
         pre_install: Some(&pre),

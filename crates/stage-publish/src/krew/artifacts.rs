@@ -357,9 +357,9 @@ pub(crate) fn render_krew_manifest_for_crate(
         .as_ref()
         .and_then(|r| r.github.as_ref())
         .map(|gh| (gh.owner.clone(), gh.name.clone()));
-    let github_slug = plugin_github
-        .as_ref()
-        .map(|(owner, name)| format!("{}/{}", owner, name));
+    let plugin_page = plugin_github.as_ref().map(|(owner, name)| {
+        anodizer_core::github_host::repo_url(ctx.config.github_urls.as_ref(), owner, name)
+    });
     // The homepage fallback's final arm needs the krew-index repo owner; resolve
     // it the same way the live path does, but only for the fallback (no error
     // when the repository block is absent and another fallback already applies).
@@ -367,8 +367,9 @@ pub(crate) fn render_krew_manifest_for_crate(
     // path the owner is always present and this matches its output. An empty /
     // absent owner (only reachable via the offline validator, which does not
     // require the block) drops the final arm rather than emit a degenerate
-    // `https://github.com//crate` URL — never widen leniency past the live
-    // path's guarantees.
+    // URL with an empty owner — never widen leniency past the live
+    // path's guarantees. That owner forks krew-index, which lives on
+    // github.com, so the arm names github.com whatever `github_urls` says.
     let repo_owner_fallback = crate::util::resolve_repo_owner_name(krew_cfg.repository.as_ref())
         .map(|(owner_raw, _)| util::render_or_warn(ctx, log, "krew.repository.owner", &owner_raw))
         .transpose()?
@@ -377,15 +378,14 @@ pub(crate) fn render_krew_manifest_for_crate(
         .homepage
         .clone()
         .or_else(|| ctx.config.meta_homepage_for(crate_name).map(str::to_string))
+        .or(plugin_page)
         .or_else(|| {
-            github_slug
-                .as_deref()
-                .map(|slug| format!("https://github.com/{}", slug))
-        })
-        .or_else(|| {
-            repo_owner_fallback
-                .as_deref()
-                .map(|owner| format!("https://github.com/{}/{}", owner, crate_name))
+            repo_owner_fallback.as_deref().map(|owner| {
+                format!(
+                    "{}/{owner}/{crate_name}",
+                    anodizer_core::github_host::GITHUB_WEB
+                )
+            })
         })
         .unwrap_or_default();
     let homepage = ctx

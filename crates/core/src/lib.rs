@@ -42,6 +42,7 @@ pub mod fs_atomic;
 pub mod git;
 pub mod gitea_url;
 pub mod github_client;
+pub mod github_host;
 pub mod harness_signing;
 pub mod hashing;
 pub mod hooks;

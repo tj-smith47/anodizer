@@ -105,7 +105,7 @@ pub(crate) fn clone_repo_with_auth(
 }
 
 /// Inject an auth token into an HTTPS git URL.
-/// `https://github.com/owner/repo.git` → `https://x-access-token:<token>@github.com/owner/repo.git`
+/// `https://<host>/owner/repo.git` → `https://x-access-token:<token>@<host>/owner/repo.git`
 fn inject_token_in_url(url: &str, token: &str) -> String {
     if let Some(rest) = url.strip_prefix("https://") {
         format!("https://x-access-token:{}@{}", token, rest)
@@ -422,9 +422,10 @@ pub(crate) fn clone_repo(
     }
 
     // Fall back to HTTPS clone.
-    let repo_url = format!(
-        "https://github.com/{}/{}.git",
-        fallback_owner, fallback_name
+    let repo_url = anodizer_core::github_host::clone_url(
+        ctx.config.github_urls.as_ref(),
+        fallback_owner,
+        fallback_name,
     );
     clone_repo_with_auth(&repo_url, token, tmp_dir, label, log)
 }
@@ -999,12 +1000,37 @@ mod tests {
         );
     }
 
-    // HTTPS fallback branch coverage is deferred — the production
-    // dispatcher builds `https://github.com/<owner>/<name>.git`
-    // unconditionally on the no-git-url path, so testing that branch
-    // without a real network round-trip would need either a local
-    // HTTPS reverse proxy or a refactor to inject the base URL.
-    // Neither is worth the complexity for a single branch arrow.
+    /// With no `repository.git.url` the clone reads
+    /// `<github_urls.download>/<owner>/<name>.git`, so a GitHub Enterprise
+    /// tap is cloned from its own host. A `file://` base stands in for the
+    /// host.
+    #[test]
+    fn the_https_fallback_clones_from_the_configured_github_host() {
+        let (url, _bare, _work) = make_bare_remote();
+        let host = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(host.path().join("acme")).unwrap();
+        anodizer_core::test_helpers::git_test_ok(
+            host.path(),
+            &["clone", "--bare", &url, "acme/tap.git"],
+        );
+        let base = format!(
+            "file:///{}",
+            host.path()
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        );
+        let mut ctx = TestContextBuilder::new().build();
+        ctx.config.github_urls = Some(anodizer_core::config::GitHubUrlsConfig {
+            download: Some(base),
+            ..Default::default()
+        });
+        let log = StageLogger::new("test", Verbosity::Quiet);
+        let dest = tempfile::tempdir().unwrap();
+        clone_repo(&ctx, None, "acme", "tap", None, dest.path(), "ghes", &log)
+            .expect("the fallback clones from the configured host");
+        assert!(dest.path().join("README").exists());
+    }
 
     /// A non-"github" `token_type` triggers a warn but does NOT abort
     /// dispatch — anodizer currently only implements GitHub, but the

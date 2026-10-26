@@ -249,6 +249,7 @@ pub(crate) fn build_krew_reconcile_target(
     let version = anodizer_core::git::normalized_version(&ctx.version());
     Ok(Some(crate::util::PrReconcileTarget {
         publisher: KrewPublisher::PUBLISHER_NAME.into(),
+        api_base: anodizer_core::github_host::public_index_api_base(ctx.env_source()),
         title: crate::krew::publish::pr_title(crate_name, &version),
         upstream_owner,
         upstream_repo,
@@ -280,6 +281,33 @@ impl anodizer_core::Publisher for KrewPublisher {
     }
     fn rollback_scope_needed(&self) -> Option<&'static str> {
         Self::ROLLBACK_SCOPE
+    }
+
+    /// An entry in `mode: bot` opens no pull request of anodizer's, so its
+    /// rollback closes nothing and needs no token.
+    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+        crate::scope::missing_unless_every_resolves(
+            self,
+            active_krew_configs(ctx)
+                .into_iter()
+                .filter(|cfg| cfg.mode != Some(anodizer_core::config::KrewMode::Bot))
+                .map(|cfg| {
+                    util::resolve_pr_token(ctx, cfg.repository.as_ref(), Some("KREW_INDEX_TOKEN"))
+                }),
+        )
+    }
+
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        crate::scope::missing_unless_any_resolves(
+            self,
+            decode_krew_targets(&evidence.extra)
+                .iter()
+                .map(|t| rollback_pr_token(ctx, t)),
+        )
     }
     fn skips_on_nightly(&self) -> bool {
         true
@@ -578,8 +606,11 @@ impl anodizer_core::Publisher for KrewPublisher {
         let counts = std::sync::Mutex::new((0usize, 0usize, Vec::<String>::new()));
         let pr_url_of = |job: &CloseJob| {
             format!(
-                "https://github.com/{}/{}/pull/{}",
-                job.upstream_owner, job.upstream_repo, job.pr_number
+                "{}/{}/{}/pull/{}",
+                anodizer_core::github_host::GITHUB_WEB,
+                job.upstream_owner,
+                job.upstream_repo,
+                job.pr_number
             )
         };
         let panicked = crate::util::fan_out_rollback_jobs(&jobs, &log, "krew", |job| {
@@ -649,9 +680,11 @@ impl anodizer_core::Publisher for KrewPublisher {
         let policy = anodizer_core::retry::RetryPolicy::PREFLIGHT;
         Ok(crate::publisher_preflight::for_each_active_github_repo(
             ctx,
+            crate::publisher_preflight::RepoHome::PublicIndex {
+                upstream: Some(("kubernetes-sigs", "krew-index")),
+            },
             &policy,
             "KREW_INDEX_TOKEN",
-            Some(("kubernetes-sigs", "krew-index")),
             ctx.config
                 .crate_universe()
                 .into_iter()

@@ -132,6 +132,13 @@ pub(super) fn gh_auth_token<G: GhProgram + ?Sized>(gh_binary: &G) -> Result<Stri
     }
 }
 
+/// Whether gh holds a login for its host: `gh auth token` printed a
+/// token. A rollback that runs through gh with no token of its own
+/// authenticates with that login.
+pub fn gh_holds_a_login<G: GhProgram + ?Sized>(gh_binary: &G) -> bool {
+    gh_auth_token(gh_binary).is_ok()
+}
+
 pub(super) fn token_sha256(token: &str) -> String {
     use sha2::Digest;
     crate::hashing::hex_lower(&sha2::Sha256::digest(token.trim().as_bytes()))

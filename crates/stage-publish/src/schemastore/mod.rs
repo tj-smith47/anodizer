@@ -55,6 +55,29 @@ impl anodizer_core::Publisher for SchemastorePublisher {
     fn rollback_scope_needed(&self) -> Option<&'static str> {
         Self::ROLLBACK_SCOPE
     }
+    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+        if !schemastore_active(ctx) {
+            return None;
+        }
+        crate::scope::missing_unless_every_resolves(
+            self,
+            [crate::util::resolve_pr_token(
+                ctx,
+                ctx.config.schemastore.repository.as_ref(),
+                Some(publish::TOKEN_ENV_VAR),
+            )],
+        )
+    }
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &PublishEvidence,
+    ) -> Option<&'static str> {
+        crate::scope::missing_unless_any_resolves(
+            self,
+            rollback::rollback_credentials(ctx, evidence),
+        )
+    }
     fn skips_on_nightly(&self) -> bool {
         true
     }

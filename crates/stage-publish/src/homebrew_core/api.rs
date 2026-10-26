@@ -3,8 +3,8 @@
 //! contents API, ensure a fork, and open the pull request. Everything is
 //! API-only — the publisher never clones the (multi-gigabyte) formula repo.
 //!
-//! The API base resolves through [`anodizer_core::http::github_api_base`],
-//! so tests drive the whole flow against an in-process scripted responder
+//! homebrew-core lives on github.com, so the API base resolves through
+//! [`anodizer_core::github_host::api_base`] with no configured hosts, and tests drive the whole flow against an in-process scripted responder
 //! via the `ANODIZER_GITHUB_API_BASE` override.
 
 use std::time::Duration;
@@ -50,7 +50,7 @@ impl GithubApi {
         Ok(Self {
             client: anodizer_core::http::blocking_client(Duration::from_secs(30))
                 .context("homebrew-core: build HTTP client")?,
-            base: anodizer_core::http::github_api_base(env),
+            base: anodizer_core::github_host::public_index_api_base(env),
             token: token.to_string(),
         })
     }

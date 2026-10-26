@@ -202,8 +202,8 @@ pub trait Publisher: Send + Sync {
     /// The rollback credential this context cannot reach, if any.
     ///
     /// `Some(label)` when [`Publisher::rollback_scope_needed`] names a scope
-    /// and the env var its label opens with is unset (or empty) in `ctx`'s
-    /// env source. `None` when no scope is needed, when the credential is
+    /// and the credential its label names does not reach `ctx`
+    /// ([`rollback_scope_label_available`]). `None` when no scope is needed, when the credential is
     /// present, or when [`Publisher::retain_on_rollback`] is set — a
     /// publisher whose work is never unwound needs no credential to unwind
     /// it. Both the preflight and `anodizer tag rollback` ask this one
@@ -215,7 +215,7 @@ pub trait Publisher: Send + Sync {
             return None;
         }
         self.rollback_scope_needed()
-            .filter(|label| !rollback_scope_label_available(label, ctx.env_source()))
+            .filter(|label| !rollback_scope_label_available(label, ctx))
     }
 
     /// The rollback credential this context cannot reach for the work
@@ -226,7 +226,7 @@ pub trait Publisher: Send + Sync {
     /// without one is rolled back without one.
     fn missing_rollback_scope_for(
         &self,
-        ctx: &Context,
+        ctx: &mut Context,
         _evidence: &crate::PublishEvidence,
     ) -> Option<&'static str> {
         self.missing_rollback_scope(ctx)
@@ -621,20 +621,25 @@ impl std::fmt::Display for AbsenceUnproven {
 
 impl std::error::Error for AbsenceUnproven {}
 
-/// Whether the env var a rollback-scope label opens with is set to a value
-/// that is not blank.
+/// Whether the credential a rollback-scope label names reaches `ctx`.
 ///
 /// A label reads `"CARGO_REGISTRY_TOKEN yank"`: the first whitespace-separated
 /// token names the variable, and the rest describes the scope for the
 /// operator (it cannot be verified against the token without an API
-/// round-trip). `GITHUB_TOKEN` resolves through the canonical GitHub-token
-/// chain, so its `ANODIZER_GITHUB_TOKEN` alias counts.
-pub fn rollback_scope_label_available<E: crate::EnvSource + ?Sized>(label: &str, env: &E) -> bool {
+/// round-trip). `GITHUB_TOKEN` stands for the run's GitHub token
+/// ([`Context::github_run_or_env_token`]): `--token`, a token file the run
+/// read, `ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN`. Any other
+/// variable counts when it holds a value that is not blank.
+///
+/// A publisher whose rollback reads a credential from its config, from a
+/// variable the config names or from gh's login overrides
+/// [`Publisher::missing_rollback_scope`] with that resolver.
+pub fn rollback_scope_label_available(label: &str, ctx: &Context) -> bool {
     let env_var = label.split_once(' ').map(|(v, _)| v).unwrap_or(label);
     if env_var == "GITHUB_TOKEN" {
-        return crate::git::resolve_github_token_with_env(None, &|key| env.var(key)).is_some();
+        return ctx.github_run_or_env_token().is_some();
     }
-    env.var(env_var)
+    ctx.env_var(env_var)
         .as_deref()
         .and_then(crate::git::non_blank_token)
         .is_some()
@@ -827,18 +832,53 @@ mod tests {
         let mut ctx = Context::test_fixture();
         ctx.set_env_source(crate::MapEnvSource::new());
         assert_eq!(Retained.missing_rollback_scope(&ctx), None);
+    }
+
+    #[test]
+    fn a_rollback_label_reads_the_run_token_the_github_variables_and_its_own_variable() {
+        let with_env = |env: crate::MapEnvSource| {
+            let mut ctx = Context::test_fixture();
+            ctx.set_env_source(env);
+            ctx
+        };
+        let ctx = with_env(crate::MapEnvSource::new());
         assert!(!rollback_scope_label_available(
             "RETAINED_TOKEN delete",
-            &crate::MapEnvSource::new()
+            &ctx
         ));
+        assert!(!rollback_scope_label_available(
+            "GITHUB_TOKEN contents:write",
+            &ctx
+        ));
+        let ctx = with_env(crate::MapEnvSource::new().with("RETAINED_TOKEN", "  "));
+        assert!(!rollback_scope_label_available(
+            "RETAINED_TOKEN delete",
+            &ctx
+        ));
+        let ctx = with_env(crate::MapEnvSource::new().with("RETAINED_TOKEN", "x"));
         assert!(rollback_scope_label_available(
             "RETAINED_TOKEN delete",
-            &crate::MapEnvSource::new().with("RETAINED_TOKEN", "x")
+            &ctx
         ));
+        for var in crate::git::GITHUB_TOKEN_ENV_LADDER {
+            let ctx = with_env(crate::MapEnvSource::new().with(*var, "x"));
+            assert!(
+                rollback_scope_label_available("GITHUB_TOKEN contents:write", &ctx),
+                "{var}"
+            );
+        }
+        let mut ctx = with_env(crate::MapEnvSource::new());
+        ctx.options.token = Some("ghp_from_a_token_file".into());
+        ctx.token_type = crate::scm::ScmTokenType::GitHub;
         assert!(rollback_scope_label_available(
             "GITHUB_TOKEN contents:write",
-            &crate::MapEnvSource::new().with("ANODIZER_GITHUB_TOKEN", "x")
+            &ctx
         ));
+        ctx.token_type = crate::scm::ScmTokenType::GitLab;
+        assert!(
+            !rollback_scope_label_available("GITHUB_TOKEN contents:write", &ctx),
+            "a GitLab run token is no GitHub credential"
+        );
     }
 
     #[test]
@@ -1032,6 +1072,156 @@ mod tests {
             "artifactory rollback left 2 targets in place: https://a.example/x, \
              https://a.example/y; remove the cause each warning names and run \
              `anodizer tag rollback` again"
+        );
+    }
+
+    /// The publishers of `text` that name a rollback label, each with
+    /// whether its impl answers the gate itself
+    /// (`fn missing_rollback_scope(`). A label is the body of its
+    /// `rollback_scope_needed`, or, for `Self::ROLLBACK_SCOPE`, the fifth
+    /// argument of the type's `simple_publisher!`; a `None` there, or no
+    /// `rollback_scope_needed` at all, names no label.
+    fn labeled_publishers(text: &str) -> Vec<(String, bool)> {
+        use crate::test_helpers::test_sources::{cached_regex, impl_blocks, without_comments};
+        let lines: Vec<&str> = text.lines().collect();
+        let trait_impl = cached_regex(r"\bPublisher\s+for\s+");
+        let scope_fn = cached_regex(r"fn rollback_scope_needed\([^)]*\)[^{]*\{\s*([^}]*?)\s*\}");
+        let mut out = Vec::new();
+        for block in impl_blocks(text) {
+            if !trait_impl.is_match(&block.header) {
+                continue;
+            }
+            let body = without_comments(&lines[block.first..=block.last].join("\n"));
+            let Some(scope) = scope_fn.captures(&body) else {
+                continue;
+            };
+            let scope = scope[1].trim().to_string();
+            let labeled = if scope == "None" {
+                false
+            } else if scope == "Self::ROLLBACK_SCOPE" {
+                let call = cached_regex(format!(
+                    r"simple_publisher!\(\s*{}\s*,",
+                    regex::escape(&block.owner)
+                ));
+                let flat = without_comments(text);
+                let Some(m) = call.find(&flat) else {
+                    panic!(
+                        "{} names Self::ROLLBACK_SCOPE with no simple_publisher!",
+                        block.owner
+                    );
+                };
+                let args: Vec<&str> = flat[m.end()..].splitn(5, ',').collect();
+                !args
+                    .get(3)
+                    .is_some_and(|a| a.trim_start().starts_with("None"))
+            } else {
+                true
+            };
+            if labeled {
+                out.push((
+                    block.owner.clone(),
+                    body.contains("fn missing_rollback_scope("),
+                ));
+            }
+        }
+        out
+    }
+
+    /// Every publisher that names a rollback label answers
+    /// `missing_rollback_scope` itself, from the credentials its rollback
+    /// reads (`.claude/rules/rollback-scope-gate.md`): the default reads only
+    /// the variable the label names, so a token in the config, a token file
+    /// or a gh login would read as missing and the rollback would be skipped.
+    #[test]
+    fn every_publisher_with_a_rollback_label_answers_the_gate_from_its_own_credentials() {
+        use crate::test_helpers::test_sources::production_corpus;
+        /// Publishers left on the default gate, each with its reason.
+        const DEFAULT_GATE: &[(&str, &str, &str)] = &[(
+            "stage-publish/src/testing.rs",
+            "FakePublisher",
+            "a test double, built only under test or test-support; the rollback tests drive the default gate through it",
+        )];
+        let mut labeled = 0usize;
+        let mut bare = Vec::new();
+        let mut used = vec![false; DEFAULT_GATE.len()];
+        for source in production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            for (owner, gated) in labeled_publishers(&source.text) {
+                if let Some(i) = DEFAULT_GATE
+                    .iter()
+                    .position(|(p, o, _)| path.ends_with(p) && *o == owner)
+                {
+                    used[i] = true;
+                    continue;
+                }
+                labeled += 1;
+                if !gated {
+                    bare.push(format!("{}: {owner}", source.path.display()));
+                }
+            }
+        }
+        let stale: Vec<_> = DEFAULT_GATE
+            .iter()
+            .zip(&used)
+            .filter(|(_, u)| !**u)
+            .map(|((p, o, _), _)| format!("{p}: {o}"))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "stale DEFAULT_GATE entries:\n{}",
+            stale.join("\n")
+        );
+        assert!(
+            bare.is_empty(),
+            "these publishers name a rollback label and leave the gate to the label's variable alone; \
+             override missing_rollback_scope with the credentials the rollback reads:\n{}",
+            bare.join("\n")
+        );
+        assert_eq!(
+            labeled, 18,
+            "the labeled publisher population changed; update this count and the rule's table"
+        );
+    }
+
+    #[test]
+    fn the_label_scan_tells_a_gated_publisher_from_a_bare_one() {
+        let text = r#"
+        simple_publisher!(Bare, "bare", Group::Assets, false, Some("BARE_TOKEN delete"));
+        simple_publisher!(Quiet, "quiet", Group::Assets, false, /* none here */ None);
+        impl anodizer_core::Publisher for Bare {
+            fn rollback_scope_needed(&self) -> Option<&'static str> {
+                Self::ROLLBACK_SCOPE
+            }
+        }
+        impl Publisher for Quiet {
+            fn rollback_scope_needed(&self) -> Option<&'static str> {
+                Self::ROLLBACK_SCOPE
+            }
+        }
+        impl Publisher for Gated {
+            fn rollback_scope_needed(&self) -> Option<&'static str> {
+                self.scope
+            }
+            fn missing_rollback_scope(&self, _ctx: &Context) -> Option<&'static str> {
+                None
+            }
+        }
+        impl Publisher for Unlabeled {
+            fn rollback_scope_needed(&self) -> Option<&'static str> {
+                // a comment {}
+                None
+            }
+        }
+        impl Publisher for Defaulted {}
+        impl MockPublisher for NotThe {
+            fn rollback_scope_needed(&self) -> Option<&'static str> {
+                Some("X")
+            }
+        }
+        "#;
+        assert_eq!(
+            labeled_publishers(text),
+            vec![("Bare".to_string(), false), ("Gated".to_string(), true)]
         );
     }
 }

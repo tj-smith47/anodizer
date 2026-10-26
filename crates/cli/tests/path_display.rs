@@ -39,6 +39,11 @@ fn package(dir: &Path, name: &str, version: &str) {
 /// A repository in one config mode, committed and tagged, and the extra
 /// arguments its release takes.
 fn repo_in(mode: &str, dir: &Path) -> Vec<&'static str> {
+    repo_with(mode, dir, "")
+}
+
+/// [`repo_in`] with `extra` appended to the config.
+fn repo_with(mode: &str, dir: &Path, extra: &str) -> Vec<&'static str> {
     let (config, tags, args): (&str, &[&str], Vec<&'static str>) = match mode {
         "single crate" => {
             package(dir, "app", "version = \"1.0.0\"");
@@ -76,7 +81,7 @@ fn repo_in(mode: &str, dir: &Path) -> Vec<&'static str> {
         }
         other => panic!("no config mode {other}"),
     };
-    write(&dir.join(".anodizer.yaml"), config);
+    write(&dir.join(".anodizer.yaml"), &format!("{config}{extra}"));
     write(&dir.join(".gitignore"), "dist/\ntarget/\n");
     git(dir, &["init", "-q", "-b", "master"]);
     git(dir, &["add", "-A"]);
@@ -326,6 +331,64 @@ fn a_missing_release_notes_file_stops_a_run_with_no_tag_at_head_in_every_config_
         assert!(
             !lines.iter().any(|l| l.contains("nothing to do")),
             "{mode}: the input is read before the no-op exit: {lines:#?}"
+        );
+    }
+}
+
+/// A dist the config writes as an absolute path prints that path whole,
+/// whatever directory the run starts in: the config's own, `/`, or another
+/// directory, in every config mode.
+#[test]
+fn an_absolute_dist_in_the_config_is_named_whole_from_every_directory_in_every_config_mode() {
+    assert!(tool_on_path("git"), "this test runs git");
+    for mode in ["single crate", "lockstep", "per-crate"] {
+        let repo = TempDir::new().unwrap();
+        let out_dir = TempDir::new().unwrap();
+        let dist = out_dir.path().join("out");
+        let dist_text = dist.to_string_lossy().replace('\\', "/");
+        let extra = repo_with(mode, repo.path(), &format!("dist: '{dist_text}'\n"));
+        let caller = TempDir::new().unwrap();
+        let config = repo.path().join(".anodizer.yaml");
+        let config = config.to_str().unwrap();
+        let mut snapshot = vec![
+            "-f",
+            config,
+            "release",
+            "--snapshot",
+            "--single-target",
+            "--skip=sign,sbom,publish,announce,verify-release",
+            "--timeout",
+            "5m",
+        ];
+        snapshot.extend(&extra);
+        let filesystem_root = std::path::PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" });
+        let mut seen: Vec<Vec<String>> = Vec::new();
+        for cwd in [repo.path(), filesystem_root.as_path(), caller.path()] {
+            let (ok, lines) = anodizer(cwd, &snapshot);
+            assert!(ok, "{mode} from {}: {lines:#?}", cwd.display());
+            let named: Vec<String> = lines
+                .iter()
+                .filter(|l| l.contains("/out/") || l.contains("/out'"))
+                .cloned()
+                .collect();
+            assert!(
+                named
+                    .iter()
+                    .any(|l| l == &format!("• wrote {dist_text}/metadata.json")),
+                "{mode} from {}: {named:#?}",
+                cwd.display()
+            );
+            assert!(
+                named.iter().all(|l| l.contains(&dist_text)),
+                "{mode} from {}: every out path is named whole: {named:#?}",
+                cwd.display()
+            );
+            seen.push(named);
+            std::fs::remove_dir_all(&dist).unwrap();
+        }
+        assert!(
+            seen.windows(2).all(|w| w[0] == w[1]),
+            "{mode}: the same lines from every directory: {seen:#?}"
         );
     }
 }

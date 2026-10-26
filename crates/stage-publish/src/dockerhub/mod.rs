@@ -36,6 +36,14 @@ use restore::{RestoreOutcome, restore_dockerhub_target_with_env};
 /// resolved password values have no slot to fill.
 type DockerhubTarget = anodizer_core::publish_evidence::DockerhubTargetSnapshot;
 
+/// The password the rollback logs in with: the variable a target recorded,
+/// the only place a Docker Hub password is read from.
+fn rollback_password(ctx: &Context, secret_env_var: &str) -> Option<String> {
+    ctx.env_var(secret_env_var)
+        .as_deref()
+        .and_then(anodizer_core::git::non_blank_token)
+}
+
 /// Decode the `dockerhub_targets` array from
 /// [`anodizer_core::PublishEvidence::extra`].
 fn decode_dockerhub_targets(extra: &anodizer_core::PublishEvidenceExtra) -> Vec<DockerhubTarget> {
@@ -616,6 +624,34 @@ impl anodizer_core::Publisher for DockerhubPublisher {
 
     fn rollback_scope_needed(&self) -> Option<&'static str> {
         Self::ROLLBACK_SCOPE
+    }
+
+    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+        crate::scope::missing_unless_every_resolves(
+            self,
+            active_dockerhub_configs(ctx).into_iter().map(|entry| {
+                let secret = crate::util::resolve_secret_name(
+                    ctx,
+                    "dockerhub.secret_name",
+                    entry.secret_name.as_deref(),
+                    "DOCKER_PASSWORD",
+                )?;
+                Ok(rollback_password(ctx, &secret))
+            }),
+        )
+    }
+
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &mut Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        crate::scope::missing_unless_any_resolves(
+            self,
+            decode_dockerhub_targets(&evidence.extra)
+                .iter()
+                .map(|t| Ok(rollback_password(ctx, &t.secret_env_var))),
+        )
     }
 
     fn config_fully_inactive(&self, ctx: &Context) -> bool {

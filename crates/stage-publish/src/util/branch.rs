@@ -45,7 +45,9 @@ pub(crate) fn resolve_branch_or_versioned(
     })
 }
 
-/// Look up a GitHub repo's `default_branch` via the REST API, resolving
+/// Look up a github.com repo's `default_branch` via the REST API (its
+/// callers submit to a public github.com index: winget-pkgs, krew-index,
+/// SchemaStore), resolving
 /// the API base through the injected `env` (honoring
 /// `ANODIZER_GITHUB_API_BASE`) so an in-process responder can intercept
 /// the request without mutating the process env. Returns `None` on any
@@ -57,7 +59,7 @@ pub(super) fn fetch_default_branch_with_env<E: EnvSource + ?Sized>(
     token: Option<&str>,
     env: &E,
 ) -> Option<String> {
-    let base = anodizer_core::http::github_api_base(env);
+    let base = anodizer_core::github_host::public_index_api_base(env);
     let url = format!("{base}/repos/{owner}/{name}");
     let mut req = anodizer_core::http::blocking_client(std::time::Duration::from_secs(10))
         .ok()?

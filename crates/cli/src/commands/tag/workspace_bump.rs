@@ -162,97 +162,99 @@ pub(crate) fn apply_workspace_bump(
         return Ok(false);
     }
 
-    // `apply_plan` heals every minimum in this workspace as the last step of its
-    // dep-spec propagation, so the real path needs no separate sweep.
-    apply_plan(workspace_root, &rows, false, log)?;
+    super::guard_the_writeback(workspace_root, || {
+        // `apply_plan` heals every minimum in this workspace as the last step of its
+        // dep-spec propagation, so the real path needs no separate sweep.
+        apply_plan(workspace_root, &rows, false, log)?;
 
-    let lockfile = super::refresh_cargo_lock(workspace_root, workspace_root, log)?;
+        let lockfile = super::refresh_cargo_lock(workspace_root, workspace_root, log)?;
 
-    let mut staged: Vec<PathBuf> = Vec::new();
-    let root_manifest = ws.root.join("Cargo.toml");
-    staged.push(root_manifest.clone());
-    for m in &members {
-        if m.manifest_path != root_manifest && !staged.contains(&m.manifest_path) {
-            staged.push(m.manifest_path.clone());
-        }
-    }
-    let mut staged_rel: Vec<String> = staged
-        .iter()
-        .map(|p| anodizer_core::path_util::display_under_root(workspace_root, p))
-        .collect();
-    staged_rel.extend(lockfile);
-
-    // version_files are repo-root-relative already; rewrite the shared old→new
-    // and fold the changed paths into the same bump commit.
-    if let Some(old) = vf.old {
-        let plan = shared_version_files_plan(vf.units, old, new_version)?;
-        let vf_changed = rewrite_and_stage_version_files(workspace_root, &plan, false, log)?;
-        for f in vf_changed {
-            if !staged_rel.contains(&f) {
-                staged_rel.push(f);
+        let mut staged: Vec<PathBuf> = Vec::new();
+        let root_manifest = ws.root.join("Cargo.toml");
+        staged.push(root_manifest.clone());
+        for m in &members {
+            if m.manifest_path != root_manifest && !staged.contains(&m.manifest_path) {
+                staged.push(m.manifest_path.clone());
             }
         }
-    }
+        let mut staged_rel: Vec<String> = staged
+            .iter()
+            .map(|p| anodizer_core::path_util::display_under_root(workspace_root, p))
+            .collect();
+        staged_rel.extend(lockfile);
 
-    // Refresh the per-crate files (one section per member) and the single
-    // aggregate root section, folding every written (repo-relative) path into
-    // the same bump commit.
-    let mut cl_changed = render_and_stage_changelogs(
-        workspace_root,
-        &per_crate_targets,
-        &per_crate_routing,
-        false,
-        log,
-    )?;
-    cl_changed.extend(render_and_stage_changelogs(
-        workspace_root,
-        &root_aggregate_target,
-        &root_routing,
-        false,
-        log,
-    )?);
-    for f in &cl_changed {
-        if !staged_rel.contains(f) {
-            staged_rel.push(f.clone());
+        // version_files are repo-root-relative already; rewrite the shared old→new
+        // and fold the changed paths into the same bump commit.
+        if let Some(old) = vf.old {
+            let plan = shared_version_files_plan(vf.units, old, new_version)?;
+            let vf_changed = rewrite_and_stage_version_files(workspace_root, &plan, false, log)?;
+            for f in vf_changed {
+                if !staged_rel.contains(&f) {
+                    staged_rel.push(f);
+                }
+            }
         }
-    }
 
-    let staged_refs: Vec<&str> = staged_rel.iter().map(|s| s.as_str()).collect();
+        // Refresh the per-crate files (one section per member) and the single
+        // aggregate root section, folding every written (repo-relative) path into
+        // the same bump commit.
+        let mut cl_changed = render_and_stage_changelogs(
+            workspace_root,
+            &per_crate_targets,
+            &per_crate_routing,
+            false,
+            log,
+        )?;
+        cl_changed.extend(render_and_stage_changelogs(
+            workspace_root,
+            &root_aggregate_target,
+            &root_routing,
+            false,
+            log,
+        )?);
+        for f in &cl_changed {
+            if !staged_rel.contains(f) {
+                staged_rel.push(f.clone());
+            }
+        }
 
-    // Provenance markers derived from the actually-written paths across ALL
-    // members (not just the per-crate targets): a root-only aggregate config
-    // regenerates no member's own CHANGELOG.md and creates no marker, while a
-    // member whose directory is the workspace root owns the root file and
-    // does.
-    let marker_crates: Vec<(String, PathBuf, String)> = members
-        .iter()
-        .map(|m| {
-            (
-                m.name.clone(),
-                m.manifest_path
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| workspace_root.to_path_buf()),
-                new_version.to_string(),
-            )
-        })
-        .collect();
-    let cl_markers = crate::commands::changelog_sync::changelog_provenance_markers(
-        workspace_root,
-        &marker_crates,
-        &cl_changed,
-    );
-    git::stage_and_commit_in(
-        workspace_root,
-        &staged_refs,
-        &crate::commands::changelog_sync::commit_message_with_markers(
-            git::release_bump_subject(
-                &git::release_bump_summary([("workspace", new_version)]),
-                skip_ci_suffix(skip_ci_on_bump),
+        let staged_refs: Vec<&str> = staged_rel.iter().map(|s| s.as_str()).collect();
+
+        // Provenance markers derived from the actually-written paths across ALL
+        // members (not just the per-crate targets): a root-only aggregate config
+        // regenerates no member's own CHANGELOG.md and creates no marker, while a
+        // member whose directory is the workspace root owns the root file and
+        // does.
+        let marker_crates: Vec<(String, PathBuf, String)> = members
+            .iter()
+            .map(|m| {
+                (
+                    m.name.clone(),
+                    m.manifest_path
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| workspace_root.to_path_buf()),
+                    new_version.to_string(),
+                )
+            })
+            .collect();
+        let cl_markers = crate::commands::changelog_sync::changelog_provenance_markers(
+            workspace_root,
+            &marker_crates,
+            &cl_changed,
+        );
+        git::stage_and_commit_in(
+            workspace_root,
+            &staged_refs,
+            &crate::commands::changelog_sync::commit_message_with_markers(
+                git::release_bump_subject(
+                    &git::release_bump_summary([("workspace", new_version)]),
+                    skip_ci_suffix(skip_ci_on_bump),
+                ),
+                &cl_markers,
             ),
-            &cl_markers,
-        ),
-    )?;
+        )
+    })?;
 
     log.status(&format!(
         "bumped {} → {}",
@@ -306,7 +308,8 @@ pub(crate) fn refuse_a_workspace_version_above_the_root(
     // A config directory holding no manifest of its own, below a workspace
     // root inside the checkout, releases that workspace and bumps its shared
     // version.
-    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical_root =
+        anodizer_core::path_util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let nearest_manifest = anodizer_core::config::cargo_manifest_dir(&canonical_root);
     let checkout = anodizer_core::config::checkout_root(&canonical_root);
     if workspace.is_some_and(|ws| {
@@ -327,7 +330,7 @@ pub(crate) fn refuse_a_workspace_version_above_the_root(
                 "cannot {verb} crate '{}': {}",
                 crate_cfg.name,
                 anodizer_core::config::inherited_version_conflict(
-                    &anodizer_core::config::InheritedManifests::of(&crate_dir),
+                    &anodizer_core::config::InheritedManifests::of(root, &crate_dir),
                     &inherited
                 )
             );

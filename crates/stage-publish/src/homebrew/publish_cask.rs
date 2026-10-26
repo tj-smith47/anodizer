@@ -370,6 +370,7 @@ pub fn publish_cask(ctx: &mut Context, crate_name: &str, log: &StageLogger) -> R
             repo_name: &repo_name,
             branch_name: pr_branch,
             update_existing_pr,
+            github_urls: ctx.config.github_urls.as_ref(),
         },
         &super::publish_top::cask_pr_title(&cask_result.cask_name, &version),
         &format!(
