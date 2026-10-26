@@ -76,9 +76,9 @@ impl Stage for ArchiveStage {
             // refused while dist/ still holds nothing of this stage's.
             let mut plans = Vec::with_capacity(work.len());
             for (crate_name, crate_dir, archive_cfgs) in &work {
-                if multi_crate {
-                    ctx.template_vars_mut().set("ProjectName", crate_name);
-                }
+                let project_name =
+                    anodizer_core::archive_name::archive_project_name(ctx, crate_name, multi_crate);
+                ctx.template_vars_mut().set("ProjectName", &project_name);
 
                 let all_binaries = collect_crate_archivable_artifacts(ctx, crate_name);
 
@@ -114,9 +114,12 @@ impl Stage for ArchiveStage {
             }
 
             for plan in &plans {
-                if multi_crate {
-                    ctx.template_vars_mut().set("ProjectName", &plan.crate_name);
-                }
+                let project_name = anodizer_core::archive_name::archive_project_name(
+                    ctx,
+                    &plan.crate_name,
+                    multi_crate,
+                );
+                ctx.template_vars_mut().set("ProjectName", &project_name);
                 anodizer_core::crate_scope::with_own_crate_scope(ctx, &plan.crate_name, |ctx| {
                     write_crate_archives(ctx, &log, &dist, dry_run, plan, &mut new_artifacts)
                 })?;

@@ -316,6 +316,7 @@ mod tests {
 
     /// Bind the project name and version the fixture stems are rendered from.
     fn seed_name_vars(ctx: &mut Context) {
+        ctx.config.project_name = "app".to_string();
         ctx.template_vars_mut().set("ProjectName", "app");
         ctx.template_vars_mut().set("Version", "1.0.0");
     }

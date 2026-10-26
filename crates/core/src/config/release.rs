@@ -317,21 +317,63 @@ impl ReleaseConfig {
     /// release takes one value for each, so a field one block sets and the
     /// other leaves unset differs too.
     pub fn release_level_differences(&self, other: &ReleaseConfig) -> Vec<String> {
-        let fields = |r: &ReleaseConfig| match serde_json::to_value(r) {
-            Ok(serde_json::Value::Object(map)) => map,
-            _ => serde_json::Map::new(),
+        let as_written = |_: &str| None;
+        Self::differing_release_levels(
+            &self.release_level_values(&as_written),
+            &other.release_level_values(&as_written),
+        )
+    }
+
+    /// The release-level fields of `self` as one release compares them: every
+    /// string through `render` (the crate's own scope), a string `render`
+    /// cannot render kept as written, and a bool or number as its text, so
+    /// `draft: true` and `draft: "true"` are one value.
+    pub fn release_level_values(
+        &self,
+        render: &dyn Fn(&str) -> Option<String>,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        fn normal(
+            v: serde_json::Value,
+            render: &dyn Fn(&str) -> Option<String>,
+        ) -> serde_json::Value {
+            use serde_json::Value;
+            match v {
+                Value::String(s) => Value::String(render(&s).unwrap_or(s)),
+                Value::Bool(b) => Value::String(b.to_string()),
+                Value::Number(n) => Value::String(n.to_string()),
+                Value::Array(items) => {
+                    Value::Array(items.into_iter().map(|i| normal(i, render)).collect())
+                }
+                Value::Object(map) => Value::Object(
+                    map.into_iter()
+                        .map(|(k, v)| (k, normal(v, render)))
+                        .collect(),
+                ),
+                Value::Null => Value::Null,
+            }
+        }
+        let Ok(serde_json::Value::Object(map)) = serde_json::to_value(self) else {
+            return serde_json::Map::new();
         };
-        let (a, b) = (fields(self), fields(other));
-        let keys: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
-        keys.into_iter()
-            .filter(|k| {
+        map.into_iter()
+            .filter(|(k, _)| {
                 !Self::PER_CRATE_FIELDS.contains(&k.as_str())
                     && !Self::GROUPING_FIELDS.contains(&k.as_str())
             })
-            .filter(|k| {
-                let null = serde_json::Value::Null;
-                a.get(*k).unwrap_or(&null) != b.get(*k).unwrap_or(&null)
-            })
+            .map(|(k, v)| (k, normal(v, render)))
+            .collect()
+    }
+
+    /// The keys two [`Self::release_level_values`] set differently, in key
+    /// order; a key one sets and the other leaves unset differs too.
+    pub fn differing_release_levels(
+        a: &serde_json::Map<String, serde_json::Value>,
+        b: &serde_json::Map<String, serde_json::Value>,
+    ) -> Vec<String> {
+        let keys: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+        let null = serde_json::Value::Null;
+        keys.into_iter()
+            .filter(|k| a.get(*k).unwrap_or(&null) != b.get(*k).unwrap_or(&null))
             .cloned()
             .collect()
     }
@@ -1146,5 +1188,52 @@ mod tests {
             - ReleaseConfig::PER_CRATE_FIELDS.len()
             - ReleaseConfig::GROUPING_FIELDS.len();
         assert!(release_level_fields >= 20, "{fields:?}");
+    }
+
+    /// A bool and the text of that bool are one value, and a template is
+    /// compared by what it renders in each crate's own scope.
+    #[test]
+    fn a_release_level_value_is_compared_as_it_renders() {
+        let as_bool = ReleaseConfig {
+            make_latest: Some(MakeLatestConfig::Bool(true)),
+            upload_concurrency: Some(2),
+            ..Default::default()
+        };
+        let as_text = ReleaseConfig {
+            make_latest: Some(MakeLatestConfig::String("true".into())),
+            upload_concurrency: Some(2),
+            ..Default::default()
+        };
+        assert!(as_bool.release_level_differences(&as_text).is_empty());
+
+        let a = ReleaseConfig {
+            name_template: Some("{{ CrateName }}".into()),
+            ..Default::default()
+        };
+        let b = ReleaseConfig {
+            name_template: Some("{{ ProjectName }}".into()),
+            ..Default::default()
+        };
+        let render_as = |crate_name: &'static str| {
+            move |t: &str| {
+                Some(
+                    t.replace("{{ CrateName }}", crate_name)
+                        .replace("{{ ProjectName }}", "demo"),
+                )
+            }
+        };
+        let differs = |ra: &dyn Fn(&str) -> Option<String>, rb: &dyn Fn(&str) -> Option<String>| {
+            ReleaseConfig::differing_release_levels(
+                &a.release_level_values(ra),
+                &b.release_level_values(rb),
+            )
+        };
+        assert!(differs(&render_as("demo"), &render_as("app")).is_empty());
+        assert_eq!(
+            differs(&render_as("core"), &render_as("app")),
+            vec!["name_template"]
+        );
+        // A value that cannot be rendered yet is compared as written.
+        assert_eq!(differs(&|_| None, &|_| None), vec!["name_template"]);
     }
 }

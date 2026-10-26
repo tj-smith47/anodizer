@@ -58,10 +58,16 @@ pub fn public_index_api_base<E: crate::EnvSource + ?Sized>(env: &E) -> String {
     api_base(None, env)
 }
 
-/// The upload base for release assets: `github_urls.upload`, else
-/// [`GITHUB_UPLOADS`], with any trailing `/` taken off.
-pub fn upload_base(urls: Option<&GitHubUrlsConfig>) -> String {
-    configured(urls.and_then(|u| u.upload.as_deref())).unwrap_or_else(|| GITHUB_UPLOADS.to_string())
+/// The upload base for release assets: `github_urls.upload`, else the
+/// `ANODIZER_GITHUB_API_BASE` test hook (one loopback server answers both),
+/// else [`GITHUB_UPLOADS`], with any trailing `/` taken off.
+pub fn upload_base<E: crate::EnvSource + ?Sized>(
+    urls: Option<&GitHubUrlsConfig>,
+    env: &E,
+) -> String {
+    configured(urls.and_then(|u| u.upload.as_deref()))
+        .or_else(|| configured(env.var("ANODIZER_GITHUB_API_BASE").as_deref()))
+        .unwrap_or_else(|| GITHUB_UPLOADS.to_string())
 }
 
 /// The web base repositories, release pages and clone URLs sit under:

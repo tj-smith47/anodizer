@@ -7,7 +7,7 @@ use crate::archive_name::{
     archive_format_for_target, binstall_pkg_fmt, default_archive_name_template,
     global_default_archive_format, render_archive_asset_name_with_variant,
 };
-use crate::config::{ArchiveConfig, ArchivesConfig, BinstallConfig, BinstallOverride, CrateConfig};
+use crate::config::{ArchiveConfig, BinstallConfig, BinstallOverride, CrateConfig};
 use crate::context::Context;
 
 /// Sentinel substituted into the rendered tag + asset name in place of the
@@ -339,6 +339,15 @@ fn derive_overrides(
             continue;
         };
         let asset_with_token = asset.asset_name.replace(VERSION_SENTINEL, "{ version }");
+        // cargo-binstall's own default looks under `<name>-<target>-v<version>/`,
+        // which no archive this stage writes uses.
+        let bin_dir = (pkg_fmt != "bin").then(|| match &asset.wrap_dir {
+            Some(dir) => format!(
+                "{}/{{ bin }}{{ binary-ext }}",
+                dir.replace(VERSION_SENTINEL, "{ version }")
+            ),
+            None => "{ bin }{ binary-ext }".to_string(),
+        });
         let pkg_url = format!(
             "{download_base}/{owner}/{repo}/releases/download/{tag_with_token}/{asset_with_token}"
         );
@@ -347,7 +356,7 @@ fn derive_overrides(
             BinstallOverride {
                 pkg_url: Some(pkg_url),
                 pkg_fmt: Some(pkg_fmt.to_string()),
-                bin_dir: None,
+                bin_dir,
             },
         );
     }
@@ -367,6 +376,10 @@ pub struct ArchiveAssetName {
     /// The full asset filename (`name_template` stem + format extension),
     /// byte-identical to what the archive stage writes.
     pub asset_name: String,
+    /// The directory the archive stage wraps the archive's files in
+    /// (`wrap_in_directory`), rendered as the stage renders it; `None` when
+    /// the files sit at the archive root or the format is `binary`.
+    pub wrap_dir: Option<String>,
 }
 
 /// Render the byte-exact archive asset filename the archive stage will upload
@@ -463,7 +476,29 @@ pub fn crate_archive_asset_names(
                 &format,
                 amd64_variant.as_deref(),
             )?;
-            map.insert(target.clone(), ArchiveAssetName { format, asset_name });
+            let wrap_dir = if format == crate::artifact::FORMAT_BINARY {
+                None
+            } else {
+                match &archive.wrap_in_directory {
+                    Some(crate::config::WrapInDirectory::Bool(true)) => asset_name
+                        .strip_suffix(&format!(".{format}"))
+                        .map(str::to_string),
+                    Some(crate::config::WrapInDirectory::Name(t)) if !t.is_empty() => {
+                        Some(ctx.render_template(t).with_context(|| {
+                            format!("render wrap_in_directory for {}/{target}", crate_cfg.name)
+                        })?)
+                    }
+                    _ => None,
+                }
+            };
+            map.insert(
+                target.clone(),
+                ArchiveAssetName {
+                    format,
+                    asset_name,
+                    wrap_dir,
+                },
+            );
         }
         Ok(map)
     };
@@ -474,7 +509,17 @@ pub fn crate_archive_asset_names(
     // the derived installer arms and `pkg_url` fail on a template the producer
     // accepts — the same drift class this module exists to close.
     let binary = ctx.template_vars().get("Binary").cloned();
-    let mut scope = crate::crate_scope::CrateScope::overriding(ctx, vec![("Binary", binary)]);
+    // A caller inside the crate's own scope has `ProjectName` bound to the
+    // crate whatever the archive stage decides, so the name is bound here.
+    let project_name = crate::archive_name::archive_project_name(
+        ctx,
+        &crate_cfg.name,
+        crate::archive_name::archives_more_than_one_crate(ctx),
+    );
+    let mut scope = crate::crate_scope::CrateScope::overriding(
+        ctx,
+        vec![("Binary", binary), ("ProjectName", Some(project_name))],
+    );
     let rendered = render_all(&mut scope);
     Ok(Some(rendered?))
 }
@@ -515,9 +560,9 @@ fn release_repo(crate_cfg: &CrateConfig, ctx: &Context) -> Option<(String, Strin
 /// a binstallable default format the first remaining entry stands in, and a
 /// crate whose archives are all `meta: true` yields `None`.
 pub(crate) fn binstallable_archive(crate_cfg: &CrateConfig) -> Option<ArchiveConfig> {
-    let ArchivesConfig::Configs(configs) = &crate_cfg.archives else {
-        return None;
-    };
+    // The entries the archive stage writes: an unset `archives:` is one
+    // default entry, and `archives: false` is none.
+    let configs = crate::archive_selection::effective_archive_configs(crate_cfg);
     // A `meta: true` entry packs no binaries, so the archive stage binds an
     // EMPTY `{{ .Binary }}` while naming it. Deriving its name from a build's
     // binary would resolve an asset the release never writes.
@@ -1190,10 +1235,11 @@ metadata.binstall = { pkg-url = "https://old.example.com/stale", disabled-strate
                     .unwrap_or_else(|e| panic!("{mode}/{}: {e:#}", krate.name));
                 drop(scope);
                 let (version, _) = padded_mode_version(mode, &krate.name);
-                // A separately tagged crate's scope names its assets after
-                // the crate.
+                // Two crates that archive name their assets after the crate,
+                // as the archive stage does.
                 let (tag, project) = match (mode, krate.name.as_str()) {
                     ("per-crate", name) => (format!("{name}-v{version}"), name),
+                    ("lockstep", name) => (format!("v{version}"), name),
                     _ => (format!("v{version}"), "demo"),
                 };
                 let toml =
@@ -1222,6 +1268,100 @@ metadata.binstall = { pkg-url = "https://old.example.com/stale", disabled-strate
         }
     }
 
+    /// `binstall: {enabled: true}` with the default archives writes a
+    /// `pkg-url`, `pkg-fmt` and `bin-dir` for every target, inside the
+    /// crate's own scope (where the build stage writes it), and the `pkg-url`
+    /// names the asset the archive stage writes: the project's name for one
+    /// crate named apart from the project, the crate's name when two crates
+    /// archive.
+    #[test]
+    fn default_archives_derive_the_archive_stages_asset_in_every_config_mode() {
+        use crate::test_helpers::tag_families::{
+            SCOPE_MODES, padded_family_repo, padded_mode_ctx, padded_mode_version,
+            scope_mode_config,
+        };
+        let repo = padded_family_repo();
+        let targets = vec![
+            "x86_64-unknown-linux-gnu".to_string(),
+            "x86_64-pc-windows-msvc".to_string(),
+        ];
+        for mode in SCOPE_MODES {
+            let work = tempfile::tempdir().unwrap();
+            let config = scope_mode_config(mode, |c| {
+                let dir = work.path().join(&c.name);
+                std::fs::create_dir_all(dir.join("src")).unwrap();
+                std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+                std::fs::write(
+                    dir.join("Cargo.toml"),
+                    format!(
+                        "[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+                        c.name
+                    ),
+                )
+                .unwrap();
+                c.path = dir.to_string_lossy().into_owned();
+                c.release = Some(ReleaseConfig {
+                    github: Some(GitHubConfig {
+                        owner: "o".to_string(),
+                        name: "demo".to_string(),
+                        token: None,
+                    }),
+                    ..Default::default()
+                });
+            });
+            let crates = config.crates.clone();
+            let mut ctx = padded_mode_ctx(repo.path(), config, Default::default());
+            let cfg = BinstallConfig {
+                enabled: Some(true),
+                ..Default::default()
+            };
+            for krate in &crates {
+                let (version, _) = padded_mode_version(mode, &krate.name);
+                let tag = match mode {
+                    "per-crate" => format!("{}-v{version}", krate.name),
+                    _ => format!("v{version}"),
+                };
+                let mut scope =
+                    crate::crate_scope::CrateScope::enter(&mut ctx, krate, &tag).unwrap();
+                generate_binstall_metadata(krate, &cfg, &targets, &mut scope, false)
+                    .unwrap_or_else(|e| panic!("{mode}/{}: {e:#}", krate.name));
+                drop(scope);
+                let project = if mode == "single" {
+                    "demo"
+                } else {
+                    &krate.name
+                };
+                let toml =
+                    std::fs::read_to_string(Path::new(&krate.path).join("Cargo.toml")).unwrap();
+                let doc = toml.parse::<toml_edit::DocumentMut>().unwrap();
+                let binstall = &doc["package"]["metadata"]["binstall"];
+                for (triple, os, fmt, pkg_fmt) in [
+                    ("x86_64-unknown-linux-gnu", "linux", "tar.gz", "tgz"),
+                    ("x86_64-pc-windows-msvc", "windows", "tar.gz", "tgz"),
+                ] {
+                    let entry = &binstall["overrides"][triple];
+                    assert_eq!(
+                        entry["pkg-url"].as_str(),
+                        Some(
+                            format!(
+                                "https://github.com/o/demo/releases/download/{tag}/{project}_{version}_{os}_amd64.{fmt}"
+                            )
+                            .as_str()
+                        ),
+                        "{mode}/{}/{triple}",
+                        krate.name
+                    );
+                    assert_eq!(entry["pkg-fmt"].as_str(), Some(pkg_fmt), "{mode}/{triple}");
+                    assert_eq!(
+                        entry["bin-dir"].as_str(),
+                        Some("{ bin }{ binary-ext }"),
+                        "{mode}/{triple}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn auto_derive_covers_all_six_triples_matching_archive_names() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1243,6 +1383,7 @@ metadata.binstall = { pkg-url = "https://old.example.com/stale", disabled-strate
             ..Default::default()
         };
         let mut ctx = make_ctx();
+        ctx.config.project_name = "anodizer".to_string();
         ctx.template_vars_mut().set("ProjectName", "anodizer");
         let targets = six_targets();
         gen_with_crate(
@@ -1263,6 +1404,7 @@ metadata.binstall = { pkg-url = "https://old.example.com/stale", disabled-strate
         // the byte-equality that kills the 404 class. Render the expectation
         // through the SAME core function the archive stage uses.
         let mut check_ctx = make_ctx();
+        check_ctx.config.project_name = "anodizer".to_string();
         check_ctx.template_vars_mut().set("ProjectName", "anodizer");
         let name_tmpl = "{{ ProjectName }}-{{ Version }}-{{ Os }}-{{ Arch }}";
         for triple in &targets {
@@ -1347,6 +1489,7 @@ metadata.binstall = { pkg-url = "https://old.example.com/stale", disabled-strate
             ..Default::default()
         };
         let mut ctx = make_ctx();
+        ctx.config.project_name = "anodizer".to_string();
         ctx.template_vars_mut().set("ProjectName", "anodizer");
         gen_with_crate(
             tmp.path().to_str().unwrap(),
@@ -1430,6 +1573,7 @@ metadata.binstall = { pkg-url = "https://old.example.com/stale", disabled-strate
             ..Default::default()
         };
         let mut ctx = make_ctx();
+        ctx.config.project_name = "anodizer".to_string();
         ctx.template_vars_mut().set("ProjectName", "anodizer");
         gen_with_crate(
             tmp.path().to_str().unwrap(),
@@ -1480,6 +1624,7 @@ metadata.binstall = { pkg-url = "https://old.example.com/stale", disabled-strate
             ..Default::default()
         };
         let mut ctx = make_ctx();
+        ctx.config.project_name = "anodizer".to_string();
         ctx.template_vars_mut().set("ProjectName", "anodizer");
         gen_with_crate(
             tmp.path().to_str().unwrap(),

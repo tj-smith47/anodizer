@@ -83,6 +83,59 @@ pub trait EnvSource: Send + Sync {
     fn vars(&self) -> Vec<(String, String)>;
 }
 
+/// The proxy variables a child reads, both cases (curl and git read the
+/// lower-case ones, reqwest either).
+pub const PROXY_VARS: [&str; 6] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+];
+
+/// The variables that decide where a child's network requests go: the proxy
+/// variables in both cases (curl and git read the lower-case ones, reqwest
+/// either), the hosts that skip the proxy, and the transports git may use.
+/// A child spawned with a cleared environment is given these from the
+/// parent, so a run behind a proxy keeps it and a test's guarded run stays
+/// guarded.
+pub const NETWORK_ROUTE_VARS: &[&str] = &[
+    PROXY_VARS[0],
+    PROXY_VARS[1],
+    PROXY_VARS[2],
+    PROXY_VARS[3],
+    PROXY_VARS[4],
+    PROXY_VARS[5],
+    "NO_PROXY",
+    "no_proxy",
+    "GIT_ALLOW_PROTOCOL",
+];
+
+/// The base hooks a test points at a loopback server (`ANODIZER_GITHUB_API_BASE`
+/// is read by every run; the registry bases only under
+/// `ANODIZE_TEST_HARNESS=1`). An anodizer child the determinism harness
+/// spawns is given these from the parent, so a guarded test's inner run
+/// reaches the same servers.
+pub const TEST_HOOK_VARS: &[&str] = &[
+    "ANODIZER_GITHUB_API_BASE",
+    "ANODIZE_TEST_HARNESS",
+    "ANODIZER_TEST_CRATES_IO_INDEX_BASE",
+    "ANODIZER_TEST_CRATES_IO_API_BASE",
+    "ANODIZER_TEST_AUR_RPC_BASE",
+    "ANODIZER_TEST_SNAP_INFO_BASE",
+];
+
+/// Give `cmd`, spawned with a cleared environment, the [`NETWORK_ROUTE_VARS`]
+/// `env` holds.
+pub fn pass_network_route<E: EnvSource + ?Sized>(cmd: &mut std::process::Command, env: &E) {
+    for key in NETWORK_ROUTE_VARS {
+        if let Some(value) = env.var(key) {
+            cmd.env(key, value);
+        }
+    }
+}
+
 /// Production implementation that reads `std::env::var`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ProcessEnvSource;

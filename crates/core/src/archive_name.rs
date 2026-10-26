@@ -333,6 +333,23 @@ pub fn archives_more_than_one_crate(ctx: &Context) -> bool {
         .several_crates_produce(|c| crate::archive_selection::produces_archives(c, &ctx.artifacts))
 }
 
+/// The `ProjectName` an archive of `crate_name` is named under, the one
+/// answer every renderer of an archive name reads (the archive stage, a
+/// binary signature's name, the binstall `pkg_url`, the `curl | sh`
+/// installer): the crate's name when several crates archive (`multi_crate`,
+/// from [`archives_more_than_one_crate`] or
+/// [`config_archives_more_than_one_crate`]) or when the crates tag
+/// separately, since each crate's own scope binds it there; the project's
+/// name otherwise (the root `ProjectName`: a caller inside a crate's scope
+/// has that variable bound to the crate).
+pub fn archive_project_name(ctx: &Context, crate_name: &str, multi_crate: bool) -> String {
+    if multi_crate || crate::crate_scope::crates_tagged_separately(ctx) {
+        crate_name.to_string()
+    } else {
+        ctx.config.project_name.clone()
+    }
+}
+
 /// [`archives_more_than_one_crate`] answered from CONFIG alone.
 ///
 /// The registry-aware answer counts a crate that configures archives but no
@@ -1012,6 +1029,57 @@ mod tests {
         }
     }
 
+    /// A workspace run sees the crates of the other workspaces that publish
+    /// into the same release: `--workspace ws2` names app's archive per crate
+    /// when `ws` releases core under the same repository and tag family, and
+    /// keeps the project name when the families differ or app has no release.
+    #[test]
+    fn a_workspace_run_counts_the_crates_that_share_its_release() {
+        let tmp = tempfile::tempdir().unwrap();
+        let krate = |name: &str, tag: &str, release: bool| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n"),
+            )
+            .unwrap();
+            std::fs::write(dir.join("src/main.rs"), "").unwrap();
+            crate::config::CrateConfig {
+                name: name.to_string(),
+                path: dir.to_string_lossy().into_owned(),
+                tag_template: Some(tag.to_string()),
+                release: release.then(Default::default),
+                ..Default::default()
+            }
+        };
+        for (core_tag, app_release, multi) in [
+            ("v{{ Version }}", true, true),
+            ("core-v{{ Version }}", true, false),
+            ("v{{ Version }}", false, false),
+        ] {
+            let core = krate("core", core_tag, true);
+            let app = krate("app", "v{{ Version }}", app_release);
+            let config = Config {
+                project_name: "demo".to_string(),
+                crates: vec![app.clone()],
+                repository_crates: Some(vec![core, app]),
+                ..Default::default()
+            };
+            let ctx = Context::new(config, ContextOptions::default());
+            assert_eq!(
+                archives_more_than_one_crate(&ctx),
+                multi,
+                "core tag {core_tag}"
+            );
+            assert_eq!(
+                config_archives_more_than_one_crate(&ctx),
+                multi,
+                "core tag {core_tag}"
+            );
+        }
+    }
+
     /// Every stage that names an artifact after its crate (`ProjectName`
     /// rebound to the crate's name) decides it over the universe through
     /// `Config::several_crates_produce`, so no `--crate` run renames an asset.
@@ -1045,5 +1113,107 @@ mod tests {
             }
         }
         assert!(deciders >= 8, "read {deciders} per-crate name decisions");
+    }
+
+    /// Bodies that compose an archive name whose `ProjectName` their caller
+    /// binds through `archive_project_name`, each with its reason.
+    const NAMED_BY_CALLER: &[(&str, &str, &str)] = &[(
+        "crates/stage-archive/src/plan.rs",
+        "seed_target_context",
+        "the archive stage's run binds ProjectName through archive_project_name before it plans",
+    )];
+
+    /// Every production body that composes an archive asset name (seeds the
+    /// archive naming scope, renders a name or picks the default template)
+    /// binds `ProjectName` through `archive_project_name`, so the installer,
+    /// binstall, a binary signature and the archive stage name one asset
+    /// alike.
+    #[test]
+    fn every_archive_name_renderer_binds_the_project_name_through_the_one_decision() {
+        const COMPOSERS: &[&str] = &[
+            "seed_archive_name_vars(",
+            "render_archive_asset_name_with_variant(",
+            "render_archive_stem(",
+            "default_archive_name_template(",
+        ];
+        let fn_name = |body: &str| {
+            body.split("fn ")
+                .nth(1)
+                .and_then(|rest| rest.split(['(', '<']).next())
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        };
+        let mut renderers = 0;
+        let mut listed_seen = Vec::new();
+        for source in crate::test_helpers::test_sources::production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            if path.ends_with("core/src/archive_name.rs") {
+                continue;
+            }
+            for body in &source.bodies {
+                if !COMPOSERS.iter().any(|c| body.contains(c)) {
+                    continue;
+                }
+                renderers += 1;
+                let name = fn_name(body);
+                if let Some(entry) = NAMED_BY_CALLER
+                    .iter()
+                    .find(|(file, f, _)| path.ends_with(file) && *f == name)
+                {
+                    listed_seen.push(entry.1);
+                    continue;
+                }
+                assert!(
+                    body.contains("archive_project_name("),
+                    "{path}: `{name}` composes an archive name without archive_project_name"
+                );
+            }
+        }
+        for (_, f, _) in NAMED_BY_CALLER {
+            assert!(listed_seen.contains(f), "stale NAMED_BY_CALLER entry {f}");
+        }
+        assert!(renderers >= 3, "read {renderers} archive name renderers");
+    }
+
+    /// The decision's two answers: a crate's name when several crates
+    /// archive or the crates tag separately, the project's name otherwise.
+    #[test]
+    fn the_archive_project_name_is_the_crate_only_when_crates_are_told_apart() {
+        let krate = |name: &str, tag: &str| crate::config::CrateConfig {
+            name: name.to_string(),
+            tag_template: Some(tag.to_string()),
+            ..Default::default()
+        };
+        for (crates, multi, expected) in [
+            (vec![krate("app", "v{{ Version }}")], false, "demo"),
+            (vec![krate("app", "v{{ Version }}")], true, "app"),
+            (
+                vec![
+                    krate("lib", "v{{ Version }}"),
+                    krate("app", "v{{ Version }}"),
+                ],
+                false,
+                "demo",
+            ),
+            (
+                vec![
+                    krate("lib", "lib-v{{ Version }}"),
+                    krate("app", "app-v{{ Version }}"),
+                ],
+                false,
+                "app",
+            ),
+        ] {
+            let ctx = Context::new(
+                Config {
+                    project_name: "demo".to_string(),
+                    crates,
+                    ..Default::default()
+                },
+                ContextOptions::default(),
+            );
+            assert_eq!(archive_project_name(&ctx, "app", multi), expected);
+        }
     }
 }

@@ -468,15 +468,19 @@ fn derived_names_consumed(ctx: &mut Context, crate_cfg: &CrateConfig) -> bool {
 
 /// Whether the `curl | sh` installer's case table consumes `crate_cfg`'s
 /// derived asset names: this crate is the one whose archive the installer
-/// downloads AND at least one `template_files:` entry actually reads an
-/// installer case var (probed through the real entry render — a config whose
-/// template files bind none of the `Installer*` vars ships no derived name
-/// through this path, so it must not trip the cross-check).
+/// downloads AND an `install_scripts:` entry is configured or at least one
+/// `template_files:` entry actually reads an installer case var (probed
+/// through the real entry render — a config whose template files bind none
+/// of the `Installer*` vars ships no derived name through this path, so it
+/// must not trip the cross-check).
 fn installer_consumes_derived(ctx: &mut Context, crate_cfg: &CrateConfig) -> bool {
     if !anodizer_core::installer::installer_crate(&ctx.config)
         .is_some_and(|c| c.name == crate_cfg.name)
     {
         return false;
+    }
+    if !ctx.config.install_scripts.is_empty() {
+        return true;
     }
     // The templatefiles stage renders under the release owner's tag, so the
     // probe does too; a scope that cannot be entered counts as consumption,
@@ -982,6 +986,7 @@ mod tests {
         ctx.template_vars_mut().set("Version", "1.0.0");
         ctx.template_vars_mut().set("RawVersion", "1.0.0");
         ctx.template_vars_mut().set("Tag", "v1.0.0");
+        ctx.config.project_name = "cfgd".to_string();
         ctx.template_vars_mut().set("ProjectName", "cfgd");
         ctx.template_vars_mut().set("Name", "cfgd");
         ctx
@@ -1510,6 +1515,38 @@ mod tests {
         let (installer_cfg, mut ctx, _tmp) = installer_only_fixture();
         ctx.config.template_files = None;
         assert!(!derived_names_consumed(&mut ctx, &installer_cfg));
+    }
+
+    /// An `install_scripts:` entry renders the installer's case table, so the
+    /// installer crate's derived names are cross-checked against the dist:
+    /// an `install.sh` naming an archive the dist does not hold is refused.
+    #[test]
+    fn an_install_script_naming_an_asset_the_dist_does_not_hold_is_refused() {
+        let (cfg, mut ctx, _tmp) = installer_only_fixture();
+        ctx.config.template_files = None;
+        ctx.config.install_scripts = vec![anodizer_core::config::InstallScriptConfig::default()];
+        assert!(derived_names_consumed(&mut ctx, &cfg));
+        add_archive(
+            &mut ctx,
+            "cfgd",
+            "x86_64-unknown-linux-gnu",
+            "other_1.0.0_linux_amd64.tar.gz",
+        );
+        let err = validate_derived_asset_names(&mut ctx, &cfg, &log())
+            .expect_err("an installer naming an absent asset is refused");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("cfgd_1.0.0_linux_amd64.tar.gz"), "{msg}");
+        assert!(msg.contains("other_1.0.0_linux_amd64.tar.gz"), "{msg}");
+
+        let (cfg, mut ctx, _tmp) = installer_only_fixture();
+        ctx.config.install_scripts = vec![anodizer_core::config::InstallScriptConfig::default()];
+        add_archive(
+            &mut ctx,
+            "cfgd",
+            "x86_64-unknown-linux-gnu",
+            "cfgd_1.0.0_linux_amd64.tar.gz",
+        );
+        validate_derived_asset_names(&mut ctx, &cfg, &log()).expect("derived name matches");
     }
 
     /// `template_files:` alone is not consumption: a template binding zero

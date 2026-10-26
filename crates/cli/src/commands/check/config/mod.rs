@@ -143,7 +143,7 @@ pub fn run_checks_in(
     check_docker_sign_signature_templates(config, &mut warnings);
     check_checksum_algorithms(config, &mut warnings);
     check_shared_repository_latest(config, &mut warnings);
-    check_shared_release_fields(config, &mut errors);
+    check_shared_release_fields(config, base_dir, &mut errors);
     check_inherited_versions(config, base_dir, &mut warnings);
     check_entry_owners(config, &mut errors);
     check_crate_name_gates(config, base_dir, &mut warnings);

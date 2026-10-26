@@ -55,7 +55,20 @@ struct Github {
     /// The size and `sha256:` digest of each attached asset, by release id
     /// and name, as the asset listing serves them.
     bytes: BTreeMap<(u64, String), (usize, String)>,
+    /// The bytes and asset id of each attached asset, by release id and name.
+    contents: BTreeMap<(u64, String), (u64, Vec<u8>)>,
+    next_asset: u64,
     requests: Vec<String>,
+}
+
+impl Github {
+    /// The text of the asset `name` release `tag` holds.
+    fn asset_text(&self, tag: &str, name: &str) -> Option<String> {
+        let id = self.releases.iter().find(|(_, t)| *t == tag)?.0;
+        self.contents
+            .get(&(*id, name.to_string()))
+            .map(|(_, b)| String::from_utf8_lossy(b).into_owned())
+    }
 }
 
 fn release_json(addr: SocketAddr, id: u64, tag: &str) -> String {
@@ -117,7 +130,11 @@ fn attached_assets(github: &Github, id: u64) -> serde_json::Value {
                 .get(&(id, name.clone()))
                 .cloned()
                 .unwrap_or_default();
-            asset_json(901 + i as u64, name, size, &digest)
+            let asset = github
+                .contents
+                .get(&(id, name.clone()))
+                .map_or(901 + i as u64, |(asset, _)| *asset);
+            asset_json(asset, name, size, &digest)
         })
         .collect()
 }
@@ -196,23 +213,69 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<Github>) {
             .split_once("name=")
             .map(|(_, rest)| rest.split('&').next().unwrap_or("").to_string())
             .unwrap_or_default();
+        let held = github
+            .attached
+            .get(&id)
+            .is_some_and(|names| names.contains(&name));
         let reply = if refused {
             (
                 "500 Internal Server Error",
                 r#"{"message":"upload refused"}"#.to_string(),
             )
+        } else if held {
+            (
+                "422 Unprocessable Entity",
+                r#"{"message":"Validation Failed","errors":[{"resource":"ReleaseAsset","code":"already_exists","field":"name"}]}"#.to_string(),
+            )
         } else {
-            let names = github.attached.entry(id).or_default();
-            names.push(name.clone());
-            let asset = 900 + names.len() as u64;
+            github.attached.entry(id).or_default().push(name.clone());
+            github.next_asset += 1;
+            let asset = 900 + github.next_asset;
             let digest = format!("sha256:{}", sha256_hex(&body));
             github
                 .bytes
                 .insert((id, name.clone()), (body.len(), digest.clone()));
+            github
+                .contents
+                .insert((id, name.clone()), (asset, body.clone()));
             (
                 "201 Created",
                 asset_json(asset, &name, body.len(), &digest).to_string(),
             )
+        };
+        drop(github);
+        answer(&mut stream, reply.0, &reply.1);
+        return;
+    }
+    if let Some(asset) = path
+        .strip_prefix("/repos/acme/widget/releases/assets/")
+        .and_then(|id| id.parse::<u64>().ok())
+    {
+        let found = github
+            .contents
+            .iter()
+            .find(|(_, (a, _))| *a == asset)
+            .map(|(key, (_, bytes))| (key.clone(), bytes.clone()));
+        let reply = match (method.as_str(), found) {
+            ("GET", Some((_, bytes))) => {
+                drop(github);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                );
+                let _ = stream.write_all(&bytes);
+                return;
+            }
+            ("DELETE", Some(((id, name), _))) => {
+                github.contents.remove(&(id, name.clone()));
+                github.bytes.remove(&(id, name.clone()));
+                if let Some(names) = github.attached.get_mut(&id) {
+                    names.retain(|n| *n != name);
+                }
+                ("204 No Content", String::new())
+            }
+            _ => ("404 Not Found", r#"{"message":"Not Found"}"#.to_string()),
         };
         drop(github);
         answer(&mut stream, reply.0, &reply.1);
@@ -491,32 +554,6 @@ fn repository(dir: &Path, mode: &Mode, api: SocketAddr) {
     }
 }
 
-/// Give each crate's checksums file, and with `archives` its archive, a name
-/// of its own, as crates that fill one release in separate runs need: each
-/// run's combined checksums file lists only that run's assets, and two
-/// one-crate workspaces name an archive after the project.
-fn own_asset_names(dir: &Path, archives: bool) {
-    let path = dir.join(".anodizer.yaml");
-    let mut yaml = String::new();
-    for line in std::fs::read_to_string(&path).unwrap().lines() {
-        yaml.push_str(line);
-        yaml.push('\n');
-        let Some(name) = line.trim_start().strip_prefix("path: crates/") else {
-            continue;
-        };
-        let indent = &line[..line.len() - line.trim_start().len()];
-        yaml.push_str(&format!(
-            "{indent}checksum:\n{indent}  name_template: \"{name}_{{{{ Version }}}}_checksums.txt\"\n"
-        ));
-        if archives {
-            yaml.push_str(&format!(
-                "{indent}archives:\n{indent}  - name_template: \"{name}_{{{{ Version }}}}_{{{{ Os }}}}_{{{{ Arch }}}}\"\n"
-            ));
-        }
-    }
-    std::fs::write(&path, yaml).unwrap();
-}
-
 /// A preserved dist holding one archive per crate at HEAD, as a determinism
 /// run leaves it for `--publish-only`.
 fn preserved_dist(dir: &Path, mode: &Mode) {
@@ -567,10 +604,23 @@ fn preserved_dist(dir: &Path, mode: &Mode) {
 }
 
 fn run(dir: &Path, bin: &Path, args: &[&str], token: Option<&str>) -> (bool, String) {
+    run_with(dir, bin, args, token, &[])
+}
+
+/// [`run`] with `envs` set on the binary.
+fn run_with(
+    dir: &Path,
+    bin: &Path,
+    args: &[&str],
+    token: Option<&str>,
+    envs: &[(&str, &Path)],
+) -> (bool, String) {
     let home = TempDir::new().unwrap();
-    let out = command(dir, bin, home.path(), args, token)
-        .output()
-        .unwrap();
+    let mut cmd = command(dir, bin, home.path(), args, token);
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    let out = cmd.output().unwrap();
     (
         out.status.success(),
         format!(
@@ -1014,6 +1064,7 @@ enum Second {
 /// GitHub that attaches every upload, and assert the second run succeeds,
 /// uploads only what the release does not hold, and leaves one release
 /// holding each asset once.
+#[allow(clippy::too_many_arguments)]
 fn check_rerun(
     label: &str,
     dir: &Path,
@@ -1022,14 +1073,15 @@ fn check_rerun(
     between: impl FnOnce(),
     second: &[&str],
     expect: Second,
+    envs: &[(&str, &Path)],
 ) -> String {
     let gh = TempDir::new().unwrap();
     install_gh(gh.path(), &gh.path().join("state"));
-    let (ok, first_text) = run(dir, gh.path(), first, Some(TOKEN));
+    let (ok, first_text) = run_with(dir, gh.path(), first, Some(TOKEN), envs);
     assert!(ok, "{label}: the first run releases:\n{first_text}");
     between();
     let before = github.lock().unwrap().requests.len();
-    let (ok, text) = run(dir, gh.path(), second, Some(TOKEN));
+    let (ok, text) = run_with(dir, gh.path(), second, Some(TOKEN), envs);
     assert!(ok, "{label}: the second run succeeds:\n{text}");
     assert!(
         !text.contains("with other bytes"),
@@ -1073,15 +1125,10 @@ fn check_rerun(
                 !uploads.is_empty(),
                 "{label}: the new assets are uploaded:\n{text}"
             );
-            let line = format!(
-                "uploading {} the live release does not hold yet",
-                if uploads.len() == 1 {
-                    "1 asset".to_string()
-                } else {
-                    format!("{} assets", uploads.len())
-                }
+            assert!(
+                text.contains("the live release does not hold yet"),
+                "{label}:\n{text}"
             );
-            assert!(text.contains(&line), "{label}: {line}\n{text}");
             for name in ["core", "app"] {
                 assert!(
                     attached.iter().any(|a| a.starts_with(&format!("{name}_"))),
@@ -1123,102 +1170,79 @@ fn a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_
                 },
                 &second,
                 Second::Again,
+                &[],
             );
+            assert_checksums_list_the_release(&label, &github.lock().unwrap());
         }
     }
 
-    // A lockstep pair released one crate at a time: the second crate's
-    // assets join the release the first made.
-    let mode = &MODES[1];
-    let tmp = TempDir::new().unwrap();
-    let dir = tmp.path();
-    let (api, github) = spawn_github(Uploads::AcceptAll);
-    repository(dir, mode, api);
-    own_asset_names(dir, false);
-    anodizer_core::test_helpers::git_test_ok(dir, &["commit", "-qam", "chore: own asset names"]);
-    for tag in mode.tags() {
-        anodizer_core::test_helpers::git_test_ok(dir, &["tag", "-fa", tag, "-m", tag]);
-    }
-    outputs += &check_rerun(
-        "lockstep --crate app after --crate core",
-        dir,
-        &github,
-        &[
+    // Crates released one at a time under the default names: the second
+    // run merges its checksums lines into the file the release holds, so
+    // each release ends with the file a run of every crate writes.
+    for mode in &MODES[1..] {
+        let full = {
+            let tmp = TempDir::new().unwrap();
+            let (api, github) = spawn_github(Uploads::AcceptAll);
+            repository(tmp.path(), mode, api);
+            let gh = TempDir::new().unwrap();
+            install_gh(gh.path(), &gh.path().join("state"));
+            let mut args = vec!["release"];
+            args.extend(mode.scope());
+            args.extend(["--single-target", RELEASE_SKIP]);
+            let (ok, text) = run(tmp.path(), gh.path(), &args, Some(TOKEN));
+            assert!(ok, "{} full run:\n{text}", mode.name);
+            let github = github.lock().unwrap();
+            assert_checksums_list_the_release(mode.name, &github)
+        };
+        let label = format!("{} --crate app after --crate core", mode.name);
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let (api, github) = spawn_github(Uploads::AcceptAll);
+        repository(dir, mode, api);
+        let first = [
             "release",
             "--crate",
             "core",
             "--single-target",
             RELEASE_SKIP,
-        ],
-        || {},
-        &[
+        ];
+        let second = [
             "release",
             "--crate",
             "app",
             "--single-target",
             "--clean",
             RELEASE_SKIP,
-        ],
-        Second::Adds,
-    );
-
-    // Under the default names the second run's combined checksums file
-    // lists only app's assets, so it differs from core's on the release and
-    // the run stops naming it and the remedy, uploading nothing.
-    let tmp = TempDir::new().unwrap();
-    let dir = tmp.path();
-    let (api, github) = spawn_github(Uploads::AcceptAll);
-    repository(dir, mode, api);
-    let gh = TempDir::new().unwrap();
-    install_gh(gh.path(), &gh.path().join("state"));
-    let core = [
-        "release",
-        "--crate",
-        "core",
-        "--single-target",
-        RELEASE_SKIP,
-    ];
-    let (ok, text) = run(dir, gh.path(), &core, Some(TOKEN));
-    assert!(ok, "the first crate releases:\n{text}");
-    assert!(
-        text.contains("core_1.0.0_"),
-        "a --crate run names its archive per crate:\n{text}"
-    );
-    let before = github.lock().unwrap().requests.len();
-    let app = [
-        "release",
-        "--crate",
-        "app",
-        "--single-target",
-        "--clean",
-        RELEASE_SKIP,
-    ];
-    let (ok, text) = run(dir, gh.path(), &app, Some(TOKEN));
-    assert!(
-        !ok,
-        "a second checksums file of one name stops the run:\n{text}"
-    );
-    assert!(
-        text.contains(
-            "already holds 1 asset (demo_1.0.0_checksums.txt) with other bytes than this build, \
-             left there by a prior attempt or by another crate sharing the release. \
-             demo_1.0.0_checksums.txt is the combined checksums file of this run, which lists \
-             only this run's assets: release the crates that share the tag in one run, where \
-             one file lists them all, or give each crate's checksums file its own name \
-             (checksum.name_template in the crate's block)."
-        ),
-        "{text}"
-    );
-    assert!(
-        !github.lock().unwrap().requests[before..]
-            .iter()
-            .any(|r| r.starts_with("POST /upload/")),
-        "nothing is uploaded"
-    );
-    outputs += &text;
+        ];
+        if mode.name == "lockstep" {
+            outputs += &check_rerun(
+                &label,
+                dir,
+                &github,
+                &first,
+                || {},
+                &second,
+                Second::Adds,
+                &[],
+            );
+        } else {
+            let gh = TempDir::new().unwrap();
+            install_gh(gh.path(), &gh.path().join("state"));
+            for args in [&first[..], &second[..]] {
+                let (ok, text) = run(dir, gh.path(), args, Some(TOKEN));
+                assert!(ok, "{label}: {args:?}\n{text}");
+            }
+        }
+        let github = github.lock().unwrap();
+        let one_at_a_time = assert_checksums_list_the_release(&label, &github);
+        assert_eq!(
+            one_at_a_time, full,
+            "{label}: the release holds the checksums a full run writes"
+        );
+    }
 
     // Two workspaces whose crates both tag `v{{ Version }}` at 1.0.0 share
-    // the one release of that tag.
+    // the one release of that tag, each crate's archive named after it.
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path();
     let (api, github) = spawn_github(Uploads::AcceptAll);
@@ -1232,7 +1256,6 @@ fn a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_
             "  - name: ws2\n    crates:\n      - name: app",
         );
     std::fs::write(dir.join(".anodizer.yaml"), &yaml).unwrap();
-    own_asset_names(dir, true);
     for args in [
         &["add", "-A"][..],
         &["commit", "-qm", "chore: two workspaces"],
@@ -1263,8 +1286,51 @@ fn a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_
             RELEASE_SKIP,
         ],
         Second::Adds,
+        &[],
     );
+    let listed = assert_checksums_list_the_release("ws2 after ws", &github.lock().unwrap());
+    let names: Vec<&String> = listed.values().flatten().collect();
+    for name in ["core_1.0.0_", "app_1.0.0_"] {
+        assert!(
+            names.iter().any(|n| n.starts_with(name)),
+            "the merged checksums list {name}: {names:?}"
+        );
+    }
 
+    // An asset the release holds with other bytes than this build stops the
+    // run naming it, before any upload.
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, github) = spawn_github(Uploads::AcceptAll);
+    repository(dir, &MODES[0], api);
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+    let release = ["release", "--single-target", RELEASE_SKIP];
+    let (ok, text) = run(dir, gh.path(), &release, Some(TOKEN));
+    assert!(ok, "the release is made:\n{text}");
+    let archive = {
+        let mut github = github.lock().unwrap();
+        let key = github
+            .bytes
+            .keys()
+            .find(|(_, n)| n.ends_with(".tar.gz"))
+            .cloned()
+            .expect("an archive");
+        let entry = github.bytes.get_mut(&key).unwrap();
+        entry.1 = format!("sha256:{}", "0".repeat(64));
+        key.1
+    };
+    let before = github.lock().unwrap().requests.len();
+    let again = ["release", "--single-target", "--clean", RELEASE_SKIP];
+    let (ok, text) = run(dir, gh.path(), &again, Some(TOKEN));
+    assert!(!ok, "an asset with other bytes stops the run:\n{text}");
+    assert!(
+        !github.lock().unwrap().requests[before..]
+            .iter()
+            .any(|r| r.starts_with("POST /upload/") || r.starts_with("DELETE ")),
+        "nothing is uploaded or deleted"
+    );
+    outputs += &text.replace(&archive, "demo_1.0.0_linux_amd64.tar.gz");
     // The section's `release: upload artifact …` line is the upload error
     // after a reappeared asset, held by
     // `an_asset_that_keeps_reappearing_fails_naming_the_reappearance`
@@ -1273,7 +1339,7 @@ fn a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_
         .into_iter()
         .filter(|l| !l.starts_with("Error ") && !l.starts_with("release: "))
         .collect();
-    assert_eq!(quoted.len(), 3, "{quoted:#?}");
+    assert_eq!(quoted.len(), 4, "{quoted:#?}");
     for line in &quoted {
         assert!(printed(&outputs, line), "the page quotes {line}\n{outputs}");
     }
@@ -1287,6 +1353,253 @@ fn a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_
         "the page quotes {}\n{outputs}",
         refused[0]
     );
+}
+
+/// The `curl | sh` installer names the archive the release holds: crate
+/// `app` builds a binary `demo`, and in a lockstep pair its archive is named
+/// after the crate, which the installer must name too. Every config mode.
+#[test]
+fn the_installer_names_an_archive_the_release_holds_in_every_config_mode() {
+    for mode in &MODES {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let (api, github) = spawn_github(Uploads::AcceptAll);
+        repository(dir, mode, api);
+        let manifest = dir.join("crates/app/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            format!("{text}[[bin]]\nname = \"demo\"\npath = \"src/main.rs\"\n"),
+        )
+        .unwrap();
+        amend_config(dir, mode, |yaml| {
+            let mut out = String::new();
+            for line in yaml.lines() {
+                out.push_str(line);
+                out.push('\n');
+                if let Some(name) = line.trim_start().strip_prefix("path: crates/") {
+                    let indent = &line[..line.len() - line.trim_start().len()];
+                    if name == "app" {
+                        out.push_str(&format!("{indent}builds:\n{indent}  - binary: demo\n"));
+                    }
+                    out.push_str(&format!(
+                        "{indent}archives:\n{indent}  - formats: [tar.gz]\n"
+                    ));
+                }
+            }
+            format!("{out}install_scripts: {{}}\n")
+        });
+        let gh = TempDir::new().unwrap();
+        install_gh(gh.path(), &gh.path().join("state"));
+        let mut args = vec!["release"];
+        args.extend(mode.scope());
+        args.extend(["--single-target", RELEASE_SKIP]);
+        let (ok, text) = run(dir, gh.path(), &args, Some(TOKEN));
+        assert!(ok, "{}:\n{text}", mode.name);
+        let attached: Vec<String> = github
+            .lock()
+            .unwrap()
+            .attached
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        let mut scripts = Vec::new();
+        let mut stack = vec![dir.join("dist")];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "sh") {
+                    scripts.push(path);
+                }
+            }
+        }
+        assert!(
+            !scripts.is_empty(),
+            "{}: an installer is written",
+            mode.name
+        );
+        let mut named = 0;
+        for script in &scripts {
+            for line in std::fs::read_to_string(script).unwrap().lines() {
+                let Some(asset) = line.trim().strip_prefix("ARCHIVE=\"") else {
+                    continue;
+                };
+                let asset = asset.trim_end_matches('"').replace("${version}", "1.0.0");
+                if asset.is_empty() {
+                    continue;
+                }
+                named += 1;
+                assert!(
+                    attached.contains(&asset),
+                    "{}: {} names {asset}, which the release does not hold: {attached:?}",
+                    mode.name,
+                    script.display()
+                );
+            }
+        }
+        assert!(named > 0, "{}: the installer names an archive", mode.name);
+        if mode.name == "lockstep" {
+            assert!(
+                attached.iter().any(|a| a.starts_with("app_1.0.0_")),
+                "lockstep names app's archive after the crate: {attached:?}"
+            );
+        }
+    }
+}
+
+/// A gpg home holding one secret key with no passphrase, its agent ended
+/// when it drops.
+struct GpgHome(TempDir);
+
+impl GpgHome {
+    fn new() -> Self {
+        let home = TempDir::new().unwrap();
+        let out = anodizer_core::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = Command::new("gpg");
+                cmd.env("GNUPGHOME", home.path()).args([
+                    "--batch",
+                    "--passphrase",
+                    "",
+                    "--quick-gen-key",
+                    "release-test@example.invalid",
+                    "default",
+                    "default",
+                    "never",
+                ]);
+                cmd
+            },
+            "gpg",
+        );
+        assert!(
+            out.status.success(),
+            "gpg makes a key: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Self(home)
+    }
+}
+
+impl Drop for GpgHome {
+    fn drop(&mut self) {
+        anodizer_core::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = Command::new("gpgconf");
+                cmd.env("GNUPGHOME", self.0.path())
+                    .args(["--kill", "gpg-agent"]);
+                cmd
+            },
+            "gpgconf",
+        );
+    }
+}
+
+/// A release that signs its checksums file, run again over the live
+/// release, uploads nothing: the checksums file is the one the release
+/// holds, so its signature there stands, though gpg stamps a new time into
+/// every signature. A `--merge` run twice over one dist signs again over
+/// the signature the first left. Single crate and lockstep pair.
+#[test]
+fn a_release_that_signs_its_checksums_converges_on_a_rerun_and_a_second_merge() {
+    const SIGN_SKIP: &str = "--skip=sbom,announce,verify-release,preflight,publish";
+    let gpg = GpgHome::new();
+    let envs = [("GNUPGHOME", gpg.0.path())];
+    let signs = |yaml: String| format!("{yaml}signs:\n  - artifacts: checksum\n");
+    for mode in &MODES[..2] {
+        let label = format!("signed {} again", mode.name);
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let (api, github) = spawn_github(Uploads::AcceptAll);
+        repository(dir, mode, api);
+        amend_config(dir, mode, signs);
+        check_rerun(
+            &label,
+            dir,
+            &github,
+            &["release", "--single-target", SIGN_SKIP],
+            || {},
+            &["release", "--single-target", "--clean", SIGN_SKIP],
+            Second::Again,
+            &envs,
+        );
+        let github = github.lock().unwrap();
+        assert!(
+            github
+                .attached
+                .values()
+                .flatten()
+                .any(|n| n.ends_with("checksums.txt.sig")),
+            "{label}: the signature is on the release: {:?}",
+            github.attached
+        );
+        assert_checksums_list_the_release(&label, &github);
+        drop(github);
+
+        let label = format!("signed {} split and merged twice", mode.name);
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let (api, github) = spawn_github(Uploads::AcceptAll);
+        repository(dir, mode, api);
+        amend_config(dir, mode, signs);
+        let gh = TempDir::new().unwrap();
+        install_gh(gh.path(), &gh.path().join("state"));
+        for args in [
+            &["release", "--split", "--single-target", SIGN_SKIP][..],
+            &["release", "--merge", SIGN_SKIP],
+            &["release", "--merge", SIGN_SKIP],
+        ] {
+            let (ok, text) = run_with(dir, gh.path(), args, Some(TOKEN), &envs);
+            assert!(ok, "{label}: {args:?}\n{text}");
+        }
+        assert_checksums_list_the_release(&label, &github.lock().unwrap());
+    }
+}
+
+/// Read every combined checksums file the releases hold and assert each
+/// line's hash is the sha256 of the asset of that name on the same release,
+/// and that every asset but a checksums file, a signature or a certificate
+/// is listed. Returns the names each release's checksums files list, by tag.
+fn assert_checksums_list_the_release(
+    label: &str,
+    github: &Github,
+) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    for (id, tag) in &github.releases {
+        let attached = github.attached.get(id).cloned().unwrap_or_default();
+        let mut listed = Vec::new();
+        for file in attached.iter().filter(|n| n.ends_with("checksums.txt")) {
+            let text = github.asset_text(tag, file).unwrap();
+            for line in text.lines() {
+                let (hash, name) = line.split_once("  ").expect("a checksum line");
+                let digest = github
+                    .bytes
+                    .get(&(*id, name.to_string()))
+                    .map(|(_, d)| d.clone())
+                    .unwrap_or_default();
+                assert_eq!(
+                    digest,
+                    format!("sha256:{hash}"),
+                    "{label}: {file} on {tag} lists {name} with the bytes the release holds"
+                );
+                listed.push(name.to_string());
+            }
+        }
+        for name in &attached {
+            if name.ends_with("checksums.txt") || name.ends_with(".sig") || name.ends_with(".pem") {
+                continue;
+            }
+            assert!(
+                listed.contains(name),
+                "{label}: the checksums of {tag} list {name}: {listed:?}"
+            );
+        }
+        listed.sort();
+        out.insert(tag.clone(), listed);
+    }
+    out
 }
 
 /// The lines quoted in the ```text blocks of the GitHub page's "Re-uploads

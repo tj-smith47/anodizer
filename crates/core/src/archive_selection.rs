@@ -45,15 +45,21 @@ pub fn archive_producing_crates<'a>(
 }
 
 /// Whether the archive stage archives `krate`: its archives are not turned
-/// off, and it has a build (configured, or the default `--bin <crate>` build
-/// [`crate::build_plan::planned_builds`] gives a crate declaring that binary),
-/// a meta-archive, or archivable artifacts in `artifacts`.
+/// off, and it has a build that yields an artifact (configured, or the
+/// default `--bin <crate>` build [`crate::build_plan::planned_builds`] gives a
+/// crate declaring that binary; a library's `defaults.builds` entry and a
+/// build whose `skip:` is a literal true yield none), a meta-archive, or
+/// archivable artifacts in `artifacts`.
 pub fn produces_archives(krate: &CrateConfig, artifacts: &ArtifactRegistry) -> bool {
     match &krate.archives {
         ArchivesConfig::Disabled => false,
         ArchivesConfig::Configs(cfgs) => {
-            crate::build_plan::planned_builds(krate).is_some()
-                || cfgs.iter().any(|cfg| cfg.meta.unwrap_or(false))
+            crate::build_plan::planned_builds(krate).is_some_and(|builds| {
+                builds.iter().any(|b| {
+                    crate::build_plan::build_produces(krate, b)
+                        && !crate::build_plan::build_is_skipped(b, |t| Ok(t.to_string()))
+                })
+            }) || cfgs.iter().any(|cfg| cfg.meta.unwrap_or(false))
                 || !artifacts
                     .by_kinds_and_crate(ARCHIVABLE_KINDS, &krate.name)
                     .is_empty()
@@ -83,7 +89,10 @@ mod tests {
     fn crate_with_build(name: &str) -> CrateConfig {
         CrateConfig {
             name: name.to_string(),
-            builds: Some(vec![BuildConfig::default()]),
+            builds: Some(vec![BuildConfig {
+                binary: Some(name.to_string()),
+                ..BuildConfig::default()
+            }]),
             ..CrateConfig::default()
         }
     }
@@ -134,6 +143,30 @@ mod tests {
         let producing = archive_producing_crates(&config, &artifacts, &[]);
         let names: Vec<&str> = producing.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["bin"]);
+    }
+
+    /// A library given a `defaults.builds` entry (no binary) and a crate whose
+    /// every build is `skip: true` archive nothing, so a library beside one
+    /// binary leaves that binary's archive under the project name.
+    #[test]
+    fn a_library_build_and_a_skipped_build_produce_no_archive() {
+        let lib = CrateConfig {
+            name: "lib".to_string(),
+            builds: Some(vec![BuildConfig::default()]),
+            ..CrateConfig::default()
+        };
+        let mut skipped = crate_with_build("skipped");
+        skipped.builds.as_mut().unwrap()[0].skip = Some(crate::config::StringOrBool::Bool(true));
+        let config = Config {
+            project_name: "demo".to_string(),
+            crates: vec![lib, skipped, crate_with_build("cli")],
+            ..Config::default()
+        };
+        let artifacts = ArtifactRegistry::new();
+        let producing = archive_producing_crates(&config, &artifacts, &[]);
+        let names: Vec<&str> = producing.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["cli"]);
+        assert!(!config.several_crates_produce(|c| produces_archives(c, &artifacts)));
     }
 
     #[test]

@@ -843,13 +843,42 @@ pub(super) fn check_lockstep_latest_owner(
     }
 }
 
+/// `release`'s release-level values, each rendered in `c`'s own scope; one
+/// that cannot render before the run (it reads the tag of a crate with none
+/// yet) is compared as written.
+fn release_values_in_scope(
+    ctx: &anodizer_core::context::Context,
+    c: &anodizer_core::config::CrateConfig,
+    release: &anodizer_core::config::ReleaseConfig,
+) -> serde_json::Map<String, serde_json::Value> {
+    let vars = anodizer_core::crate_scope::crate_scoped_vars_if_tagged(ctx, &c.name).ok();
+    release.release_level_values(&|t| {
+        vars.as_ref()
+            .and_then(|v| anodizer_core::template::render(t, v).ok())
+    })
+}
+
 /// Refuse crates that share one release (the same `release.github`
 /// repository, both unset counting as the same, under the same tag: their
 /// `release.tag`, else their tag template) whose release blocks set a
 /// release-level field differently. One release takes one value for each,
 /// and the release run refuses the pair the same way
-/// ([`anodizer_core::config::ReleaseConfig::release_level_differences`]).
-pub(super) fn check_shared_release_fields(config: &Config, errors: &mut Vec<String>) {
+/// ([`anodizer_core::config::ReleaseConfig::release_level_values`], each
+/// rendered in its own crate's scope).
+pub(super) fn check_shared_release_fields(
+    config: &Config,
+    base_dir: &Path,
+    errors: &mut Vec<String>,
+) {
+    let ctx = crate::commands::helpers::command_context(
+        config.clone(),
+        anodizer_core::context::ContextOptions::default(),
+        base_dir,
+    );
+    let values = |c: &anodizer_core::config::CrateConfig,
+                  r: &anodizer_core::config::ReleaseConfig| {
+        release_values_in_scope(&ctx, c, r)
+    };
     // Keyed by the release's repository (owner and name folded) and tag.
     type ReleaseKey = (Option<(String, String)>, String);
     let mut firsts: Vec<(ReleaseKey, &anodizer_core::config::CrateConfig)> = Vec::new();
@@ -871,7 +900,12 @@ pub(super) fn check_shared_release_fields(config: &Config, errors: &mut Vec<Stri
         let differing = first
             .release
             .as_ref()
-            .map(|r| r.release_level_differences(release))
+            .map(|r| {
+                anodizer_core::config::ReleaseConfig::differing_release_levels(
+                    &values(first, r),
+                    &values(c, release),
+                )
+            })
             .unwrap_or_default();
         if !differing.is_empty() {
             errors.push(

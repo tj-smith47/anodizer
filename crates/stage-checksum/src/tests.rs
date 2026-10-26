@@ -3041,3 +3041,24 @@ fn the_refreshed_combined_checksums_list_the_subjects_the_stage_listed_in_every_
         assert_eq!(listed, want, "{mode}");
     }
 }
+
+#[test]
+fn a_merged_checksums_text_keeps_the_live_lines_this_run_does_not_list_and_takes_its_own() {
+    let live = "aaa  core_1.0.0_linux_amd64.tar.gz\nold  app_1.0.0_linux_amd64.tar.gz\n";
+    let local = "new  app_1.0.0_linux_amd64.tar.gz\nbbb  app_1.0.0_darwin_arm64.tar.gz\n";
+    assert_eq!(
+        super::combined::merge_checksum_text(local, live),
+        "bbb  app_1.0.0_darwin_arm64.tar.gz\n\
+         new  app_1.0.0_linux_amd64.tar.gz\n\
+         aaa  core_1.0.0_linux_amd64.tar.gz\n"
+    );
+    assert_eq!(super::combined::merge_checksum_text(local, ""), {
+        let mut l: Vec<&str> = local.lines().collect();
+        l.sort_by_key(|x| x.split_once("  ").map(|(_, n)| n).unwrap_or(x));
+        l.iter().map(|x| format!("{x}\n")).collect::<String>()
+    });
+    assert_eq!(
+        super::combined::merge_checksum_text(live, live),
+        "old  app_1.0.0_linux_amd64.tar.gz\naaa  core_1.0.0_linux_amd64.tar.gz\n"
+    );
+}

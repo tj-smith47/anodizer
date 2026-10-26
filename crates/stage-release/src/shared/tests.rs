@@ -71,6 +71,51 @@ fn crates_sharing_a_release_whose_blocks_disagree_are_refused_in_every_config_mo
     }
 }
 
+/// The blocks of one release are compared as each renders in its own
+/// crate's scope: `make_latest: true` beside `make_latest: "true"`, and
+/// `{{ .Tag }}` beside `{{ Tag }}`, are one value; one template that
+/// renders each crate's own name is two.
+#[test]
+fn crates_sharing_a_release_are_compared_by_what_their_blocks_render_in_every_config_mode() {
+    use anodizer_core::config::MakeLatestConfig;
+    for (case, template) in [("agree", None), ("differ", Some("{{ CrateName }}"))] {
+        for mode in SCOPE_MODES {
+            let repo_dir = two_family_repo();
+            let config = scope_mode_config(mode, |c| {
+                let app = c.name == "app";
+                c.release = Some(ReleaseConfig {
+                    github: repo(),
+                    make_latest: Some(if app {
+                        MakeLatestConfig::String("true".to_string())
+                    } else {
+                        MakeLatestConfig::Bool(true)
+                    }),
+                    name_template: Some(template.map_or_else(
+                        || if app { "{{ .Tag }}" } else { "{{ Tag }}" }.to_string(),
+                        str::to_string,
+                    )),
+                    ..Default::default()
+                });
+            });
+            let options = ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            };
+            let mut ctx = scope_mode_ctx(repo_dir.path(), config, options);
+            let result = crate::ReleaseStage.run(&mut ctx);
+            if template.is_some() && mode == "lockstep" {
+                let err = format!("{:#}", result.expect_err(mode));
+                assert!(
+                    err.contains("release blocks set release.name_template differently"),
+                    "{mode}: {err}"
+                );
+            } else {
+                result.unwrap_or_else(|e| panic!("{mode} {case}: {e:#}"));
+            }
+        }
+    }
+}
+
 fn assets(name: &str, skip_upload: bool, entries: Vec<(PathBuf, Option<String>)>) -> CrateAssets {
     CrateAssets {
         crate_name: name.to_string(),

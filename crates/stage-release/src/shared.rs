@@ -26,13 +26,16 @@ pub(crate) struct ReleaseGroup {
     pub(crate) owner: anodizer_core::config::CrateConfig,
     pub(crate) tag: String,
     pub(crate) siblings: Vec<anodizer_core::config::CrateConfig>,
+    /// The owner's release-level values, rendered in its own scope.
+    values: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Group the selected `crates` into the releases the run makes, in the
 /// order the first crate of each appears. A crate whose release the config
 /// skips is reported and recorded here, and takes no part. A crate whose
 /// release block sets a release-level field differently from the first
-/// crate of its release is refused before any release is made.
+/// crate of its release, each value rendered in its own crate's scope, is
+/// refused before any release is made.
 pub(crate) fn plan_releases(
     ctx: &mut Context,
     crates: &[anodizer_core::config::CrateConfig],
@@ -53,9 +56,13 @@ pub(crate) fn plan_releases(
             continue;
         }
         let tag = resolve_release_tag(ctx, crate_cfg, release_cfg.tag.as_deref())?;
-        let repo = {
+        let (repo, values) = {
             let scope = CrateScope::anchor(ctx, crate_cfg, &tag, &quiet);
-            resolve_release_repo(release_cfg, scope.token_type, &scope)?
+            let values = release_cfg.release_level_values(&|t| scope.render_template(t).ok());
+            (
+                resolve_release_repo(release_cfg, scope.token_type, &scope)?,
+                values,
+            )
         };
         // The tag is compared as written: GitHub tags are case-sensitive.
         let key = repo.map(|r| {
@@ -67,8 +74,10 @@ pub(crate) fn plan_releases(
         });
         match groups.iter_mut().find(|g| key.is_some() && g.key == key) {
             Some(group) => {
-                let owner_release = group.owner.release.clone().unwrap_or_default();
-                let differing = owner_release.release_level_differences(release_cfg);
+                let differing = anodizer_core::config::ReleaseConfig::differing_release_levels(
+                    &group.values,
+                    &values,
+                );
                 if !differing.is_empty() {
                     anyhow::bail!(
                         "release: {}",
@@ -87,6 +96,7 @@ pub(crate) fn plan_releases(
                 owner: crate_cfg.clone(),
                 tag,
                 siblings: Vec::new(),
+                values,
             }),
         }
     }

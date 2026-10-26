@@ -64,6 +64,7 @@ pub fn whitelisted_with_env<S: AsRef<OsStr>, E: crate::EnvSource + ?Sized>(
             cmd.env(key, val);
         }
     }
+    crate::env_source::pass_network_route(&mut cmd, env);
     Ok(cmd)
 }
 
@@ -81,6 +82,28 @@ mod tests {
         cmd.get_envs()
             .map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned())))
             .collect()
+    }
+
+    /// A user command keeps the operator's proxy: the route variables pass
+    /// the cleared environment, and an unset one is not invented.
+    #[test]
+    fn the_network_route_passes_the_cleared_environment() {
+        let env = crate::MapEnvSource::new()
+            .with("HTTPS_PROXY", "http://proxy:3128")
+            .with("no_proxy", "localhost")
+            .with("GITHUB_TOKEN", "secret");
+        let cmd = whitelisted_with_env(&["true"], &env).unwrap();
+        let map = env_map(&cmd);
+        assert_eq!(
+            map.get(OsStr::new("HTTPS_PROXY")),
+            Some(&Some(OsString::from("http://proxy:3128")))
+        );
+        assert_eq!(
+            map.get(OsStr::new("no_proxy")),
+            Some(&Some(OsString::from("localhost")))
+        );
+        assert!(!map.contains_key(OsStr::new("HTTP_PROXY")));
+        assert!(!map.contains_key(OsStr::new("GITHUB_TOKEN")));
     }
 
     #[test]

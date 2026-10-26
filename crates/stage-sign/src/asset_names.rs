@@ -93,9 +93,10 @@ pub(crate) fn binary_sign_asset_naming(
     let multi_crate = archive_name::config_archives_more_than_one_crate(ctx);
     let seeded = |binary_var: &str| {
         let mut vars = ctx.template_vars().clone();
-        if multi_crate {
-            vars.set("ProjectName", &binary.crate_name);
-        }
+        vars.set(
+            "ProjectName",
+            &archive_name::archive_project_name(ctx, &binary.crate_name, multi_crate),
+        );
         archive_name::seed_archive_name_vars(
             &mut vars,
             target,
@@ -941,11 +942,17 @@ mod binary_sign_asset_name_tests {
         let run = |register_sibling_archive: bool| {
             let mut ctx = TestContextBuilder::new()
                 .project_name("proj")
+                // One tag family: crates that tag separately are each named
+                // after themselves whatever is registered.
                 .crates(vec![
-                    crate_with(vec![ArchiveConfig::default()]),
+                    CrateConfig {
+                        tag_template: Some("v{{ Version }}".to_string()),
+                        ..crate_with(vec![ArchiveConfig::default()])
+                    },
                     CrateConfig {
                         name: "extras".to_string(),
                         path: "extras".to_string(),
+                        tag_template: Some("v{{ Version }}".to_string()),
                         archives: ArchivesConfig::Configs(vec![ArchiveConfig::default()]),
                         ..Default::default()
                     },

@@ -140,6 +140,30 @@ pub(crate) fn sort_checksum_lines(lines: &mut [String]) {
     lines.sort_by(|a, b| checksum_line_name(a).cmp(checksum_line_name(b)));
 }
 
+/// The combined checksums text a release holds after this run: every line of
+/// `live` (the copy the release already holds, written by an earlier run or
+/// another crate sharing the release) whose file name `local` does not list,
+/// with every line of `local`, sorted by file name. A file name both list
+/// takes this run's line, since this run uploads that file.
+pub fn merge_checksum_text(local: &str, live: &str) -> String {
+    let mut lines: Vec<String> = local
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    let named: std::collections::HashSet<String> = lines
+        .iter()
+        .map(|l| checksum_line_name(l).to_string())
+        .collect();
+    for line in live.lines().filter(|l| !l.trim().is_empty()) {
+        if !named.contains(checksum_line_name(line)) && !lines.iter().any(|l| l == line) {
+            lines.push(line.to_string());
+        }
+    }
+    sort_checksum_lines(&mut lines);
+    lines.iter().map(|l| format!("{l}\n")).collect()
+}
+
 /// The file name a checksum line names (`<hash>  <name>`), its sort key.
 fn checksum_line_name(line: &str) -> &str {
     line.split_once("  ").map(|(_, n)| n).unwrap_or(line)

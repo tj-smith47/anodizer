@@ -6456,10 +6456,16 @@ crates:
     tag_template: "v{{ .Version }}"
     publish:
       cargo: {}
+# The reconcile half probes the refused index under the run's retry
+# policy; the default backs off from 10s over a 15m budget.
+retry:
+  attempts: 2
+  delay: 10ms
 "#,
     );
     init_git_repo(tmp.path());
 
+    let started = std::time::Instant::now();
     let output =
         anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
             .registries_refused()
@@ -6473,6 +6479,11 @@ crates:
             .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "the refused registry ends the run at once, took {:?}",
+        started.elapsed()
+    );
     assert!(
         !output.status.success(),
         "release with an unsatisfiable preflight requirement must exit non-zero; stderr: {stderr}"

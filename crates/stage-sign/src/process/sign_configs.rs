@@ -406,6 +406,10 @@ pub(crate) fn process_sign_configs(
                 anodizer_core::artifact::subject_verdict_record(*artifact_kind, artifact_metadata);
             let mut sig_metadata = std::collections::HashMap::new();
             sig_metadata.insert("type".to_string(), "Signature".to_string());
+            sig_metadata.insert(
+                anodizer_core::artifact::SUBJECT_PATH_META.to_string(),
+                artifact_path.to_string_lossy().into_owned(),
+            );
             if let Some(ref subject_kind) = subject_kind_value {
                 sig_metadata.insert(
                     anodizer_core::artifact::SUBJECT_KIND_META.to_string(),
@@ -497,6 +501,10 @@ pub(crate) fn process_sign_configs(
                 };
                 let mut cert_metadata = std::collections::HashMap::new();
                 cert_metadata.insert("type".to_string(), "Certificate".to_string());
+                cert_metadata.insert(
+                    anodizer_core::artifact::SUBJECT_PATH_META.to_string(),
+                    artifact_path.to_string_lossy().into_owned(),
+                );
                 if let Some(ref subject_kind) = subject_kind_value {
                     cert_metadata.insert(
                         anodizer_core::artifact::SUBJECT_KIND_META.to_string(),
@@ -593,18 +601,20 @@ pub(crate) fn process_sign_configs(
                 Some(rendered_env)
             };
 
-            // Re-signing a combined checksum: the sign stage already wrote
-            // these `.sig`/`.pem` files over the pre-refresh bytes. The default
-            // `gpg --output <sig> --detach-sig` refuses to overwrite a file
-            // already on disk without a tty (exit 2, leaving the stale
-            // signature in place), so clear the stale sidecars first — the
-            // reused signer then writes a fresh signature over the refreshed
-            // bytes, byte-identical to a cold first sign.
-            if matches!(filter_mode, ArtifactFilter::CombinedChecksumOnly) {
-                for produced in &job_artifacts {
-                    if produced.path.exists() {
-                        let _ = std::fs::remove_file(&produced.path);
-                    }
+            // A signature or certificate already in dist (the sign stage's own
+            // before a checksums refresh re-signs, or an earlier `--merge` over
+            // the same dist) is removed first: the default `gpg --output <sig>
+            // --detach-sig` asks on the terminal before it overwrites a file,
+            // and with no terminal exits 2 and leaves the stale signature.
+            // Every signer then writes over an empty path, as on a first run.
+            for produced in &job_artifacts {
+                if produced.path.exists() {
+                    std::fs::remove_file(&produced.path).with_context(|| {
+                        format!(
+                            "sign: remove the earlier {}",
+                            anodizer_core::path_util::display_path(&produced.path)
+                        )
+                    })?;
                 }
             }
 

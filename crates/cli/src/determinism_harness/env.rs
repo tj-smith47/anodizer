@@ -506,6 +506,16 @@ pub(crate) fn build_subprocess_env_with_env(
             env.insert(key.into(), v);
         }
     }
+    // Where the child's requests go is the parent's: a proxy the operator
+    // set, and in a test the guard's recording proxy and loopback hooks.
+    for &key in anodizer_core::env_source::NETWORK_ROUTE_VARS
+        .iter()
+        .chain(anodizer_core::env_source::TEST_HOOK_VARS)
+    {
+        if let Some(v) = host_env.var(key) {
+            env.insert(key.into(), v);
+        }
+    }
     // Windows env is sprawling; cc-rs / cargo / rustc rely on
     // PROGRAMFILES*, WINDIR, SystemRoot, PROCESSOR_*, USERPROFILE,
     // APPDATA, LOCALAPPDATA, TEMP, TMP, PATHEXT, and the entire MSVC
@@ -671,6 +681,25 @@ mod tests {
             map.set(*k, *v);
         }
         build_subprocess_env_with_env(&inputs(scratch), &map, host_is_windows_msvc)
+    }
+
+    /// The proxy variables, the transports git may use and the loopback test
+    /// hooks reach the rebuild's children, so a run behind a proxy keeps it
+    /// and a guarded test's inner run stays guarded.
+    #[test]
+    fn the_network_route_and_test_hooks_reach_the_rebuild() {
+        let scratch = tempfile::tempdir().unwrap();
+        let host: Vec<(&str, &str)> = anodizer_core::env_source::NETWORK_ROUTE_VARS
+            .iter()
+            .chain(anodizer_core::env_source::TEST_HOOK_VARS)
+            .map(|k| (*k, "http://127.0.0.1:9"))
+            .collect();
+        let env = build_with(scratch.path(), &host);
+        for (k, v) in &host {
+            assert_eq!(env.get(*k).map(String::as_str), Some(*v), "{k}");
+        }
+        let none = build_with(scratch.path(), &[]);
+        assert!(!none.contains_key("HTTPS_PROXY"), "{none:?}");
     }
 
     #[test]

@@ -117,8 +117,15 @@ pub(crate) fn record_release_skip(ctx: &mut Context, crate_name: &str) {
 /// uploaded `checksums.txt.sig` that does not match the uploaded
 /// `checksums.txt` fails verify-release's crypto gate. No-op on a dry run, or
 /// when checksum signing is not configured or its consumers are deselected.
-fn refresh_release_checksums(ctx: &mut Context, dry_run: bool) -> Result<()> {
+fn refresh_release_checksums(
+    ctx: &mut Context,
+    dry_run: bool,
+    merge_live: impl FnOnce(&Context) -> Result<()>,
+) -> Result<()> {
     anodizer_stage_checksum::refresh_combined_checksums(ctx, dry_run)?;
+    if !dry_run {
+        merge_live(ctx)?;
+    }
     anodizer_stage_sign::resign_combined_checksums(ctx, dry_run)
 }
 
@@ -210,7 +217,24 @@ fn release_one_crate(
 
     let mut flags = resolve_release_flags(ctx, release_cfg, &crate_name, &tag)?;
 
-    refresh_release_checksums(ctx, dry_run)?;
+    let group_crates: Vec<&str> = std::iter::once(crate_name.as_str())
+        .chain(siblings.iter().map(|c| c.name.as_str()))
+        .collect();
+    refresh_release_checksums(ctx, dry_run, |ctx| {
+        if ctx.token_type != ScmTokenType::GitHub || flags.skip_upload {
+            return Ok(());
+        }
+        github::merge_live_checksums(
+            ctx,
+            log,
+            rt,
+            token.as_deref(),
+            release_cfg,
+            flags.publish_repo_override.as_ref(),
+            &tag,
+            &group_crates,
+        )
+    })?;
     let own = assemble_artifact_entries(
         ctx,
         log,
@@ -229,9 +253,7 @@ fn release_one_crate(
     crates.extend(sibling_assets(ctx, log, siblings, &crate_name, &tag)?);
     let (artifact_entries, uploading) = merge_release_assets(log, &tag, crates)?;
     flags.skip_upload = uploading.is_empty();
-    let sharing: Vec<&str> = std::iter::once(crate_name.as_str())
-        .chain(siblings.iter().map(|c| c.name.as_str()))
-        .collect();
+    let sharing = group_crates;
 
     if dry_run {
         handle_dry_run(

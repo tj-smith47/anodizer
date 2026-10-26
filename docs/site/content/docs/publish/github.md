@@ -422,30 +422,26 @@ Error release: crates 'core' and 'app' both put an asset named 'NOTES.md' on the
 A run that finds the release already published lists its assets once and uploads only the ones it does not hold yet, so it sends no request for an asset already there. That run can be a re-run, a `--publish-only` pass after the release run, a `--crate app` run after `--crate core`, or a second workspace whose crates render the same tag:
 
 ```text
-uploading 2 assets the live release does not hold yet
+uploading 1 asset the live release does not hold yet and replacing 1 it holds
 skipped artifact uploads — release already live with assets attached
 ```
 
-A crate's asset names do not depend on `--crate`: its archive, installers and attestation are named as the run of every crate names them, so a `--crate app` run after `--crate core` puts `app_1.0.0_linux_amd64.tar.gz` beside `core_1.0.0_linux_amd64.tar.gz`.
+A crate's asset names do not depend on `--crate` or `--workspace`: its archive, installers and attestation are named as a run of every crate releasing into that repository and tag names them, so a `--crate app` run after `--crate core` puts `app_1.0.0_linux_amd64.tar.gz` beside `core_1.0.0_linux_amd64.tar.gz`.
 
-The combined checksums file is an asset like the others, and a run writes one that lists only that run's assets. Under the default name a `--crate app` run after `--crate core` meets core's file with other bytes and stops before any upload:
+The combined checksums file lists every asset of the release. A run that finds the release holding a checksums file of the same name reads it and merges its own lines in: a file this run lists takes this run's line, every other line is kept, and the lines are sorted by file name. The merged file is signed when a `signs:` entry covers checksums, and it replaces the copy on the release:
 
 ```text
-Error release: GitHub release for tag 'v1.0.0' already holds 1 asset (demo_1.0.0_checksums.txt) with other bytes than this build, left there by a prior attempt or by another crate sharing the release. demo_1.0.0_checksums.txt is the combined checksums file of this run, which lists only this run's assets: release the crates that share the tag in one run, where one file lists them all, or give each crate's checksums file its own name (checksum.name_template in the crate's block). To recover, pass one of:
+merged demo_1.0.0_checksums.txt with the copy on release v1.0.0
 ```
 
-Release the crates together, or name each crate's file:
+A `--crate app` run after `--crate core` therefore ends with the file a run of both crates writes, with no `checksum.name_template` to set.
 
-```yaml
-crates:
-  - name: core
-    path: crates/core
-    checksum:
-      name_template: "core_{{ .Version }}_checksums.txt"
-  - name: app
-    path: crates/app
-    checksum:
-      name_template: "app_{{ .Version }}_checksums.txt"
+A signer such as gpg stamps the time into every signature, so a second signature of the same file never has the same bytes. A signature or certificate whose subject the release already holds with the same bytes is left on the release, so a re-run of a release that signs its checksums uploads nothing; one whose subject this run uploads is replaced with it.
+
+The checksums merge and the signature rule apply to GitHub releases. Any other asset the release holds with other bytes stops the run before any upload:
+
+```text
+Error release: GitHub release for tag 'v1.0.0' already holds 1 asset (demo_1.0.0_linux_amd64.tar.gz) with other bytes than this build, left there by a prior attempt or by another crate sharing the release. To recover, pass one of:
 ```
 
 A re-run that meets an asset already attached to the release under the same file name decides per asset:
@@ -455,6 +451,8 @@ A re-run that meets an asset already attached to the release under the same file
 | same bytes (digest, or size when GitHub reports no digest) | skipped as already uploaded | skipped as already uploaded |
 | a partial upload left by an interrupted run | deleted and uploaded again | deleted and uploaded again |
 | different bytes | the run stops, naming the asset and the flags that overwrite it | deleted and uploaded again |
+| the combined checksums file, different bytes | merged with this run's lines, then deleted and uploaded again | deleted and uploaded again |
+| a signature or certificate, different bytes | left as it is when its subject is held with the same bytes; deleted and uploaded again when its subject is uploaded | deleted and uploaded again |
 
 ```yaml
 release:

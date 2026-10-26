@@ -57,14 +57,17 @@ fn a_repository_and_its_clone_url_sit_under_the_web_base() {
 }
 
 #[test]
-fn the_upload_base_reads_the_config() {
-    assert_eq!(upload_base(None), GITHUB_UPLOADS);
+fn the_upload_base_reads_the_config_then_the_test_hook_then_github_com() {
+    let none = MapEnvSource::new();
+    let hook = MapEnvSource::new().with("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:9/");
+    assert_eq!(upload_base(None, &none), GITHUB_UPLOADS);
+    assert_eq!(upload_base(None, &hook), "http://127.0.0.1:9");
     let cfg = GitHubUrlsConfig {
         upload: Some("https://ghe.example.com/api/uploads/".into()),
         ..Default::default()
     };
     assert_eq!(
-        upload_base(Some(&cfg)),
+        upload_base(Some(&cfg), &hook),
         "https://ghe.example.com/api/uploads"
     );
 }

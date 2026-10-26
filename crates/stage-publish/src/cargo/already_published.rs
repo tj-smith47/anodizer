@@ -200,9 +200,16 @@ pub(crate) fn local_crate_cksum(
     let mut env: HashMap<String, String> = HashMap::new();
     // Inherit PATH (cargo + toolchain lookup), HOME/CARGO_HOME (registry
     // config), and RUSTUP_HOME (toolchain resolution) so the packaging step
-    // resolves the registry and toolchain the same way the real publish does.
-    // env_clear in package_one wipes the rest.
-    for key in ["PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME"] {
+    // resolves the registry and toolchain the same way the real publish does,
+    // through the same proxy. env_clear in package_one wipes the rest.
+    for key in ["PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME"]
+        .into_iter()
+        .chain(
+            anodizer_core::env_source::NETWORK_ROUTE_VARS
+                .iter()
+                .copied(),
+        )
+    {
         if let Ok(v) = std::env::var(key) {
             env.insert(key.to_string(), v);
         }

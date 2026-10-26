@@ -45,16 +45,7 @@ use std::ops::{Deref, DerefMut};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-/// The proxy variables a child reads, both cases (curl and git read the
-/// lower-case ones, reqwest either).
-const PROXY_VARS: [&str; 6] = [
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-];
+use crate::env_source::PROXY_VARS;
 
 /// The git transports a guarded run may use: a local path, and http and https,
 /// which go through the recording proxy.
@@ -331,10 +322,26 @@ mod tests {
         let squeezed: String = crate::test_helpers::test_sources::without_comments(text)
             .split_whitespace()
             .collect();
-        squeezed
+        let from_cargo = squeezed
             .match_indices("env!(\"CARGO_BIN_EXE_")
             .filter(|(at, _)| !squeezed[..*at].ends_with("offline("))
-            .count()
+            .count();
+        // A binary a test builds itself or reads from the target directory
+        // (`cargo build --bin anodizer`, `target/debug/anodizer`, a copy
+        // named `anodizer`) is spawned with `Command::new` on that path.
+        let built = squeezed
+            .match_indices("Command::new(")
+            .filter(|(at, open)| {
+                let rest = &squeezed[at + open.len()..];
+                let arg = &rest[..rest.find(')').unwrap_or(rest.len())];
+                arg.contains("target/debug")
+                    || arg.contains("target/release")
+                    || arg.contains("\"anodizer\"")
+                    || arg.contains("\"anodizer.exe\"")
+            })
+            .count();
+        let cargo_built = squeezed.matches("\"--bin\",\"anodizer\"").count();
+        from_cargo + built + cargo_built
     }
 
     /// Every test that runs a workspace binary runs it through [`offline`],
@@ -365,6 +372,26 @@ mod tests {
         );
     }
 
+    /// Every hook the guard sets is one the determinism harness hands its
+    /// children, and every variable it sets is a network route variable.
+    #[test]
+    fn the_harness_passes_every_variable_the_guard_sets() {
+        let hooks = crate::env_source::TEST_HOOK_VARS;
+        for hook in REGISTRY_HOOKS
+            .iter()
+            .chain(["ANODIZER_GITHUB_API_BASE", "ANODIZE_TEST_HARNESS"].iter())
+        {
+            assert!(hooks.contains(hook), "{hook}");
+        }
+        let routes = crate::env_source::NETWORK_ROUTE_VARS;
+        for var in PROXY_VARS
+            .iter()
+            .chain(["NO_PROXY", "no_proxy", "GIT_ALLOW_PROTOCOL"].iter())
+        {
+            assert!(routes.contains(var), "{var}");
+        }
+    }
+
     #[test]
     fn a_binary_run_outside_the_guard_is_found_in_every_spelling() {
         for (text, want) in [
@@ -377,6 +404,16 @@ mod tests {
                 0,
             ),
             ("// Command::new(env!(\"CARGO_BIN_EXE_anodizer\"))", 0),
+            (concat!("Command::", "new(\"target/debug/anodizer\")"), 1),
+            (
+                concat!("Command::", "new(root.join(\"target/release/anodizer\"))"),
+                1,
+            ),
+            (concat!("Command::", "new(dir.join(\"anodizer\"))"), 1),
+            (concat!("Command::", "new(copy.join(\"anodizer.exe\"))"), 1),
+            ("cargo().args([\"build\", \"--bin\", \"anodizer\"])", 1),
+            ("offline(dir.join(\"anodizer\"))", 0),
+            ("Command::new(\"git\")", 0),
         ] {
             assert_eq!(unguarded_binary_runs(text), want, "{text}");
         }

@@ -301,7 +301,7 @@ pub(crate) fn run_github_backend(
         // with other bytes stops the run, since overwriting published bytes
         // needs the operator's word (`--resume-release`, `--replace-existing`
         // or `replace_existing_artifacts`).
-        let mut live_pending: Option<Vec<(std::path::PathBuf, Option<String>)>> = None;
+        let mut live_pending: Option<super::reconcile::Reconciled> = None;
         if let Some(ref existing) = existing_by_tag
             && !skip_upload
             && !artifact_entries.is_empty()
@@ -318,40 +318,18 @@ pub(crate) fn run_github_backend(
             )
             .await
             .with_context(|| format!("release: read the assets of release '{tag}'"))?;
-            let (pending, differing) = not_yet_attached(artifact_entries, &attached)?;
-            let differing: Vec<&str> = differing.iter().map(String::as_str).collect();
+            let reconciled = super::reconcile::reconcile(ctx, log, artifact_entries, &attached)?;
+            let differing: Vec<&str> = reconciled.differing.iter().map(String::as_str).collect();
             if let Some(conflicting) = check_existing_assets_block_upload(
                 skip_upload,
                 resume_release,
                 replace_existing_artifacts,
                 &differing,
             ) {
-                let checksums: Vec<&str> = conflicting
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|name| {
-                        ctx.artifacts.all().iter().any(|a| {
-                            anodizer_core::artifact::is_combined_checksum_artifact(a)
-                                && a.path.file_name().and_then(|f| f.to_str()) == Some(*name)
-                        })
-                    })
-                    .collect();
-                let checksums_hint = if checksums.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " {} {} the combined checksums file of this run, which lists only this \
-                         run's assets: release the crates that share the tag in one run, where \
-                         one file lists them all, or give each crate's checksums file its own \
-                         name (checksum.name_template in the crate's block).",
-                        checksums.join(", "),
-                        if checksums.len() == 1 { "is" } else { "are" }
-                    )
-                };
                 anyhow::bail!(
                     "release: GitHub release for tag '{}' already holds {} ({}) with other bytes \
                      than this build, left there by a prior attempt or by another crate sharing the \
-                     release.{checksums_hint} To recover, pass one of:\n\
+                     release. To recover, pass one of:\n\
                      \x20 • --resume-release  (continue into the existing release; assumes its \
                      assets are correct), or\n\
                      \x20 • --replace-existing  (overwrite the assets with the current build), or\n\
@@ -362,7 +340,7 @@ pub(crate) fn run_github_backend(
                     conflicting.join(", ")
                 );
             }
-            live_pending = Some(pending);
+            live_pending = Some(reconciled);
         }
 
         // Create or update the release. Raw API calls are used for all paths
@@ -574,8 +552,8 @@ pub(crate) fn run_github_backend(
         // with the same bytes is left alone, and the rest are uploaded, where
         // a same-named asset with other bytes fails the upload unless the
         // operator asked for the overwrite (`replace_existing_artifacts`).
-        let pending: Vec<(std::path::PathBuf, Option<String>)> = match live_pending {
-            Some(pending) if retouch_live => pending,
+        let reconciled = match live_pending {
+            Some(reconciled) if retouch_live => reconciled,
             _ if retouch_live
                 && !skip_upload
                 && !replace_existing_artifacts
@@ -593,10 +571,43 @@ pub(crate) fn run_github_backend(
                 .with_context(|| {
                     format!("release: read the assets of live release '{tag}'")
                 })?;
-                not_yet_attached(artifact_entries, &attached)?.0
+                let mut reconciled =
+                    super::reconcile::reconcile(ctx, log, artifact_entries, &attached)?;
+                // `--resume-release` takes the release's assets as correct, so
+                // one held with other bytes is uploaded and meets the upload's
+                // own already-exists handling.
+                let differing = std::mem::take(&mut reconciled.differing);
+                reconciled.pending.extend(
+                    artifact_entries
+                        .iter()
+                        .filter(|(p, n)| {
+                            differing.contains(&crate::forge::asset_file_name(p, n.as_deref()))
+                        })
+                        .cloned(),
+                );
+                reconciled
             }
-            _ => artifact_entries.to_vec(),
+            _ => super::reconcile::Reconciled {
+                pending: artifact_entries.to_vec(),
+                ..Default::default()
+            },
         };
+        for name in &reconciled.replace {
+            super::super::assets::delete_release_asset_by_name(
+                &octo,
+                &github.owner,
+                &github.name,
+                release_id_raw,
+                name,
+                &policy,
+                Some(&retry_after_capture),
+            )
+            .await
+            .with_context(|| format!("release: replace '{name}' on release '{tag}'"))?;
+            log.verbose(&format!("deleted {name} from release '{tag}' to upload this run's copy"));
+        }
+        let replacing = reconciled.replace.len();
+        let pending = reconciled.pending;
         let artifact_entries = pending.as_slice();
 
         // Upload artifacts (unless skip_upload is set), with bounded
@@ -608,10 +619,18 @@ pub(crate) fn run_github_backend(
             log.status("skipped artifact uploads — release already live with assets attached");
         } else {
             if retouch_live && !replace_existing_artifacts {
-                log.status(&format!(
-                    "uploading {} the live release does not hold yet",
-                    anodizer_core::text::count_noun(artifact_entries.len(), "asset", "assets")
-                ));
+                let adding = artifact_entries.len() - replacing;
+                log.status(&if replacing == 0 {
+                    format!(
+                        "uploading {} the live release does not hold yet",
+                        anodizer_core::text::count_noun(adding, "asset", "assets")
+                    )
+                } else {
+                    format!(
+                        "uploading {} the live release does not hold yet and replacing {replacing} it holds",
+                        anodizer_core::text::count_noun(adding, "asset", "assets")
+                    )
+                });
             }
             // Shared upload loop: concurrency-cap + pace resolution, the
             // missing-file bail, the bounded-parallel spawn, and the drain
@@ -841,48 +860,4 @@ pub(crate) fn run_github_backend(
     })?;
 
     Ok(written.take())
-}
-
-/// A local asset to upload: its path and the name it is uploaded under.
-type AssetEntry = (std::path::PathBuf, Option<String>);
-
-/// The entries of `entries` that `attached` does not already hold with the
-/// same bytes (an asset still uploading, one of another size, or one whose
-/// digest differs from the local file's is uploaded again), and the names of
-/// the fully uploaded assets that hold other bytes than the local file.
-fn not_yet_attached(
-    entries: &[AssetEntry],
-    attached: &std::collections::HashMap<String, super::super::assets::RemoteAssetProbe>,
-) -> anyhow::Result<(Vec<AssetEntry>, Vec<String>)> {
-    let mut pending = Vec::new();
-    let mut differing = Vec::new();
-    for (path, name) in entries {
-        let file_name = crate::forge::asset_file_name(path, name.as_deref());
-        let same = match attached.get(&file_name) {
-            Some(remote) if path.exists() => {
-                let local_size = std::fs::metadata(path)
-                    .with_context(|| format!("release: stat local artifact '{file_name}'"))?
-                    .len();
-                let local_digest = match remote.digest {
-                    Some(_) => Some(anodizer_core::hashing::sha256_file(path)?),
-                    None => None,
-                };
-                let action = super::super::spec::classify_already_exists(
-                    false,
-                    Some(remote.clone()),
-                    local_size,
-                    local_digest.as_deref(),
-                );
-                if action == super::super::spec::AlreadyExistsAction::BailReplaceForbidden {
-                    differing.push(file_name.clone());
-                }
-                action == super::super::spec::AlreadyExistsAction::SkipIdempotent
-            }
-            _ => false,
-        };
-        if !same {
-            pending.push((path.clone(), name.clone()));
-        }
-    }
-    Ok((pending, differing))
 }

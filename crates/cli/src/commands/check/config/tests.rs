@@ -4870,7 +4870,7 @@ fn crates_sharing_a_release_that_set_a_release_level_field_differently_are_refus
             })
             .collect();
         let mut errors = Vec::new();
-        check_shared_release_fields(&make_config(crates), &mut errors);
+        check_shared_release_fields(&make_config(crates), Path::new("."), &mut errors);
         errors
     };
     let draft = || ReleaseConfig {
@@ -4916,4 +4916,48 @@ fn crates_sharing_a_release_that_set_a_release_level_field_differently_are_refus
     ] {
         assert!(errors(crates).is_empty());
     }
+    // A bool and its text are one value, and a template is compared by what
+    // it renders in each crate's scope.
+    let latest = |v: anodizer_core::config::MakeLatestConfig, name: &str| ReleaseConfig {
+        make_latest: Some(v),
+        name_template: Some(name.to_string()),
+        ..Default::default()
+    };
+    use anodizer_core::config::MakeLatestConfig::{Bool, String as Text};
+    assert!(
+        errors(vec![
+            (
+                "core",
+                "v{{ Version }}",
+                "widget",
+                latest(Bool(true), "{{ ProjectName }}")
+            ),
+            (
+                "app",
+                "v{{ Version }}",
+                "widget",
+                latest(Text("true".into()), "{{ .ProjectName }}")
+            ),
+        ])
+        .is_empty()
+    );
+    let refused = errors(vec![
+        (
+            "core",
+            "v{{ Version }}",
+            "widget",
+            latest(Bool(true), "{{ CrateName }}"),
+        ),
+        (
+            "app",
+            "v{{ Version }}",
+            "widget",
+            latest(Bool(true), "{{ CrateName }}"),
+        ),
+    ]);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0].contains("set release.name_template differently"),
+        "{refused:?}"
+    );
 }

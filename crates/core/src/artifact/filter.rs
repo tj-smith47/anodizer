@@ -54,6 +54,13 @@ pub fn upload_rename(artifact: &Artifact) -> Option<String> {
 /// inherits its subject's id-filter verdict.
 pub const SUBJECT_KIND_META: &str = "subject_kind";
 
+/// Metadata key recording the path of the file a signature or certificate
+/// was made over. Written by the sign stage; read by the release when it
+/// reconciles a live release, so a signature whose subject the release
+/// already holds is left in place and one whose subject is uploaded again is
+/// replaced with it.
+pub const SUBJECT_PATH_META: &str = "subject_path";
+
 /// Metadata key marking a [`ArtifactKind::Checksum`] artifact as the COMBINED
 /// `checksums.txt` (value [`COMBINED_CHECKSUM_VALUE`], i.e. `"true"`), as
 /// opposed to a per-artifact split sidecar. Written by the checksum stage when

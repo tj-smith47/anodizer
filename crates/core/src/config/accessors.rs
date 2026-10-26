@@ -44,12 +44,23 @@ impl Config {
     /// The `--crate` selection is not read: `release --crate app` names app's
     /// archive and installers as the run of every crate does, so a release
     /// that crates of one tag fill in separate runs holds the same names.
+    ///
+    /// When the universe holds one producing crate, a crate of
+    /// [`Self::repository_universe`] that produces the artifact and releases
+    /// into the same release (the same repository and tag family) counts too,
+    /// so `release --workspace ws2` names its archive as a run over both
+    /// workspaces would.
     pub fn several_crates_produce(&self, produces: impl Fn(&CrateConfig) -> bool) -> bool {
-        self.crate_universe()
+        let mut producing = self.crate_universe().into_iter().filter(|c| produces(c));
+        let Some(only) = producing.next() else {
+            return false;
+        };
+        if producing.next().is_some() {
+            return true;
+        }
+        self.repository_universe()
             .into_iter()
-            .filter(|c| produces(c))
-            .nth(1)
-            .is_some()
+            .any(|c| c.name != only.name && shares_one_release(only, c) && produces(c))
     }
 
     /// Borrow a crate by name from [`Self::crate_universe`] (top-level wins
@@ -671,6 +682,21 @@ impl Config {
 /// list). An EMPTY selection means every crate.
 pub fn crate_is_selected(selected: &[String], name: &str) -> bool {
     selected.is_empty() || selected.iter().any(|s| s == name)
+}
+
+/// Whether crates `a` and `b` publish into one GitHub release: both have a
+/// `release:` block, name the same repository (case-folded, as GitHub reads
+/// it; both unset is the same `origin`) and share a tag family.
+fn shares_one_release(a: &CrateConfig, b: &CrateConfig) -> bool {
+    let repo = |c: &CrateConfig| {
+        c.release.as_ref().map(|r| {
+            r.github
+                .as_ref()
+                .map(|g| (g.owner.to_lowercase(), g.name.to_lowercase()))
+        })
+    };
+    let own = repo(a);
+    own.is_some() && own == repo(b) && a.tag_family_template() == b.tag_family_template()
 }
 
 #[cfg(test)]
