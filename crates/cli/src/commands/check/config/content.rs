@@ -842,3 +842,46 @@ pub(super) fn check_lockstep_latest_owner(
         ));
     }
 }
+
+/// Refuse crates that share one release (the same `release.github`
+/// repository, both unset counting as the same, under the same tag: their
+/// `release.tag`, else their tag template) whose release blocks set a
+/// release-level field differently. One release takes one value for each,
+/// and the release run refuses the pair the same way
+/// ([`anodizer_core::config::ReleaseConfig::release_level_differences`]).
+pub(super) fn check_shared_release_fields(config: &Config, errors: &mut Vec<String>) {
+    // Keyed by the release's repository (owner and name folded) and tag.
+    type ReleaseKey = (Option<(String, String)>, String);
+    let mut firsts: Vec<(ReleaseKey, &anodizer_core::config::CrateConfig)> = Vec::new();
+    for c in config.repository_universe() {
+        let Some(release) = &c.release else { continue };
+        let repo = release
+            .github
+            .as_ref()
+            .map(|g| (g.owner.to_ascii_lowercase(), g.name.to_ascii_lowercase()));
+        let tag = release
+            .tag
+            .clone()
+            .unwrap_or_else(|| c.tag_family_template());
+        let key = (repo, tag);
+        let Some((_, first)) = firsts.iter().find(|(k, _)| *k == key) else {
+            firsts.push((key, c));
+            continue;
+        };
+        let differing = first
+            .release
+            .as_ref()
+            .map(|r| r.release_level_differences(release))
+            .unwrap_or_default();
+        if !differing.is_empty() {
+            errors.push(
+                anodizer_core::config::ReleaseConfig::shared_release_conflict(
+                    &first.name,
+                    &c.name,
+                    &format!("release of tag '{}'", key.1),
+                    &differing,
+                ),
+            );
+        }
+    }
+}

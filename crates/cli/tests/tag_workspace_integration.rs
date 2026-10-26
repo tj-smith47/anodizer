@@ -19,8 +19,8 @@ use std::path::Path;
 use std::process::Command;
 use tempfile::TempDir;
 
-fn anodizer() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_anodizer"))
+fn anodizer() -> anodizer_core::test_helpers::network_guard::Offline {
+    anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
 }
 
 fn run_git(dir: &Path, args: &[&str]) {
@@ -2529,7 +2529,9 @@ fn a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release() {
         git_add_commit(root, "chore: a commit past the tag");
         let stop = format!("{expected}; a real release would stop here.");
         for args in runs.iter().filter(|a| a.contains(&"--dry-run")) {
+            // The changelog asks GitHub for each commit author's login.
             let out = anodizer()
+                .github_api_refused()
                 .current_dir(root)
                 .env("NO_COLOR", "1")
                 .env("GITHUB_TOKEN", "ghp_test")

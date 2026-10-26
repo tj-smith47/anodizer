@@ -78,7 +78,9 @@ impl Stage for MsiStage {
         // `{{ ProjectName }}_{{ MsiArch }}` distinct per crate so two crates'
         // installers don't render the same filename and clobber each other.
         // Restored after the loop.
-        let multi_crate = crates.len() > 1;
+        // Read over every crate, not the `--crate` selection, so a run of one
+        // crate names its installer as the run of all of them does.
+        let multi_crate = ctx.config.several_crates_produce(|c| c.msis.is_some());
         let original_project_name = ctx
             .template_vars()
             .get("ProjectName")

@@ -24,7 +24,6 @@
 
 use anodizer_core::DeterminismReport;
 use std::fs;
-use std::process::Command;
 use tempfile::TempDir;
 
 mod common;
@@ -53,22 +52,23 @@ fn preserve_dist_copies_dist_tree_and_emits_context_json() {
 
     let preserved = repo.join("preserved-dist");
     let report_path = repo.join("det.json");
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "check",
-            "determinism",
-            "--runs",
-            "2",
-            "--stages",
-            "build,archive",
-            "--report",
-        ])
-        .arg(&report_path)
-        .args(["--preserve-dist"])
-        .arg(&preserved)
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer check determinism --preserve-dist");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "check",
+                "determinism",
+                "--runs",
+                "2",
+                "--stages",
+                "build,archive",
+                "--report",
+            ])
+            .arg(&report_path)
+            .args(["--preserve-dist"])
+            .arg(&preserved)
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer check determinism --preserve-dist");
 
     assert!(
         output.status.success(),
@@ -196,22 +196,23 @@ fn preserve_dist_bytes_match_determinism_report_hashes() {
 
     let preserved = repo.join("preserved-dist");
     let report_path = repo.join("det.json");
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "check",
-            "determinism",
-            "--runs",
-            "2",
-            "--stages",
-            "build,archive",
-            "--report",
-        ])
-        .arg(&report_path)
-        .args(["--preserve-dist"])
-        .arg(&preserved)
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer check determinism --preserve-dist");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "check",
+                "determinism",
+                "--runs",
+                "2",
+                "--stages",
+                "build,archive",
+                "--report",
+            ])
+            .arg(&report_path)
+            .args(["--preserve-dist"])
+            .arg(&preserved)
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer check determinism --preserve-dist");
 
     assert!(
         output.status.success(),
@@ -351,25 +352,26 @@ fn preserve_dist_removed_on_drift_detection() {
 
     let preserved = repo.join("preserved-dist");
     let report_path = repo.join("det.json");
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "check",
-            "determinism",
-            "--runs",
-            "2",
-            "--stages",
-            "build,archive",
-            "--inject-drift",
-            "archive",
-            "--report",
-        ])
-        .arg(&report_path)
-        .args(["--preserve-dist"])
-        .arg(&preserved)
-        .current_dir(repo)
-        .env("ANODIZE_TEST_HARNESS", "1")
-        .output()
-        .expect("invoking anodizer check determinism --preserve-dist --inject-drift");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "check",
+                "determinism",
+                "--runs",
+                "2",
+                "--stages",
+                "build,archive",
+                "--inject-drift",
+                "archive",
+                "--report",
+            ])
+            .arg(&report_path)
+            .args(["--preserve-dist"])
+            .arg(&preserved)
+            .current_dir(repo)
+            .env("ANODIZE_TEST_HARNESS", "1")
+            .output()
+            .expect("invoking anodizer check determinism --preserve-dist --inject-drift");
 
     // Drift → non-zero exit.
     assert!(
@@ -419,22 +421,23 @@ fn preserve_dist_context_json_has_non_empty_targets_and_version() {
 
     let preserved = repo.join("preserved-dist");
     let report_path = repo.join("det.json");
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "check",
-            "determinism",
-            "--runs",
-            "2",
-            "--stages",
-            "build,archive",
-            "--report",
-        ])
-        .arg(&report_path)
-        .args(["--preserve-dist"])
-        .arg(&preserved)
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer check determinism --preserve-dist");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "check",
+                "determinism",
+                "--runs",
+                "2",
+                "--stages",
+                "build,archive",
+                "--report",
+            ])
+            .arg(&report_path)
+            .args(["--preserve-dist"])
+            .arg(&preserved)
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer check determinism --preserve-dist");
 
     assert!(
         output.status.success(),

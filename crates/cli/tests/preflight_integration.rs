@@ -58,9 +58,10 @@ crates:
         private_key: "{{{{ .Env.PF_MISSING_AUR_KEY }}}}"
 npms:
   - scope: "@pf"
+    registry: "http://127.0.0.1:1/"
 uploads:
   - name: mirror
-    target: "https://uploads.example/{{{{ .ProjectName }}}}/{{{{ .ArtifactName }}}}"
+    target: "http://127.0.0.1:1/{{{{ .ProjectName }}}}/{{{{ .ArtifactName }}}}"
     signature: true
 signs:
   - artifacts: checksum
@@ -77,7 +78,8 @@ sboms:
 }
 
 fn run_preflight(dir: &std::path::Path, extra_args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+        .registries_refused()
         .current_dir(dir)
         .arg("preflight")
         .args(extra_args)
@@ -482,7 +484,8 @@ fn run_reconcile_preflight_json(
     dir: &std::path::Path,
     env: &[(&str, &str)],
 ) -> (std::process::Output, serde_json::Value) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anodizer"));
+    let mut cmd =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"));
     cmd.current_dir(dir)
         .args(["preflight", "--json", "--publish-only"])
         .arg("--publishers=chocolatey");
@@ -611,7 +614,7 @@ fn quiet_choco_fixture() -> (TempDir, std::net::SocketAddr) {
 }
 
 fn run_verbose_preflight(dir: &std::path::Path) -> (std::process::Output, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .current_dir(dir)
         .args([
             "preflight",
@@ -1294,7 +1297,7 @@ crates:
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
     ))
     .expect("join PATH");
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .current_dir(tmp.path())
         .args([
             "preflight",
@@ -1386,7 +1389,7 @@ crates:
     ))
     .expect("join PATH");
 
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .current_dir(tmp.path())
         .args([
             "preflight",
@@ -1440,7 +1443,7 @@ fn release_nightly_probes_the_nightly_version() {
         return;
     }
     let (tmp, _calls) = reconcile_fixture(0);
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .current_dir(tmp.path())
         .args([
             "release",
@@ -1625,7 +1628,7 @@ fn preflight_reports_unreachable_github_reconciles_as_unknown_without_failing() 
     // a reconcile must absorb as `unknown`.
     let dead = anodizer_core::test_helpers::refusing_addr::refusing_addr();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .current_dir(tmp.path())
         .args(["preflight", "--json", "--publish-only"])
         .arg(format!("--publishers={}", PUBLISHERS.join(",")))
@@ -1825,7 +1828,11 @@ fn run_forge_preflight(
     env: &[(&str, String)],
     args: &[&str],
 ) -> std::process::Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anodizer"));
+    // The fixture's origin is a github.com URL, which the remote-tag check
+    // would read.
+    let mut cmd =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .git_remotes_refused();
     cmd.current_dir(dir)
         .args(["preflight", "--publish-only", "--publishers=github-release"])
         .args(args);
@@ -3080,11 +3087,12 @@ fn an_entry_no_crate_can_own_is_refused_by_check_config_preflight_and_release_al
         &["preflight"][..],
         &["release", "--dry-run", "--all"][..],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-            .current_dir(tmp.path())
-            .args(args)
-            .output()
-            .expect("spawn anodizer");
+        let out =
+            anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+                .current_dir(tmp.path())
+                .args(args)
+                .output()
+                .expect("spawn anodizer");
         let combined = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -3138,7 +3146,7 @@ fn preflight_stops_on_a_shared_bump_below_a_familys_newest_tag() {
     run_git(root, &["tag", "v0.1.0"]);
     run_git(root, &["tag", "tools-v0.3.0"]);
     run_git(root, &["commit", "-q", "--allow-empty", "-m", "feat: one"]);
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .current_dir(root)
         .env("NO_COLOR", "1")
         .arg("preflight")

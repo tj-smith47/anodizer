@@ -33,8 +33,8 @@ fn mentions_changelog_stage_skip(s: &str) -> bool {
     s.contains("skipped changelog — ")
 }
 
-fn anodizer() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_anodizer"))
+fn anodizer() -> anodizer_core::test_helpers::network_guard::Offline {
+    anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
 }
 
 fn run_git(dir: &Path, args: &[&str]) {

@@ -44,7 +44,9 @@ impl Stage for ArchiveStage {
         }
 
         let mut new_artifacts: Vec<Artifact> = Vec::new();
-        let multi_crate = work.len() > 1;
+        // Decided over every crate, not the `--crate` selection, so a run of one
+        // crate names its archive as the run of all of them does.
+        let multi_crate = anodizer_core::archive_name::archives_more_than_one_crate(ctx);
         let run_inputs = RunInputs {
             dist: &dist,
             multi_crate,

@@ -16,6 +16,7 @@
     )
 )]
 
+mod combined;
 mod hashing;
 mod run;
 
@@ -23,10 +24,11 @@ mod run;
 #[allow(clippy::field_reassign_with_default)]
 mod tests;
 
+pub use combined::refresh_combined_checksums;
 pub use hashing::{
     SUPPORTED_ALGORITHMS, blake2b_file, blake2s_file, blake3_file, crc32_file,
     format_checksum_line, hash_file, md5_file, sha1_file, sha3_224_file, sha3_256_file,
     sha3_384_file, sha3_512_file, sha224_file, sha256_file, sha384_file, sha512_file,
     validate_algorithm,
 };
-pub use run::{ChecksumStage, refresh_combined_checksums};
+pub use run::ChecksumStage;

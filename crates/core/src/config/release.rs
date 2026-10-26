@@ -295,6 +295,65 @@ pub struct ReleasePreflightConfig {
 }
 
 impl ReleaseConfig {
+    /// The `release:` fields each crate keeps for itself when several crates
+    /// share one release (the same repository and tag): what it uploads.
+    pub const PER_CRATE_FIELDS: &'static [&'static str] = &[
+        "ids",
+        "exclude",
+        "extra_files",
+        "templated_extra_files",
+        "include_meta",
+        "skip_upload",
+        "skip",
+    ];
+
+    /// The `release:` fields that decide which crates share a release: the
+    /// repository and the tag.
+    pub const GROUPING_FIELDS: &'static [&'static str] = &["github", "gitlab", "gitea", "tag"];
+
+    /// The release-level fields `self` and `other` set differently, by their
+    /// YAML key, in key order. A release-level field is any field in neither
+    /// [`Self::PER_CRATE_FIELDS`] nor [`Self::GROUPING_FIELDS`]; a shared
+    /// release takes one value for each, so a field one block sets and the
+    /// other leaves unset differs too.
+    pub fn release_level_differences(&self, other: &ReleaseConfig) -> Vec<String> {
+        let fields = |r: &ReleaseConfig| match serde_json::to_value(r) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
+        let (a, b) = (fields(self), fields(other));
+        let keys: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+        keys.into_iter()
+            .filter(|k| {
+                !Self::PER_CRATE_FIELDS.contains(&k.as_str())
+                    && !Self::GROUPING_FIELDS.contains(&k.as_str())
+            })
+            .filter(|k| {
+                let null = serde_json::Value::Null;
+                a.get(*k).unwrap_or(&null) != b.get(*k).unwrap_or(&null)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The message for two crates sharing `release` (`release v1.2.0`, or a
+    /// tag template) whose release blocks set `fields` differently.
+    pub fn shared_release_conflict(
+        first: &str,
+        second: &str,
+        release: &str,
+        fields: &[String],
+    ) -> String {
+        let named: Vec<String> = fields.iter().map(|f| format!("release.{f}")).collect();
+        format!(
+            "crates '{first}' and '{second}' share the {release}, but their release blocks set \
+             {} differently; one release takes one value for each, so write the same in both \
+             (each crate keeps its own {})",
+            named.join(", "),
+            Self::PER_CRATE_FIELDS.join(", "),
+        )
+    }
+
     /// Default release-name template (`"{{Tag}}"`).
     /// Anodizer uses Tera-style `{{ Tag }}` (no dot prefix); the rendered
     /// value is identical for any tag the project produces.
@@ -1028,5 +1087,64 @@ mod tests {
             serde_yaml_ng::from_str::<OnFailureConfig>("rollback").unwrap(),
             OnFailureConfig::Rollback
         );
+    }
+
+    /// Every field named per crate or as grouping is a `release:` field, the
+    /// two lists share none, and every other field is release-level: set in
+    /// one block and not the other, or to another value, it is reported.
+    #[test]
+    fn every_release_field_is_per_crate_grouping_or_release_level() {
+        let schema = serde_json::to_value(schemars::schema_for!(ReleaseConfig)).unwrap();
+        let fields: Vec<String> = schema["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        for f in ReleaseConfig::PER_CRATE_FIELDS
+            .iter()
+            .chain(ReleaseConfig::GROUPING_FIELDS)
+        {
+            assert!(fields.iter().any(|k| k == f), "{f} is no release field");
+        }
+        assert!(
+            !ReleaseConfig::PER_CRATE_FIELDS
+                .iter()
+                .any(|f| ReleaseConfig::GROUPING_FIELDS.contains(f))
+        );
+        let base = ReleaseConfig::default();
+        let per_crate = ReleaseConfig {
+            ids: Some(vec!["a".into()]),
+            exclude: Some(vec!["*.zip".into()]),
+            include_meta: Some(true),
+            skip_upload: Some(StringOrBool::Bool(true)),
+            skip: Some(StringOrBool::Bool(false)),
+            tag: Some("v{{ Version }}".into()),
+            github: Some(ScmRepoConfig {
+                owner: "o".into(),
+                name: "r".into(),
+                token: Some("t".into()),
+            }),
+            ..Default::default()
+        };
+        assert!(base.release_level_differences(&per_crate).is_empty());
+        let release_level = ReleaseConfig {
+            draft: Some(true),
+            name_template: Some("{{ Tag }} x".into()),
+            upload_concurrency: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(
+            base.release_level_differences(&release_level),
+            vec!["draft", "name_template", "upload_concurrency"]
+        );
+        assert_eq!(
+            release_level.release_level_differences(&base),
+            vec!["draft", "name_template", "upload_concurrency"]
+        );
+        let release_level_fields = fields.len()
+            - ReleaseConfig::PER_CRATE_FIELDS.len()
+            - ReleaseConfig::GROUPING_FIELDS.len();
+        assert!(release_level_fields >= 20, "{fields:?}");
     }
 }

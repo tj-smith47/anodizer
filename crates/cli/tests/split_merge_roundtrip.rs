@@ -19,12 +19,11 @@
 mod common;
 
 use std::path::Path;
-use std::process::Command;
 
 use common::{bootstrap_minimal_cargo_repo, host_triple, tool_on_path};
 
 fn run_anodizer(dir: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
         .current_dir(dir)
         .env_remove("TARGET")

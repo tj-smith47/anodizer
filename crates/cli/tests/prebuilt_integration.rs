@@ -17,7 +17,6 @@
 )]
 
 use std::fs;
-use std::process::Command;
 use tempfile::TempDir;
 
 use anodizer_core::test_helpers::{create_config, create_test_project, init_git_repo};
@@ -62,11 +61,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["build"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["build"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -149,11 +149,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["build"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["build"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     assert!(output.status.success(), "build failed");
 
     let artifacts: serde_json::Value = serde_json::from_str(
@@ -197,11 +198,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["build"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["build"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     assert!(
         !output.status.success(),
         "build should fail when prebuilt binary is missing"
@@ -246,11 +248,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     assert!(
         !output.status.success(),
         "check config should reject prebuilt without explicit targets"
@@ -287,11 +290,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     assert!(
         !output.status.success(),
         "check config should reject prebuilt + cross_tool together"
@@ -328,11 +332,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     assert!(
         !output.status.success(),
         "check config should reject crate-level cross: + prebuilt build"
@@ -376,11 +381,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["build"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["build"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
@@ -423,11 +429,12 @@ crates:
         ),
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--snapshot", "--dry-run", "--single-target"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--snapshot", "--dry-run", "--single-target"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(

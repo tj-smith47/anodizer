@@ -1,14 +1,11 @@
-//! `ChecksumStage` + the post-sign `refresh_combined_checksums` helper.
+//! `ChecksumStage`.
 //!
 //! The stage hashes every checksummable artifact for each crate, writes
 //! either per-artifact sidecars (split mode) or a combined `checksums.txt`
 //! per crate, and propagates `<algo> -> hex` back into source-artifact
 //! metadata so downstream publishers (homebrew, scoop, krew, ...) can
-//! reach it without re-hashing.
-//!
-//! `refresh_combined_checksums` is invoked by `stage-release` after signing
-//! to rewrite combined files so signature artifacts that happen to be
-//! uploadable end up in the final sums (the refresh hook).
+//! reach it without re-hashing. The combined file itself is written in
+//! `combined.rs`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -27,18 +24,21 @@ use anodizer_core::crate_scope::own_crate_scope_if_tagged;
 use anodizer_core::log::StageLogger;
 use anodizer_core::stage::Stage;
 
+use super::combined::{
+    SharedCombinedFile, propagate_checksum_metadata, sort_checksum_lines, write_combined_file,
+};
 use super::hashing::{format_checksum_line, hash_file, hash_hex_len, validate_algorithm};
 
 /// Per-crate resolved checksum settings, merging global defaults with the
 /// crate's own overrides.
-struct ResolvedChecksumConfig {
-    algorithm: String,
-    name_template: Option<String>,
-    extra_files: Option<Vec<ExtraFileSpec>>,
-    templated_extra_files: Option<Vec<TemplatedExtraFile>>,
-    ids_filter: Option<Vec<String>>,
-    split: bool,
-    split_format: ChecksumSplitFormat,
+pub(crate) struct ResolvedChecksumConfig {
+    pub(crate) algorithm: String,
+    pub(crate) name_template: Option<String>,
+    pub(crate) extra_files: Option<Vec<ExtraFileSpec>>,
+    pub(crate) templated_extra_files: Option<Vec<TemplatedExtraFile>>,
+    pub(crate) ids_filter: Option<Vec<String>>,
+    pub(crate) split: bool,
+    pub(crate) split_format: ChecksumSplitFormat,
 }
 
 /// Global checksum defaults pulled from `defaults.checksum`.
@@ -196,6 +196,7 @@ impl Stage for ChecksumStage {
                     &dist,
                     crate_name,
                     combined_lines,
+                    &source_artifacts,
                     &mut combined_files,
                 )?;
                 // A file several crates share is one artifact, owned by the
@@ -499,7 +500,7 @@ fn compute_artifact_hash(
 /// Render the display name for an artifact in a combined-file line.
 /// `extra_name_template` lets users alias an extra file under a different
 /// name; default falls back to the raw filename.
-fn resolve_checksum_display_name(
+pub(crate) fn resolve_checksum_display_name(
     ctx: &Context,
     artifact: &Artifact,
     filename: &str,
@@ -686,237 +687,4 @@ fn hash_and_emit_sidecars(
     sort_checksum_lines(&mut combined_lines);
 
     Ok((combined_lines, new_sidecars, artifact_checksums))
-}
-
-/// Materialize the combined checksums file (non-split mode), set the
-/// `Checksums` template variable for release-body templates, and return the
-/// registered artifact.
-#[allow(clippy::too_many_arguments)]
-fn write_combined_file(
-    ctx: &mut Context,
-    resolved: &ResolvedChecksumConfig,
-    dist: &Path,
-    crate_name: &str,
-    combined_lines: Vec<String>,
-    combined_files: &mut BTreeMap<PathBuf, SharedCombinedFile>,
-) -> Result<Artifact> {
-    // Default routed through `ChecksumConfig::DEFAULT_NAME_TEMPLATE` so the
-    // Canonical fallback lives next to its sibling resolved_*() accessors
-    // instead of in a stage-local literal.
-    let tmpl_str: &str = resolved
-        .name_template
-        .as_deref()
-        .unwrap_or(ChecksumConfig::DEFAULT_NAME_TEMPLATE);
-    let combined_filename = ctx
-        .render_template(tmpl_str)
-        .with_context(|| format!("checksum: render name_template for {crate_name}"))?;
-
-    let combined_path = dist.join(&combined_filename);
-
-    // Crates sharing one version (lockstep) render the same default name;
-    // their entries go into one file rather than the later crate's
-    // overwriting the earlier one's.
-    let shared = combined_files.entry(combined_path.clone()).or_default();
-    for line in combined_lines {
-        if !shared.lines.contains(&line) {
-            shared.lines.push(line);
-        }
-    }
-    if !shared.crates.iter().any(|c| c == crate_name) {
-        shared.crates.push(crate_name.to_string());
-    }
-    sort_checksum_lines(&mut shared.lines);
-
-    // Set the Checksums template variable so release body templates can
-    // reference {{ .Checksums }}. The file itself is written once the stage
-    // has hashed every crate sharing it.
-    ctx.template_vars_mut().set("Checksums", &shared.content());
-
-    let combined_name = combined_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| combined_path.display().to_string());
-    let mut metadata = HashMap::from([
-        ("algorithm".to_string(), resolved.algorithm.clone()),
-        (
-            anodizer_core::artifact::COMBINED_CHECKSUM_META.to_string(),
-            anodizer_core::artifact::COMBINED_CHECKSUM_VALUE.to_string(),
-        ),
-    ]);
-    if shared.crates.len() > 1 {
-        metadata.insert(
-            COMBINED_CHECKSUM_CRATES.to_string(),
-            shared.crates.join(","),
-        );
-    }
-    Ok(Artifact {
-        kind: ArtifactKind::Checksum,
-        name: combined_name,
-        path: combined_path,
-        target: None,
-        crate_name: crate_name.to_string(),
-        metadata,
-        size: None,
-    })
-}
-
-/// Sort checksum lines (`<hash>  <name>`) by the file name they name, so a
-/// checksum file is the same bytes whatever order its artifacts were hashed in.
-///
-/// The name is the text after the first two-space run, the hash's separator,
-/// so a name holding two spaces of its own sorts whole, and a line with no
-/// separator sorts by the whole line.
-pub(crate) fn sort_checksum_lines(lines: &mut [String]) {
-    lines.sort_by(|a, b| checksum_line_name(a).cmp(checksum_line_name(b)));
-}
-
-/// The file name a checksum line names (`<hash>  <name>`), its sort key.
-fn checksum_line_name(line: &str) -> &str {
-    line.split_once("  ").map(|(_, n)| n).unwrap_or(line)
-}
-
-/// Metadata key on a combined checksum file that several crates share (they
-/// rendered the same name): the crates whose entries it holds, joined by
-/// `,`. A file holding one crate's entries has no such key.
-pub const COMBINED_CHECKSUM_CRATES: &str = "crates";
-
-/// The entries and crates of one combined checksum file in this run.
-#[derive(Default)]
-struct SharedCombinedFile {
-    lines: Vec<String>,
-    crates: Vec<String>,
-}
-
-impl SharedCombinedFile {
-    /// The file's text: each line ends in `\n`, joined with no separator.
-    fn content(&self) -> String {
-        self.lines.iter().map(|l| format!("{l}\n")).collect()
-    }
-}
-
-/// Write the per-source computed hash back into the source artifact's
-/// metadata under TWO keys:
-///   `Checksum = <algo>:<hash>`  (legacy, kept for back-compat)
-///   `<algo>   = <hash>`         (lowercase — what every publisher
-///                                (winget, krew, homebrew, scoop,
-///                                chocolatey) reads when building manifests).
-fn propagate_checksum_metadata(
-    ctx: &mut Context,
-    artifact_checksums: &[(PathBuf, String, String)],
-) {
-    let checksum_map: std::collections::HashMap<&PathBuf, (&String, &String)> = artifact_checksums
-        .iter()
-        .map(|(p, a, h)| (p, (a, h)))
-        .collect();
-    for art in ctx.artifacts.all_mut() {
-        if let Some((algo, hash)) = checksum_map.get(&art.path) {
-            art.metadata
-                .entry("Checksum".to_string())
-                .or_insert_with(|| format!("{}:{}", algo, hash));
-            art.metadata
-                .entry((*algo).clone())
-                .or_insert_with(|| (*hash).clone());
-        }
-    }
-}
-
-// refresh_combined_checksums — recompute and rewrite combined checksum files
-
-/// Compile-time coupling to the determinism harness's aggregate registry: the
-/// combined checksums file this module writes is recognized by
-/// `anodizer_core::determinism::CombinedChecksums`, whose `id()` is this const.
-/// Referencing it here means renaming/removing the id breaks this build, so the
-/// producer and the registry entry cannot silently drift apart (mirrors the
-/// `MSVC_DETERMINISM_RUSTFLAGS` ↔ `.cargo/config.toml` coupling in core).
-const _: &str = anodizer_core::determinism::COMBINED_CHECKSUMS_AGGREGATE_ID;
-
-/// Refresh any combined `checksums.txt` files in-place by recomputing hashes
-/// of all non-checksum, non-signature, non-certificate artifacts currently in
-/// the registry. After signing (which produces new signature artifacts),
-/// the checksum file is regenerated so signed artifacts that happen to be
-/// uploadable appear in the final sums.
-///
-/// Only combined checksum artifacts (metadata key `combined = "true"`) are
-/// rewritten — split sidecars are per-artifact and never need refresh.
-pub fn refresh_combined_checksums(ctx: &mut Context, dry_run: bool) -> Result<()> {
-    if dry_run {
-        return Ok(());
-    }
-
-    // Collect combined checksum artifacts (per crate). The selection
-    // predicate is the shared core definition so the verify-release gate's
-    // cross-leg exemption stays welded to exactly the set rewritten here.
-    let combined: Vec<(PathBuf, String, Vec<String>)> = ctx
-        .artifacts
-        .by_kind(ArtifactKind::Checksum)
-        .into_iter()
-        .filter(|a| anodizer_core::artifact::is_combined_checksum_artifact(a))
-        .filter_map(|a| {
-            let algo = a.metadata.get("algorithm")?.clone();
-            let crates: Vec<String> = match a.metadata.get(COMBINED_CHECKSUM_CRATES) {
-                Some(list) => list.split(',').map(str::to_string).collect(),
-                None => vec![a.crate_name.clone()],
-            };
-            Some((a.path.clone(), algo, crates))
-        })
-        .collect();
-
-    if combined.is_empty() {
-        return Ok(());
-    }
-
-    for (checksum_path, algorithm, crates) in combined {
-        let mut lines: Vec<String> = Vec::new();
-        for artifact in ctx.artifacts.all() {
-            if !crates.contains(&artifact.crate_name) {
-                continue;
-            }
-            // Derived sidecars (Checksum/Signature/Certificate/Metadata) are
-            // the output of checksumming/signing, never a subject — re-hashing
-            // a .sig here is what produced the sha256.sig.sha256 chains.
-            if anodizer_core::artifact::is_derived_sidecar_kind(artifact.kind) {
-                continue;
-            }
-            // The macOS `.app` directory bundle is never a hash subject.
-            if anodizer_core::artifact::is_directory_bundle_artifact(artifact) {
-                continue;
-            }
-            if !artifact.path.exists() {
-                continue;
-            }
-            let hash = hash_file(&artifact.path, &algorithm)?;
-            let fname = artifact
-                .path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            lines.push(format_checksum_line(&hash, &fname));
-        }
-
-        sort_checksum_lines(&mut lines);
-
-        let content: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        if let Some(parent) = checksum_path.parent() {
-            std::fs::create_dir_all(parent).with_context(|| {
-                format!(
-                    "refresh checksum: create parent {}",
-                    anodizer_core::path_util::display_path(parent)
-                )
-            })?;
-        }
-        let mut f = File::create(&checksum_path).with_context(|| {
-            format!(
-                "refresh checksum: create {}",
-                anodizer_core::path_util::display_path(&checksum_path)
-            )
-        })?;
-        write!(f, "{content}").with_context(|| {
-            format!(
-                "refresh checksum: write {}",
-                anodizer_core::path_util::display_path(&checksum_path)
-            )
-        })?;
-    }
-
-    Ok(())
 }

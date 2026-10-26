@@ -209,14 +209,15 @@ pub fn isolate_git_config(cmd: &mut Command) {
 /// [`TRANSIENT_SPAWN_CODES`]); a real program error is returned immediately and
 /// unretried, so this masks no genuine failure. Backoff between attempts is
 /// 50ms, 100ms, 200ms, 400ms.
-pub fn output_with_spawn_retry(
-    mut build: impl FnMut() -> Command,
+pub fn output_with_spawn_retry<C: std::borrow::BorrowMut<Command>>(
+    mut build: impl FnMut() -> C,
     what: &str,
 ) -> std::process::Output {
     const MAX_ATTEMPTS: u32 = 5;
     for attempt in 0..MAX_ATTEMPTS {
-        let mut cmd = build();
-        isolate_git_config(&mut cmd);
+        let mut built = build();
+        let cmd = built.borrow_mut();
+        isolate_git_config(cmd);
         let out = cmd
             .output()
             .unwrap_or_else(|e| panic!("{what} failed to spawn: {e}"));

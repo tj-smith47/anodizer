@@ -549,9 +549,8 @@ impl Harness {
         ) {
             HeadroomDecision::Proceed => Ok(()),
             HeadroomDecision::Abort(shortfall) => {
-                let msg = shortfall.message();
-                log.error(&msg);
-                anyhow::bail!(msg)
+                // The run's final error prints the shortfall once.
+                anyhow::bail!(shortfall.message())
             }
         }
     }

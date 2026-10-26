@@ -25,6 +25,23 @@ pub fn process_templated_extra_files(
     output_dir: &Path,
     stage_name: &str,
 ) -> anyhow::Result<Vec<(PathBuf, String)>> {
+    Ok(
+        process_templated_extra_files_rendered(specs, ctx, output_dir, stage_name)?
+            .into_iter()
+            .map(|(path, dst, _)| (path, dst))
+            .collect(),
+    )
+}
+
+/// Like [`process_templated_extra_files`], with each file's rendered text
+/// beside its path and `dst` name, so a caller can compare what two
+/// renders of one path hold, a dry run (which writes nothing) included.
+pub fn process_templated_extra_files_rendered(
+    specs: &[TemplatedExtraFile],
+    ctx: &Context,
+    output_dir: &Path,
+    stage_name: &str,
+) -> anyhow::Result<Vec<(PathBuf, String, String)>> {
     render_templated_extra_files(
         specs,
         ctx.template_vars(),
@@ -43,7 +60,12 @@ pub fn process_templated_extra_files_with_vars(
     output_dir: &Path,
     stage_name: &str,
 ) -> anyhow::Result<Vec<(PathBuf, String)>> {
-    render_templated_extra_files(specs, vars, output_dir, stage_name, false)
+    Ok(
+        render_templated_extra_files(specs, vars, output_dir, stage_name, false)?
+            .into_iter()
+            .map(|(path, dst, _)| (path, dst))
+            .collect(),
+    )
 }
 
 fn render_templated_extra_files(
@@ -52,7 +74,7 @@ fn render_templated_extra_files(
     output_dir: &Path,
     stage_name: &str,
     dry_run: bool,
-) -> anyhow::Result<Vec<(PathBuf, String)>> {
+) -> anyhow::Result<Vec<(PathBuf, String, String)>> {
     let render_fn = |tmpl: &str| -> anyhow::Result<String> { crate::template::render(tmpl, vars) };
 
     let mut results = Vec::new();
@@ -97,7 +119,7 @@ fn render_templated_extra_files(
                     spec.src
                 );
             }
-            results.push((output_path, dst_name));
+            results.push((output_path, dst_name, rendered));
             continue;
         }
         if let Some(parent) = output_path.parent() {
@@ -134,7 +156,7 @@ fn render_templated_extra_files(
             }
         }
 
-        results.push((output_path, dst_name));
+        results.push((output_path, dst_name, rendered));
     }
     Ok(results)
 }

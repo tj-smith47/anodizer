@@ -48,7 +48,7 @@ fn commit(dir: &Path, subject: &str) {
 /// `anodizer <args>` started in `cwd`: whether it succeeded and its stdout
 /// and stderr together, each `\\` read as `/`.
 fn anodizer(cwd: &Path, args: &[&str]) -> (bool, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
         .current_dir(cwd)
         .env("NO_COLOR", "1")

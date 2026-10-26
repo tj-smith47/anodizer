@@ -51,6 +51,23 @@ Not applicable — checksum generation is a local build step with no external se
 - The checksum file aggregates hashes for all artifacts produced up to this stage. Signing runs *after* checksums in the fixed pipeline order (`checksum → attest → sign → release`), so signature files are never listed inside the checksum file — they are themselves separate release assets. This ordering is not configurable.
 - `extra_files` adds files to the checksum file without uploading them; ensure they exist at the path specified.
 
+## What the file lists
+
+The combined file lists the artifacts a release uploads: archives, the
+`binary` archive format, source archives, packages (deb, rpm, apk,
+makeself, AppImage, Flatpak, source RPM), installers and disk images,
+install scripts, SBOMs and other uploadable files, each crate's under its
+own `ids:` filter, plus `extra_files` and `templated_extra_files`. A bare
+build output (the binary `cargo build` wrote, a library, a header), which
+the release does not upload, is not listed, so `sha256sum -c` passes on the
+downloaded assets without `--ignore-missing`. A signature, a certificate
+and another checksum file are never listed.
+
+The release rewrites the file once before it uploads, after signing and
+notarization: the same artifacts are hashed again, so a binary or disk image
+rewritten in place carries its new hash, and an uploadable file registered
+after the checksum stage (an attestation) is added.
+
 ## Per-crate versions
 
 {{ crate_scope_vars(what="each crate's checksum file name") }}

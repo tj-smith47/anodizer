@@ -79,20 +79,21 @@ fn docker_stage_token_parses_and_runs_to_completion() {
     bootstrap_minimal_cargo_repo(repo, "anodizer-docker-parse-fixture");
 
     let report_path = repo.join("det.json");
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "check",
-            "determinism",
-            "--runs",
-            "2",
-            "--stages",
-            "docker",
-            "--report",
-        ])
-        .arg(&report_path)
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer check determinism --stages=docker");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "check",
+                "determinism",
+                "--runs",
+                "2",
+                "--stages",
+                "docker",
+                "--report",
+            ])
+            .arg(&report_path)
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer check determinism --stages=docker");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -266,20 +267,21 @@ fn docker_oci_tar_is_byte_stable_on_minimal_dockerfile() {
     );
 
     let report_path = repo.join("det.json");
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "check",
-            "determinism",
-            "--runs",
-            "2",
-            "--stages",
-            "docker",
-            "--report",
-        ])
-        .arg(&report_path)
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer check determinism --stages=docker");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "check",
+                "determinism",
+                "--runs",
+                "2",
+                "--stages",
+                "docker",
+                "--report",
+            ])
+            .arg(&report_path)
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer check determinism --stages=docker");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);

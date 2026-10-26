@@ -12,7 +12,6 @@ mod common;
 use common::*;
 
 use std::path::Path;
-use std::process::Command;
 use tempfile::TempDir;
 
 use anodizer_core::test_helpers::docs_pages::{fenced_blocks, read_docs_page};
@@ -38,7 +37,7 @@ fn no_images_blocks() -> Vec<(String, Vec<String>)> {
 /// Run a dry-run release in `dir` and return its non-blank output lines, at
 /// the columns the renderer prints them.
 fn release_lines(dir: &Path, extra: &[&str]) -> Vec<String> {
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(["release", "--dry-run", "--skip=build"])
         .args(extra)
         .current_dir(dir)

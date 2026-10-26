@@ -44,7 +44,6 @@
 
 use anodizer_core::DeterminismReport;
 use std::fs;
-use std::process::Command;
 use tempfile::TempDir;
 
 /// `anodizer check determinism --help` must list every flag from the
@@ -52,10 +51,11 @@ use tempfile::TempDir;
 /// in the clap flags drops this signal silently otherwise.
 #[test]
 fn check_determinism_help_lists_every_flag() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "determinism", "--help"])
-        .output()
-        .expect("invoking anodizer check determinism --help");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "determinism", "--help"])
+            .output()
+            .expect("invoking anodizer check determinism --help");
 
     assert!(
         output.status.success(),
@@ -89,11 +89,12 @@ fn check_determinism_errors_cleanly_outside_git_repo() {
     // `--runs 2` clears the runs>=2 gate so the dispatcher proceeds to HEAD
     // resolution, which is the path this test covers; `--runs 1` would bail at
     // the gate and pass vacuously without ever touching git.
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "determinism", "--runs", "2"])
-        .current_dir(tmp.path())
-        .output()
-        .expect("invoking anodizer check determinism");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "determinism", "--runs", "2"])
+            .current_dir(tmp.path())
+            .output()
+            .expect("invoking anodizer check determinism");
 
     assert!(
         !output.status.success(),
@@ -116,12 +117,13 @@ fn check_determinism_respects_report_flag_in_error_path() {
     // `--runs 2` clears the runs>=2 gate so the dispatcher proceeds to the SDE
     // resolver (the path this test covers); `--runs 1` would bail at the gate
     // before the resolver is ever reached, passing vacuously.
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "determinism", "--runs", "2", "--report"])
-        .arg(&report)
-        .current_dir(tmp.path())
-        .output()
-        .expect("invoking anodizer check determinism");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "determinism", "--runs", "2", "--report"])
+            .arg(&report)
+            .current_dir(tmp.path())
+            .output()
+            .expect("invoking anodizer check determinism");
 
     // Non-git-repo path: must fail with a useful message, no panic.
     assert!(!output.status.success());
@@ -140,19 +142,20 @@ fn check_determinism_respects_report_flag_in_error_path() {
 #[test]
 fn inject_drift_rejected_without_test_harness_env() {
     let tmp = TempDir::new().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "check",
-            "determinism",
-            "--runs",
-            "1",
-            "--inject-drift",
-            "archive",
-        ])
-        .current_dir(tmp.path())
-        .env_remove("ANODIZE_TEST_HARNESS")
-        .output()
-        .expect("invoking anodizer check determinism --inject-drift");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "check",
+                "determinism",
+                "--runs",
+                "1",
+                "--inject-drift",
+                "archive",
+            ])
+            .current_dir(tmp.path())
+            .env_remove("ANODIZE_TEST_HARNESS")
+            .output()
+            .expect("invoking anodizer check determinism --inject-drift");
 
     assert!(
         !output.status.success(),
@@ -171,10 +174,11 @@ fn inject_drift_rejected_without_test_harness_env() {
 /// review can't accidentally promote the flag into the public CLI.
 #[test]
 fn inject_drift_hidden_from_help() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "determinism", "--help"])
-        .output()
-        .expect("invoking anodizer check determinism --help");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "determinism", "--help"])
+            .output()
+            .expect("invoking anodizer check determinism --help");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         !stdout.contains("--inject-drift"),
@@ -228,23 +232,24 @@ fn inject_drift_archive_reports_drift_on_minimal_workspace() {
     // host PATH verbatim. No per-test workaround needed.
 
     let report_path = repo.join("det.json");
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "check",
-            "determinism",
-            "--runs",
-            "2",
-            "--stages",
-            "build,archive",
-            "--inject-drift",
-            "archive",
-            "--report",
-        ])
-        .arg(&report_path)
-        .current_dir(repo)
-        .env("ANODIZE_TEST_HARNESS", "1")
-        .output()
-        .expect("invoking anodizer check determinism");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "check",
+                "determinism",
+                "--runs",
+                "2",
+                "--stages",
+                "build,archive",
+                "--inject-drift",
+                "archive",
+                "--report",
+            ])
+            .arg(&report_path)
+            .current_dir(repo)
+            .env("ANODIZE_TEST_HARNESS", "1")
+            .output()
+            .expect("invoking anodizer check determinism");
 
     // Non-zero exit when drift is detected (the dispatcher calls
     // `process::exit(1)` after writing the report).
@@ -370,28 +375,29 @@ fn harness_skips_env_preflight_and_prints_header_and_config_warnings_once() {
     run_git(repo, &["tag", "v0.1.0"]);
 
     let report_path = repo.join("det.json");
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "check",
-            "determinism",
-            "--runs",
-            "2",
-            "--stages",
-            "build,archive,nfpm",
-            "--report",
-        ])
-        .arg(&report_path)
-        .current_dir(repo)
-        // The unsatisfiable preflight requirement: the apk signature's
-        // key env var is absent, as on a credential-less CI runner.
-        .env_remove("APK_PRIVATE_KEY_PATH")
-        // Force plain output: under GITHUB_ACTIONS/CI the binary forces
-        // color, and the ANSI reset between the bold section verb and
-        // its message would break `matches("Checking determinism")`.
-        // NO_COLOR wins over every color override.
-        .env("NO_COLOR", "1")
-        .output()
-        .expect("invoking anodizer check determinism");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "check",
+                "determinism",
+                "--runs",
+                "2",
+                "--stages",
+                "build,archive,nfpm",
+                "--report",
+            ])
+            .arg(&report_path)
+            .current_dir(repo)
+            // The unsatisfiable preflight requirement: the apk signature's
+            // key env var is absent, as on a credential-less CI runner.
+            .env_remove("APK_PRIVATE_KEY_PATH")
+            // Force plain output: under GITHUB_ACTIONS/CI the binary forces
+            // color, and the ANSI reset between the bold section verb and
+            // its message would break `matches("Checking determinism")`.
+            // NO_COLOR wins over every color override.
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("invoking anodizer check determinism");
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(
@@ -495,12 +501,13 @@ workspaces:
     run_git(repo, &["add", "-A"]);
     run_git(repo, &["commit", "-q", "-m", "collision fixture config"]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "determinism", "--runs", "2"])
-        .current_dir(repo)
-        .env("NO_COLOR", "1")
-        .output()
-        .expect("invoking anodizer check determinism");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "determinism", "--runs", "2"])
+            .current_dir(repo)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("invoking anodizer check determinism");
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(
@@ -544,24 +551,25 @@ fn quiet_flag_silences_harness_run_bullets_and_children() {
     bootstrap_minimal_cargo_repo(repo, "anodizer-quiet-fixture");
 
     let report_path = repo.join("det.json");
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "-q",
-            "check",
-            "determinism",
-            "--runs",
-            "2",
-            "--stages",
-            "build",
-            "--report",
-        ])
-        .arg(&report_path)
-        .current_dir(repo)
-        // Plain output so absence assertions can't be confused by ANSI
-        // styling inserted under CI-forced color.
-        .env("NO_COLOR", "1")
-        .output()
-        .expect("invoking anodizer -q check determinism");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "-q",
+                "check",
+                "determinism",
+                "--runs",
+                "2",
+                "--stages",
+                "build",
+                "--report",
+            ])
+            .arg(&report_path)
+            .current_dir(repo)
+            // Plain output so absence assertions can't be confused by ANSI
+            // styling inserted under CI-forced color.
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("invoking anodizer -q check determinism");
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(

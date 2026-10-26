@@ -19,7 +19,7 @@ use anodizer_core::error_class::{CLASS_MARKER, EXIT_DETERMINISTIC};
 use anodizer_core::test_helpers::{create_config, create_test_project, init_git_repo};
 
 fn run_anodizer(dir: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
         .current_dir(dir)
         .env_remove("GITHUB_TOKEN")

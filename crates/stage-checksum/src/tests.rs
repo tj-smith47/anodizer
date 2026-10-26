@@ -12,13 +12,14 @@ use tempfile::TempDir;
 use anodizer_core::artifact::{Artifact, ArtifactKind};
 use anodizer_core::stage::Stage;
 
+use super::combined::sort_checksum_lines;
 use super::hashing::{
     SUPPORTED_ALGORITHMS, blake2b_file, blake2s_file, blake3_file, crc32_file,
     format_checksum_line, hash_file, md5_file, sha1_file, sha3_224_file, sha3_256_file,
     sha3_384_file, sha3_512_file, sha224_file, sha256_file, sha384_file, sha512_file,
     validate_algorithm,
 };
-use super::run::{ChecksumStage, sort_checksum_lines};
+use super::run::ChecksumStage;
 
 /// A checksum line is keyed on everything after its first two-space run,
 /// the hash's separator, so a file name that itself holds two spaces sorts by
@@ -2747,7 +2748,7 @@ fn every_crates_combined_checksums_file_holds_its_own_archives_in_every_config_m
             assert_eq!(
                 registered[0]
                     .metadata
-                    .get(super::run::COMBINED_CHECKSUM_CRATES),
+                    .get(super::combined::COMBINED_CHECKSUM_CRATES),
                 shared.as_ref(),
                 "{mode}: {file}"
             );
@@ -2912,5 +2913,131 @@ fn a_templated_global_checksum_skip_reads_each_crates_version_in_every_config_mo
             Vec::new()
         };
         assert_eq!(crate_lines, want_lines, "{mode}");
+    }
+}
+
+/// The refresh after signing lists what the stage listed: each crate's
+/// archives under its own `ids:` filter, a subject registered after the
+/// stage (an attestation), and the extra files under the names the stage
+/// gave them. A bare binary, which the release does not upload, a signature
+/// and an archive the `ids:` filter leaves out stay out, and an archive
+/// rewritten after the stage carries its new hash, in every config mode.
+#[test]
+fn the_refreshed_combined_checksums_list_the_subjects_the_stage_listed_in_every_config_mode() {
+    use anodizer_core::config::{ChecksumConfig, ExtraFileSpec};
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let dist = repo.path().join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        let notes = repo.path().join("NOTES.txt");
+        fs::write(&notes, b"notes").unwrap();
+        let notes_glob = notes.to_string_lossy().into_owned();
+        let mut config = scope_mode_config(mode, |c| {
+            c.checksum = Some(ChecksumConfig {
+                ids: Some(vec!["main".to_string()]),
+                extra_files: Some(vec![ExtraFileSpec::Detailed {
+                    glob: notes_glob.clone(),
+                    name_template: Some("{{ .ArtifactName }}.{{ .Algorithm }}-notes".to_string()),
+                    allow_empty: false,
+                }]),
+                ..Default::default()
+            });
+        });
+        config.dist = dist.clone();
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+        let add = |ctx: &mut anodizer_core::context::Context,
+                   kind: ArtifactKind,
+                   file: String,
+                   krate: &str,
+                   id: &str| {
+            let path = dist.join(&file);
+            fs::write(&path, file.as_bytes()).unwrap();
+            ctx.artifacts.add(Artifact {
+                kind,
+                name: file,
+                path,
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                crate_name: krate.to_string(),
+                metadata: HashMap::from([("id".to_string(), id.to_string())]),
+                size: None,
+            });
+        };
+        for krate in &crates {
+            add(
+                &mut ctx,
+                ArtifactKind::Archive,
+                format!("{krate}.tar.gz"),
+                krate,
+                "main",
+            );
+            add(
+                &mut ctx,
+                ArtifactKind::Archive,
+                format!("{krate}-extra.tar.gz"),
+                krate,
+                "other",
+            );
+            add(&mut ctx, ArtifactKind::Binary, krate.clone(), krate, "main");
+        }
+        ChecksumStage.run(&mut ctx).unwrap();
+
+        for krate in &crates {
+            add(
+                &mut ctx,
+                ArtifactKind::UploadableFile,
+                format!("{krate}.intoto.jsonl"),
+                krate,
+                "main",
+            );
+            add(
+                &mut ctx,
+                ArtifactKind::Signature,
+                format!("{krate}.tar.gz.sig"),
+                krate,
+                "main",
+            );
+            fs::write(dist.join(format!("{krate}.tar.gz")), b"rewritten").unwrap();
+        }
+        super::combined::refresh_combined_checksums(&mut ctx, false).unwrap();
+
+        let files: Vec<_> = ctx
+            .artifacts
+            .by_kind(ArtifactKind::Checksum)
+            .into_iter()
+            .filter(|a| anodizer_core::artifact::is_combined_checksum_artifact(a))
+            .map(|a| a.path.clone())
+            .collect();
+        let expected_files = if mode == "per-crate" { crates.len() } else { 1 };
+        assert_eq!(files.len(), expected_files, "{mode}");
+        let mut listed: Vec<String> = Vec::new();
+        for file in &files {
+            for line in fs::read_to_string(file).unwrap().lines() {
+                let (hash, name) = line.split_once("  ").unwrap();
+                if let Some(krate) = name.strip_suffix(".tar.gz") {
+                    assert_eq!(
+                        hash,
+                        hash_file(&dist.join(format!("{krate}.tar.gz")), "sha256").unwrap(),
+                        "{mode}: {name} carries the hash of its rewritten bytes"
+                    );
+                }
+                listed.push(name.to_string());
+            }
+        }
+        listed.sort();
+        let mut want: Vec<String> = crates
+            .iter()
+            .flat_map(|k| [format!("{k}.tar.gz"), format!("{k}.intoto.jsonl")])
+            .collect();
+        // The extra file is listed once per file that lists it: a workspace
+        // run checksums a shared extra file once.
+        want.push("NOTES.txt.sha256-notes".to_string());
+        want.sort();
+        assert_eq!(listed, want, "{mode}");
     }
 }

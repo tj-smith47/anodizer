@@ -39,6 +39,8 @@ enum Uploads {
     /// An upload to a release whose tag starts `app-` is never answered;
     /// every other one is attached.
     StallApp,
+    /// Every upload is attached.
+    AcceptAll,
 }
 
 /// The loopback GitHub: each created release is a draft listed by the
@@ -50,6 +52,9 @@ struct Github {
     releases: BTreeMap<u64, String>,
     published: BTreeMap<u64, bool>,
     attached: BTreeMap<u64, Vec<String>>,
+    /// The size and `sha256:` digest of each attached asset, by release id
+    /// and name, as the asset listing serves them.
+    bytes: BTreeMap<(u64, String), (usize, String)>,
     requests: Vec<String>,
 }
 
@@ -81,7 +86,7 @@ fn release_json_as(addr: SocketAddr, id: u64, tag: &str, draft: bool) -> String 
     .to_string()
 }
 
-fn asset_json(id: u64, name: &str) -> serde_json::Value {
+fn asset_json(id: u64, name: &str, size: usize, digest: &str) -> serde_json::Value {
     serde_json::json!({
         "url": format!("http://127.0.0.1/asset/{id}"),
         "browser_download_url": format!("http://127.0.0.1/download/{name}"),
@@ -91,12 +96,38 @@ fn asset_json(id: u64, name: &str) -> serde_json::Value {
         "label": null,
         "state": "uploaded",
         "content_type": "application/octet-stream",
-        "size": 8,
+        "size": size,
+        "digest": digest,
         "download_count": 0,
         "created_at": "2026-01-01T00:00:00Z",
         "updated_at": "2026-01-01T00:00:00Z",
         "uploader": null,
     })
+}
+
+/// The assets release `id` holds, as GitHub lists them.
+fn attached_assets(github: &Github, id: u64) -> serde_json::Value {
+    let names = github.attached.get(&id).cloned().unwrap_or_default();
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let (size, digest) = github
+                .bytes
+                .get(&(id, name.clone()))
+                .cloned()
+                .unwrap_or_default();
+            asset_json(901 + i as u64, name, size, &digest)
+        })
+        .collect()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The release id a path names after `prefix` (`/upload/41?name=…`,
@@ -154,6 +185,7 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<Github>) {
         let refused = match github.uploads {
             Uploads::RefuseAll => true,
             Uploads::RefuseApp | Uploads::StallApp => tag.starts_with("app-"),
+            Uploads::AcceptAll => false,
         };
         if refused && github.uploads == Uploads::StallApp {
             drop(github);
@@ -173,7 +205,14 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<Github>) {
             let names = github.attached.entry(id).or_default();
             names.push(name.clone());
             let asset = 900 + names.len() as u64;
-            ("201 Created", asset_json(asset, &name).to_string())
+            let digest = format!("sha256:{}", sha256_hex(&body));
+            github
+                .bytes
+                .insert((id, name.clone()), (body.len(), digest.clone()));
+            (
+                "201 Created",
+                asset_json(asset, &name, body.len(), &digest).to_string(),
+            )
         };
         drop(github);
         answer(&mut stream, reply.0, &reply.1);
@@ -199,10 +238,17 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<Github>) {
         ("GET", p) if p.starts_with("/repos/acme/widget/releases/tags/") => {
             let tag = &p["/repos/acme/widget/releases/tags/".len()..];
             match github.releases.iter().find(|(_, t)| *t == tag) {
-                Some((id, tag)) => (
-                    "200 OK",
-                    release_json_as(addr, *id, tag, !github.published.contains_key(id)),
-                ),
+                Some((id, tag)) => {
+                    let mut release: serde_json::Value = serde_json::from_str(&release_json_as(
+                        addr,
+                        *id,
+                        tag,
+                        !github.published.contains_key(id),
+                    ))
+                    .unwrap();
+                    release["assets"] = attached_assets(&github, *id);
+                    ("200 OK", release.to_string())
+                }
                 None => ("404 Not Found", r#"{"message":"Not Found"}"#.to_string()),
             }
         }
@@ -217,13 +263,7 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<Github>) {
         }
         ("GET", p) if p.starts_with("/repos/acme/widget/releases/") && p.contains("/assets") => {
             let id = id_after(p, "/releases/");
-            let names = github.attached.get(&id).cloned().unwrap_or_default();
-            let assets: Vec<serde_json::Value> = names
-                .iter()
-                .enumerate()
-                .map(|(i, name)| asset_json(901 + i as u64, name))
-                .collect();
-            ("200 OK", serde_json::Value::Array(assets).to_string())
+            ("200 OK", attached_assets(&github, id).to_string())
         }
         ("PATCH", p) if p.starts_with("/repos/acme/widget/releases/") => {
             let id = id_after(p, "/releases/");
@@ -274,7 +314,8 @@ fn spawn_github(uploads: Uploads) -> (SocketAddr, Arc<Mutex<Github>>) {
     (addr, state)
 }
 
-/// A `gh` that holds `$GH_TOKEN`, answers a release by its tag from the ids
+/// A `gh` that reads its token from the variable real gh reads for `GH_HOST`
+/// (`GH_TOKEN_FOR_HOST_SH`), answers a release by its tag from the ids
 /// the test writes under `<state>/ids/<tag>` until the release is deleted,
 /// lists the releases still there, and logs every call. A DELETE made with
 /// any token but the releasing one answers 404, as GitHub answers a token
@@ -286,11 +327,12 @@ fn install_gh(bin: &Path, state: &Path) {
         r#"#!/bin/sh
 state='{state}'
 printf '%s\n' "$*" >> "$state/calls"
+{token_for_host}
 case "$*" in
-  'auth token') printf '%s\n' "$GH_TOKEN"; exit 0;;
+  'auth token') printf '%s\n' "$gh_tok"; exit 0;;
 esac
 if [ "$2" = "-X" ] && [ "$3" = "DELETE" ]; then
-  if [ "$GH_TOKEN" != '{token}' ]; then
+  if [ "$gh_tok" != '{token}' ]; then
     echo 'gh: Not Found (HTTP 404)' >&2
     exit 1
   fi
@@ -328,6 +370,7 @@ esac
 "#,
         state = state.display(),
         token = TOKEN,
+        token_for_host = anodizer_core::test_helpers::fake_tool::GH_TOKEN_FOR_HOST_SH,
     );
     anodizer_core::test_helpers::fake_tool::write_executable_script(&bin.join("gh"), &script);
 }
@@ -448,6 +491,32 @@ fn repository(dir: &Path, mode: &Mode, api: SocketAddr) {
     }
 }
 
+/// Give each crate's checksums file, and with `archives` its archive, a name
+/// of its own, as crates that fill one release in separate runs need: each
+/// run's combined checksums file lists only that run's assets, and two
+/// one-crate workspaces name an archive after the project.
+fn own_asset_names(dir: &Path, archives: bool) {
+    let path = dir.join(".anodizer.yaml");
+    let mut yaml = String::new();
+    for line in std::fs::read_to_string(&path).unwrap().lines() {
+        yaml.push_str(line);
+        yaml.push('\n');
+        let Some(name) = line.trim_start().strip_prefix("path: crates/") else {
+            continue;
+        };
+        let indent = &line[..line.len() - line.trim_start().len()];
+        yaml.push_str(&format!(
+            "{indent}checksum:\n{indent}  name_template: \"{name}_{{{{ Version }}}}_checksums.txt\"\n"
+        ));
+        if archives {
+            yaml.push_str(&format!(
+                "{indent}archives:\n{indent}  - name_template: \"{name}_{{{{ Version }}}}_{{{{ Os }}}}_{{{{ Arch }}}}\"\n"
+            ));
+        }
+    }
+    std::fs::write(&path, yaml).unwrap();
+}
+
 /// A preserved dist holding one archive per crate at HEAD, as a determinism
 /// run leaves it for `--publish-only`.
 fn preserved_dist(dir: &Path, mode: &Mode) {
@@ -497,9 +566,9 @@ fn preserved_dist(dir: &Path, mode: &Mode) {
     std::fs::write(dist.join("context.json"), context.to_string()).unwrap();
 }
 
-fn run(dir: &Path, bin: &Path, args: &[&str], gh_token: Option<&str>) -> (bool, String) {
+fn run(dir: &Path, bin: &Path, args: &[&str], token: Option<&str>) -> (bool, String) {
     let home = TempDir::new().unwrap();
-    let out = command(dir, bin, home.path(), args, gh_token)
+    let out = command(dir, bin, home.path(), args, token)
         .output()
         .unwrap();
     (
@@ -513,22 +582,33 @@ fn run(dir: &Path, bin: &Path, args: &[&str], gh_token: Option<&str>) -> (bool, 
 }
 
 /// The binary run in `dir` with `bin` first on `PATH`, `home` as its home,
-/// the release token and, when given, `gh_token` as gh's.
-fn command(dir: &Path, bin: &Path, home: &Path, args: &[&str], gh_token: Option<&str>) -> Command {
+/// and `token`, when given, as the run token. No variable gh reads a token
+/// from is set, so gh authenticates with the token anodizer hands it, as a
+/// real gh under an empty config does.
+fn command(
+    dir: &Path,
+    bin: &Path,
+    home: &Path,
+    args: &[&str],
+    token: Option<&str>,
+) -> anodizer_core::test_helpers::network_guard::Offline {
     let path = format!(
         "{}:{}",
         bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anodizer"));
+    let mut cmd =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"));
     cmd.args(args)
         .current_dir(dir)
         .env("PATH", path)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home)
         .env("NO_COLOR", "1")
-        .env("ANODIZER_GITHUB_TOKEN", TOKEN)
         .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_TOKEN")
+        .env_remove("GH_ENTERPRISE_TOKEN")
+        .env_remove("GITHUB_ENTERPRISE_TOKEN")
         .env_remove("ANODIZER_GITHUB_API_BASE")
         .env_remove("GITLAB_TOKEN")
         .env_remove("GITEA_TOKEN")
@@ -536,9 +616,9 @@ fn command(dir: &Path, bin: &Path, home: &Path, args: &[&str], gh_token: Option<
         .env_remove("COSIGN_KEY")
         .env_remove("GPG_PRIVATE_KEY")
         .env_remove("GITHUB_STEP_SUMMARY");
-    match gh_token {
-        Some(t) => cmd.env("GH_TOKEN", t),
-        None => cmd.env_remove("GH_TOKEN"),
+    match token {
+        Some(t) => cmd.env("ANODIZER_GITHUB_TOKEN", t),
+        None => cmd.env_remove("ANODIZER_GITHUB_TOKEN"),
     };
     cmd
 }
@@ -607,7 +687,7 @@ fn release_args(shape: &str, mode: &Mode, dir: &Path) -> Vec<&'static str> {
         split.extend(mode.scope());
         split.extend(["--split", "--single-target", skip]);
         let home = TempDir::new().unwrap();
-        let out = command(dir, home.path(), home.path(), &split, None)
+        let out = command(dir, home.path(), home.path(), &split, Some(TOKEN))
             .output()
             .unwrap();
         assert!(
@@ -918,5 +998,406 @@ fn check_signal(shape: &str, mode: &Mode) {
 fn a_release_ended_by_a_signal_while_it_uploads_leaves_its_draft_in_the_record() {
     for shape in ["release", "publish-only"] {
         check_signal(shape, &MODES[2]);
+    }
+}
+
+/// What a second run over one live release does.
+enum Second {
+    /// The same release again: every asset is already attached with the
+    /// same bytes, so nothing is uploaded.
+    Again,
+    /// Another crate's assets are added to the release.
+    Adds,
+}
+
+/// Run `first`, then `second` (after `between`), against one loopback
+/// GitHub that attaches every upload, and assert the second run succeeds,
+/// uploads only what the release does not hold, and leaves one release
+/// holding each asset once.
+fn check_rerun(
+    label: &str,
+    dir: &Path,
+    github: &Mutex<Github>,
+    first: &[&str],
+    between: impl FnOnce(),
+    second: &[&str],
+    expect: Second,
+) -> String {
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+    let (ok, first_text) = run(dir, gh.path(), first, Some(TOKEN));
+    assert!(ok, "{label}: the first run releases:\n{first_text}");
+    between();
+    let before = github.lock().unwrap().requests.len();
+    let (ok, text) = run(dir, gh.path(), second, Some(TOKEN));
+    assert!(ok, "{label}: the second run succeeds:\n{text}");
+    assert!(
+        !text.contains("with other bytes"),
+        "{label}: no asset differs:\n{text}"
+    );
+    let github = github.lock().unwrap();
+    let uploads: Vec<&String> = github.requests[before..]
+        .iter()
+        .filter(|r| r.starts_with("POST /upload/"))
+        .collect();
+    let creates = github
+        .requests
+        .iter()
+        .filter(|r| *r == "POST /repos/acme/widget/releases")
+        .count();
+    assert_eq!(creates, 1, "{label}: one release: {:#?}", github.requests);
+    let attached: Vec<&String> = github.attached.values().flatten().collect();
+    let mut unique = attached.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        attached.len(),
+        "{label}: each asset is attached once: {attached:?}\n{text}"
+    );
+    match expect {
+        Second::Again => {
+            assert!(
+                uploads.is_empty(),
+                "{label}: nothing is uploaded again: {uploads:?}\n{text}"
+            );
+            assert!(
+                text.contains(
+                    "skipped artifact uploads — release already live with assets attached"
+                ),
+                "{label}:\n{text}"
+            );
+        }
+        Second::Adds => {
+            assert!(
+                !uploads.is_empty(),
+                "{label}: the new assets are uploaded:\n{text}"
+            );
+            let line = format!(
+                "uploading {} the live release does not hold yet",
+                if uploads.len() == 1 {
+                    "1 asset".to_string()
+                } else {
+                    format!("{} assets", uploads.len())
+                }
+            );
+            assert!(text.contains(&line), "{label}: {line}\n{text}");
+            for name in ["core", "app"] {
+                assert!(
+                    attached.iter().any(|a| a.starts_with(&format!("{name}_"))),
+                    "{label}: the release holds {name}'s assets: {attached:?}\n{text}"
+                );
+            }
+        }
+    }
+    format!("{first_text}{text}")
+}
+
+const RELEASE_SKIP: &str = "--skip=sign,sbom,announce,verify-release,preflight,publish";
+
+#[test]
+fn a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_shape() {
+    let mut outputs = String::new();
+    for mode in &MODES[..2] {
+        for shape in ["release", "publish-only"] {
+            let label = format!("{shape} {} again", mode.name);
+            let tmp = TempDir::new().unwrap();
+            let dir = tmp.path();
+            let (api, github) = spawn_github(Uploads::AcceptAll);
+            repository(dir, mode, api);
+            let first = release_args(shape, mode, dir);
+            let mut second = first.clone();
+            if shape == "release" {
+                second.push("--clean");
+            }
+            outputs += &check_rerun(
+                &label,
+                dir,
+                &github,
+                &first,
+                || {
+                    if shape == "publish-only" {
+                        std::fs::remove_dir_all(dir.join("dist")).unwrap();
+                        preserved_dist(dir, mode);
+                    }
+                },
+                &second,
+                Second::Again,
+            );
+        }
+    }
+
+    // A lockstep pair released one crate at a time: the second crate's
+    // assets join the release the first made.
+    let mode = &MODES[1];
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, github) = spawn_github(Uploads::AcceptAll);
+    repository(dir, mode, api);
+    own_asset_names(dir, false);
+    anodizer_core::test_helpers::git_test_ok(dir, &["commit", "-qam", "chore: own asset names"]);
+    for tag in mode.tags() {
+        anodizer_core::test_helpers::git_test_ok(dir, &["tag", "-fa", tag, "-m", tag]);
+    }
+    outputs += &check_rerun(
+        "lockstep --crate app after --crate core",
+        dir,
+        &github,
+        &[
+            "release",
+            "--crate",
+            "core",
+            "--single-target",
+            RELEASE_SKIP,
+        ],
+        || {},
+        &[
+            "release",
+            "--crate",
+            "app",
+            "--single-target",
+            "--clean",
+            RELEASE_SKIP,
+        ],
+        Second::Adds,
+    );
+
+    // Under the default names the second run's combined checksums file
+    // lists only app's assets, so it differs from core's on the release and
+    // the run stops naming it and the remedy, uploading nothing.
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, github) = spawn_github(Uploads::AcceptAll);
+    repository(dir, mode, api);
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+    let core = [
+        "release",
+        "--crate",
+        "core",
+        "--single-target",
+        RELEASE_SKIP,
+    ];
+    let (ok, text) = run(dir, gh.path(), &core, Some(TOKEN));
+    assert!(ok, "the first crate releases:\n{text}");
+    assert!(
+        text.contains("core_1.0.0_"),
+        "a --crate run names its archive per crate:\n{text}"
+    );
+    let before = github.lock().unwrap().requests.len();
+    let app = [
+        "release",
+        "--crate",
+        "app",
+        "--single-target",
+        "--clean",
+        RELEASE_SKIP,
+    ];
+    let (ok, text) = run(dir, gh.path(), &app, Some(TOKEN));
+    assert!(
+        !ok,
+        "a second checksums file of one name stops the run:\n{text}"
+    );
+    assert!(
+        text.contains(
+            "already holds 1 asset (demo_1.0.0_checksums.txt) with other bytes than this build, \
+             left there by a prior attempt or by another crate sharing the release. \
+             demo_1.0.0_checksums.txt is the combined checksums file of this run, which lists \
+             only this run's assets: release the crates that share the tag in one run, where \
+             one file lists them all, or give each crate's checksums file its own name \
+             (checksum.name_template in the crate's block)."
+        ),
+        "{text}"
+    );
+    assert!(
+        !github.lock().unwrap().requests[before..]
+            .iter()
+            .any(|r| r.starts_with("POST /upload/")),
+        "nothing is uploaded"
+    );
+    outputs += &text;
+
+    // Two workspaces whose crates both tag `v{{ Version }}` at 1.0.0 share
+    // the one release of that tag.
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, github) = spawn_github(Uploads::AcceptAll);
+    repository(dir, &MODES[2], api);
+    let yaml = std::fs::read_to_string(dir.join(".anodizer.yaml"))
+        .unwrap()
+        .replace("core-v{{ Version }}", "v{{ Version }}")
+        .replace("app-v{{ Version }}", "v{{ Version }}")
+        .replace(
+            "      - name: app",
+            "  - name: ws2\n    crates:\n      - name: app",
+        );
+    std::fs::write(dir.join(".anodizer.yaml"), &yaml).unwrap();
+    own_asset_names(dir, true);
+    for args in [
+        &["add", "-A"][..],
+        &["commit", "-qm", "chore: two workspaces"],
+        &["tag", "-d", "core-v1.0.0"],
+        &["tag", "-d", "app-v1.0.0"],
+        &["tag", "-a", "v1.0.0", "-m", "v1.0.0"],
+    ] {
+        anodizer_core::test_helpers::git_test_ok(dir, args);
+    }
+    outputs += &check_rerun(
+        "workspace ws2 after workspace ws",
+        dir,
+        &github,
+        &[
+            "release",
+            "--workspace",
+            "ws",
+            "--single-target",
+            RELEASE_SKIP,
+        ],
+        || {},
+        &[
+            "release",
+            "--workspace",
+            "ws2",
+            "--single-target",
+            "--clean",
+            RELEASE_SKIP,
+        ],
+        Second::Adds,
+    );
+
+    // The section's `release: upload artifact …` line is the upload error
+    // after a reappeared asset, held by
+    // `an_asset_that_keeps_reappearing_fails_naming_the_reappearance`
+    // (`stage-release/src/github/upload.rs`).
+    let quoted: Vec<String> = reupload_section_lines()
+        .into_iter()
+        .filter(|l| !l.starts_with("Error ") && !l.starts_with("release: "))
+        .collect();
+    assert_eq!(quoted.len(), 3, "{quoted:#?}");
+    for line in &quoted {
+        assert!(printed(&outputs, line), "the page quotes {line}\n{outputs}");
+    }
+    let refused: Vec<String> = reupload_section_lines()
+        .into_iter()
+        .filter(|l| l.starts_with("Error ") && l.contains(" already holds "))
+        .collect();
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert!(
+        printed(&outputs, &refused[0]),
+        "the page quotes {}\n{outputs}",
+        refused[0]
+    );
+}
+
+/// The lines quoted in the ```text blocks of the GitHub page's "Re-uploads
+/// onto an existing release" section.
+fn reupload_section_lines() -> Vec<String> {
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/github.md");
+    let start = page
+        .find("## Re-uploads onto an existing release")
+        .expect("the section");
+    let rest = &page[start + 3..];
+    let section = &rest[..rest.find("\n## ").unwrap_or(rest.len())];
+    anodizer_core::test_helpers::docs_pages::fenced_blocks(section)
+        .into_iter()
+        .filter(|b| b.language() == "text")
+        .flat_map(|b| b.body.lines().map(str::to_string).collect::<Vec<_>>())
+        .filter(|l| !l.trim().is_empty())
+        .collect()
+}
+
+/// Whether `text` printed `line`, with or without its bullet.
+fn printed(text: &str, line: &str) -> bool {
+    text.lines()
+        .any(|l| l.trim_start().trim_start_matches("• ").trim_end() == line)
+}
+
+/// Rewrite `dir`'s config with `edit`, and commit and re-tag it.
+fn amend_config(dir: &Path, mode: &Mode, edit: impl FnOnce(String) -> String) {
+    let yaml = std::fs::read_to_string(dir.join(".anodizer.yaml")).unwrap();
+    std::fs::write(dir.join(".anodizer.yaml"), edit(yaml)).unwrap();
+    anodizer_core::test_helpers::git_test_ok(dir, &["add", "-A"]);
+    anodizer_core::test_helpers::git_test_ok(dir, &["commit", "-qm", "chore: amend"]);
+    for tag in mode.tags() {
+        anodizer_core::test_helpers::git_test_ok(dir, &["tag", "-d", tag]);
+        anodizer_core::test_helpers::git_test_ok(dir, &["tag", "-a", tag, "-m", tag]);
+    }
+}
+
+/// Crates that share one release and disagree on it are refused before the
+/// release is created: a release-level field set differently, and an asset
+/// name both crates produce from different files. Run for a lockstep pair
+/// and for the same pair as one `workspaces:` group; the page quotes the
+/// refusals.
+#[test]
+fn crates_sharing_a_release_that_disagree_are_refused_before_it_is_created() {
+    let shared_workspace = Mode {
+        name: "per-crate",
+        crates: &[
+            ("core", "v{{ Version }}", "v1.0.0"),
+            ("app", "v{{ Version }}", "v1.0.0"),
+        ],
+    };
+    let mut outputs = String::new();
+    for mode in [&MODES[1], &shared_workspace] {
+        let indent = if mode.workspace() { "    " } else { "" };
+        for case in ["draft", "asset"] {
+            let label = format!("{} {case}", mode.name);
+            let tmp = TempDir::new().unwrap();
+            let dir = tmp.path();
+            let (api, github) = spawn_github(Uploads::AcceptAll);
+            repository(dir, mode, api);
+            amend_config(dir, mode, |yaml| {
+                if case == "draft" {
+                    return format!("{yaml}{indent}      draft: true\n");
+                }
+                let mut out = String::new();
+                for (i, part) in yaml.split_inclusive("        name: widget\n").enumerate() {
+                    out.push_str(part);
+                    let name = ["core", "app"].get(i);
+                    if let Some(name) = name {
+                        std::fs::write(dir.join(format!("notes-{name}.md")), format!("{name}\n"))
+                            .unwrap();
+                        out.push_str(&format!(
+                            "{indent}      templated_extra_files:\n{indent}        - src: notes-{name}.md\n{indent}          dst: NOTES.md\n"
+                        ));
+                    }
+                }
+                out
+            });
+            let gh = TempDir::new().unwrap();
+            install_gh(gh.path(), &gh.path().join("state"));
+            let mut args = vec!["release"];
+            args.extend(mode.scope());
+            args.extend(["--single-target", RELEASE_SKIP]);
+            let (ok, text) = run(dir, gh.path(), &args, Some(TOKEN));
+            assert!(!ok, "{label}: the run is refused:\n{text}");
+            let want = if case == "draft" {
+                "share the release v1.0.0, but their release blocks set release.draft differently"
+            } else {
+                "both put an asset named 'NOTES.md' on the release v1.0.0 rendered to different text"
+            };
+            assert_eq!(
+                text.matches(want).count(),
+                1,
+                "{label}: the refusal is printed once: {want}\n{text}"
+            );
+            let requests = github.lock().unwrap().requests.clone();
+            assert!(
+                !requests
+                    .iter()
+                    .any(|r| r == "POST /repos/acme/widget/releases"),
+                "{label}: no release is created: {requests:#?}"
+            );
+            outputs.push_str(&text);
+        }
+    }
+    let quoted: Vec<String> = reupload_section_lines()
+        .into_iter()
+        .filter(|l| l.starts_with("Error ") && !l.contains(" already holds "))
+        .collect();
+    assert_eq!(quoted.len(), 2, "{quoted:#?}");
+    for line in &quoted {
+        assert!(printed(&outputs, line), "the page quotes {line}\n{outputs}");
     }
 }

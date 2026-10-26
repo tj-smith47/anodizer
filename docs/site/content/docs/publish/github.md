@@ -407,10 +407,45 @@ Crates that render the same tag for the same repository (a lockstep workspace un
 crate 'app' shares the release v1.0.0 of crate 'core'
 ```
 
-A run that finds the release already published (a re-run, or a `--publish-only` pass after the release run) lists its assets once and uploads only the ones it does not hold yet, so a re-run sends no request for an asset already there:
+Each crate keeps its own upload settings on the shared release: `ids`, `exclude`, `extra_files`, `templated_extra_files`, `include_meta`, `skip_upload` (which keeps only that crate's assets off) and `skip`. Every other `release:` field describes the one release, so the crates that share it set it the same. A pair that does not is refused before the release is created, and `anodizer check config` reports the same pair:
 
 ```text
-uploading 1 asset the live release does not hold yet
+Error release: crates 'core' and 'app' share the release v1.0.0, but their release blocks set release.draft differently; one release takes one value for each, so write the same in both (each crate keeps its own ids, exclude, extra_files, templated_extra_files, include_meta, skip_upload, skip)
+```
+
+An asset name that two of the crates both produce is uploaded once when both hold the same bytes. When the bytes differ the run is refused, since a release holds one asset per name:
+
+```text
+Error release: crates 'core' and 'app' both put an asset named 'NOTES.md' on the release v1.0.0 rendered to different text at ./dist/NOTES.md; a release holds one asset per name, so rename one (its `name_template` or `dst`) or list it in one crate's release only
+```
+
+A run that finds the release already published lists its assets once and uploads only the ones it does not hold yet, so it sends no request for an asset already there. That run can be a re-run, a `--publish-only` pass after the release run, a `--crate app` run after `--crate core`, or a second workspace whose crates render the same tag:
+
+```text
+uploading 2 assets the live release does not hold yet
+skipped artifact uploads — release already live with assets attached
+```
+
+A crate's asset names do not depend on `--crate`: its archive, installers and attestation are named as the run of every crate names them, so a `--crate app` run after `--crate core` puts `app_1.0.0_linux_amd64.tar.gz` beside `core_1.0.0_linux_amd64.tar.gz`.
+
+The combined checksums file is an asset like the others, and a run writes one that lists only that run's assets. Under the default name a `--crate app` run after `--crate core` meets core's file with other bytes and stops before any upload:
+
+```text
+Error release: GitHub release for tag 'v1.0.0' already holds 1 asset (demo_1.0.0_checksums.txt) with other bytes than this build, left there by a prior attempt or by another crate sharing the release. demo_1.0.0_checksums.txt is the combined checksums file of this run, which lists only this run's assets: release the crates that share the tag in one run, where one file lists them all, or give each crate's checksums file its own name (checksum.name_template in the crate's block). To recover, pass one of:
+```
+
+Release the crates together, or name each crate's file:
+
+```yaml
+crates:
+  - name: core
+    path: crates/core
+    checksum:
+      name_template: "core_{{ .Version }}_checksums.txt"
+  - name: app
+    path: crates/app
+    checksum:
+      name_template: "app_{{ .Version }}_checksums.txt"
 ```
 
 A re-run that meets an asset already attached to the release under the same file name decides per asset:
@@ -419,7 +454,7 @@ A re-run that meets an asset already attached to the release under the same file
 |---|---|---|
 | same bytes (digest, or size when GitHub reports no digest) | skipped as already uploaded | skipped as already uploaded |
 | a partial upload left by an interrupted run | deleted and uploaded again | deleted and uploaded again |
-| different bytes | the upload fails, naming the asset and the flag | deleted and uploaded again |
+| different bytes | the run stops, naming the asset and the flags that overwrite it | deleted and uploaded again |
 
 ```yaml
 release:

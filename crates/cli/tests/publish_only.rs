@@ -275,22 +275,23 @@ fn publish_only_dry_run_consumes_context_json_and_runs_publish_pipeline() {
     // dry-run path doesn't require GitHub credentials, and the dispatch
     // observable dispatch is the pipeline ORDERING, not the actual
     // upload. Asserting on the pipeline's stage-name banners is enough.
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--publish-only",
-            "--dry-run",
-            "--skip",
-            "announce", // no announce config in the fixture
-        ])
-        .env_remove("COSIGN_KEY")
-        .env_remove("GPG_PRIVATE_KEY")
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_TOKEN")
-        .env_remove("ANODIZER_GITHUB_TOKEN")
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer release --publish-only --dry-run");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--publish-only",
+                "--dry-run",
+                "--skip",
+                "announce", // no announce config in the fixture
+            ])
+            .env_remove("COSIGN_KEY")
+            .env_remove("GPG_PRIVATE_KEY")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer release --publish-only --dry-run");
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -390,22 +391,23 @@ fn publish_only_does_not_overwrite_preserved_config_yaml() {
 
     let config_path = repo.join("dist/config.yaml");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--publish-only",
-            "--dry-run",
-            "--skip",
-            "announce",
-        ])
-        .env_remove("COSIGN_KEY")
-        .env_remove("GPG_PRIVATE_KEY")
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_TOKEN")
-        .env_remove("ANODIZER_GITHUB_TOKEN")
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer release --publish-only --dry-run");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--publish-only",
+                "--dry-run",
+                "--skip",
+                "announce",
+            ])
+            .env_remove("COSIGN_KEY")
+            .env_remove("GPG_PRIVATE_KEY")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer release --publish-only --dry-run");
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -453,16 +455,17 @@ fn publish_only_missing_context_json_errors_clearly() {
     fs::create_dir_all(repo.join("dist")).unwrap();
     fs::write(repo.join("dist/placeholder"), b"x").unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--publish-only", "--dry-run"])
-        .env_remove("COSIGN_KEY")
-        .env_remove("GPG_PRIVATE_KEY")
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_TOKEN")
-        .env_remove("ANODIZER_GITHUB_TOKEN")
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer release --publish-only");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--publish-only", "--dry-run"])
+            .env_remove("COSIGN_KEY")
+            .env_remove("GPG_PRIVATE_KEY")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer release --publish-only");
 
     assert!(
         !output.status.success(),
@@ -483,10 +486,11 @@ fn publish_only_missing_context_json_errors_clearly() {
 /// clap before any code runs.
 #[test]
 fn publish_only_conflicts_with_split_at_clap_level() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--publish-only", "--split"])
-        .output()
-        .expect("invoking anodizer release --publish-only --split");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--publish-only", "--split"])
+            .output()
+            .expect("invoking anodizer release --publish-only --split");
 
     assert!(
         !output.status.success(),
@@ -502,10 +506,11 @@ fn publish_only_conflicts_with_split_at_clap_level() {
 
 #[test]
 fn publish_only_conflicts_with_merge_at_clap_level() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--publish-only", "--merge"])
-        .output()
-        .expect("invoking anodizer release --publish-only --merge");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--publish-only", "--merge"])
+            .output()
+            .expect("invoking anodizer release --publish-only --merge");
 
     assert!(
         !output.status.success(),
@@ -547,16 +552,17 @@ fn publish_only_preflight_credentials_required_in_non_dry_run() {
     // Drop EVERY token + sign env var that would let the preflight
     // pass. `env_clear` is too aggressive (kills PATH on Windows); the
     // explicit removes are surgical.
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--publish-only"])
-        .env_remove("COSIGN_KEY")
-        .env_remove("GPG_PRIVATE_KEY")
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_TOKEN")
-        .env_remove("ANODIZER_GITHUB_TOKEN")
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer release --publish-only (no creds)");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--publish-only"])
+            .env_remove("COSIGN_KEY")
+            .env_remove("GPG_PRIVATE_KEY")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer release --publish-only (no creds)");
 
     assert!(
         !output.status.success(),
@@ -591,11 +597,12 @@ fn publish_only_preflight_credentials_required_in_non_dry_run() {
 #[test]
 fn release_no_preflight_flag_is_rejected_as_unknown() {
     let tmp = TempDir::new().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--no-preflight"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--no-preflight"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -631,23 +638,26 @@ fn publish_only_runs_publisher_state_preflight_by_default() {
     bootstrap_preserved_dist(repo, "0.1.0", &commit);
     tag_head(repo, "0.1.0");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--publish-only", "--verbose"])
-        // A dummy token satisfies the env preflight; an unreachable endpoint
-        // is an indeterminate Warning (never a blocker) in non-strict mode,
-        // so the loopback redirect keeps the run offline without failing it.
-        .env("GITHUB_TOKEN", "dummy-token-for-preflight-test")
-        .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
-        .env_remove("COSIGN_KEY")
-        .env_remove("GPG_PRIVATE_KEY")
-        // The token ladder ranks ANODIZER_GITHUB_TOKEN above GITHUB_TOKEN, so
-        // leaving either of these ambient would send a developer's real token
-        // instead of the dummy this test means to use.
-        .env_remove("GH_TOKEN")
-        .env_remove("ANODIZER_GITHUB_TOKEN")
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer release --publish-only --verbose");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--publish-only", "--verbose", "--skip=release"])
+            // The release stage would retry the refusing loopback until
+            // `retry.max_elapsed`; the preflight is what this test reads.
+            // A dummy token satisfies the env preflight; an unreachable endpoint
+            // is an indeterminate Warning (never a blocker) in non-strict mode,
+            // so the loopback redirect keeps the run offline without failing it.
+            .env("GITHUB_TOKEN", "dummy-token-for-preflight-test")
+            .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
+            .env_remove("COSIGN_KEY")
+            .env_remove("GPG_PRIVATE_KEY")
+            // The token ladder ranks ANODIZER_GITHUB_TOKEN above GITHUB_TOKEN, so
+            // leaving either of these ambient would send a developer's real token
+            // instead of the dummy this test means to use.
+            .env_remove("GH_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer release --publish-only --verbose");
 
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
@@ -688,17 +698,23 @@ fn release_skip_preflight_skips_the_whole_engine() {
     bootstrap_preserved_dist(repo, "0.1.0", &commit);
     tag_head(repo, "0.1.0");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--publish-only", "--verbose", "--skip=preflight"])
-        .env("GITHUB_TOKEN", "dummy-token-for-preflight-test")
-        .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
-        .env_remove("COSIGN_KEY")
-        .env_remove("GPG_PRIVATE_KEY")
-        .env_remove("GH_TOKEN")
-        .env_remove("ANODIZER_GITHUB_TOKEN")
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer release --publish-only --verbose --skip=preflight");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--publish-only",
+                "--verbose",
+                "--skip=preflight,release",
+            ])
+            .env("GITHUB_TOKEN", "dummy-token-for-preflight-test")
+            .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
+            .env_remove("COSIGN_KEY")
+            .env_remove("GPG_PRIVATE_KEY")
+            .env_remove("GH_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer release --publish-only --verbose --skip=preflight");
 
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
@@ -742,16 +758,17 @@ fn publish_only_rejects_commit_mismatch() {
     bootstrap_preserved_dist(repo, "0.1.0", &bogus_commit);
     tag_head(repo, "0.1.0");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--publish-only", "--dry-run"])
-        .env_remove("COSIGN_KEY")
-        .env_remove("GPG_PRIVATE_KEY")
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_TOKEN")
-        .env_remove("ANODIZER_GITHUB_TOKEN")
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer release --publish-only --dry-run");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--publish-only", "--dry-run"])
+            .env_remove("COSIGN_KEY")
+            .env_remove("GPG_PRIVATE_KEY")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer release --publish-only --dry-run");
 
     assert!(
         !output.status.success(),
@@ -900,7 +917,7 @@ Expire-Date: 0
     );
 
     // Run the publish-only flow restricted to the head SignStage.
-    let run = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let run = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args([
             "release",
             "--publish-only",
@@ -1099,22 +1116,23 @@ fn publish_only_unions_sha256_across_sharded_manifests() {
 
     tag_head(repo, version);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--publish-only",
-            "--dry-run",
-            "--skip",
-            "announce",
-        ])
-        .env_remove("COSIGN_KEY")
-        .env_remove("GPG_PRIVATE_KEY")
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_TOKEN")
-        .env_remove("ANODIZER_GITHUB_TOKEN")
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer release --publish-only --dry-run");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--publish-only",
+                "--dry-run",
+                "--skip",
+                "announce",
+            ])
+            .env_remove("COSIGN_KEY")
+            .env_remove("GPG_PRIVATE_KEY")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer release --publish-only --dry-run");
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -1251,7 +1269,7 @@ workspaces:
     )
     .unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args([
             "release",
             "--workspace",
@@ -1326,20 +1344,21 @@ fn release_continues_past_a_release_preflight_that_only_warns() {
     bootstrap_preserved_dist(repo, "0.1.0", &commit);
     tag_head(repo, "0.1.0");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--publish-only"])
-        .env("GITHUB_TOKEN", "dummy-token-for-preflight-test")
-        .env_remove("ANODIZER_GITHUB_API_BASE")
-        .env_remove("COSIGN_KEY")
-        .env_remove("GPG_PRIVATE_KEY")
-        .env_remove("GH_TOKEN")
-        .env_remove("ANODIZER_GITHUB_TOKEN")
-        .env_remove("GITLAB_TOKEN")
-        .env_remove("GITEA_TOKEN")
-        .env_remove("ANODIZER_FORCE_TOKEN")
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer release --publish-only");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--publish-only"])
+            .env("GITHUB_TOKEN", "dummy-token-for-preflight-test")
+            .env_remove("ANODIZER_GITHUB_API_BASE")
+            .env_remove("COSIGN_KEY")
+            .env_remove("GPG_PRIVATE_KEY")
+            .env_remove("GH_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .env_remove("GITLAB_TOKEN")
+            .env_remove("GITEA_TOKEN")
+            .env_remove("ANODIZER_FORCE_TOKEN")
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer release --publish-only");
     let merged = format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),

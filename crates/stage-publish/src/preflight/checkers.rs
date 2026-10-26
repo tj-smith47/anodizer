@@ -443,8 +443,21 @@ pub(super) fn query_aur_rpc(
     deadline: Option<std::time::Instant>,
     log: &StageLogger,
 ) -> Result<bool> {
-    let url = format!("https://aur.archlinux.org/rpc/v5/info?arg[]={}", package);
+    let url = format!("{}/rpc/v5/info?arg[]={}", aur_rpc_base(), package);
     query_aur_rpc_at(&url, version, policy, deadline, log)
+}
+
+/// The AUR web base the RPC probe is built on. A test that drives the binary
+/// points it at a local responder through `ANODIZER_TEST_AUR_RPC_BASE`,
+/// honored only under `ANODIZE_TEST_HARNESS=1` as the crates.io index base
+/// is, so no production run can point the probe elsewhere.
+fn aur_rpc_base() -> String {
+    match std::env::var("ANODIZER_TEST_AUR_RPC_BASE") {
+        Ok(base) if std::env::var("ANODIZE_TEST_HARNESS").as_deref() == Ok("1") => {
+            base.trim_end_matches('/').to_string()
+        }
+        _ => "https://aur.archlinux.org".to_string(),
+    }
 }
 
 /// Variant of [`query_aur_rpc`] that takes a pre-built URL. Sole call site

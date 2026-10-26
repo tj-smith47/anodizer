@@ -19,8 +19,8 @@ use std::path::Path;
 use std::process::Command;
 use tempfile::TempDir;
 
-fn anodizer() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_anodizer"))
+fn anodizer() -> anodizer_core::test_helpers::network_guard::Offline {
+    anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
 }
 
 fn run_git(dir: &Path, args: &[&str]) {

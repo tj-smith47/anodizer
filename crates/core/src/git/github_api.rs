@@ -1170,13 +1170,9 @@ esac"#,
             }],
             recorded_under: None,
         };
-        for (api, host, var) in [
-            (
-                Some("https://ghe.example.com/api/v3/"),
-                "ghe.example.com",
-                "GH_ENTERPRISE_TOKEN",
-            ),
-            (None, "github.com", "GH_TOKEN"),
+        for (api, host) in [
+            (Some("https://ghe.example.com/api/v3/"), "ghe.example.com"),
+            (None, "github.com"),
         ] {
             let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
             release_listing_gh_as(
@@ -1185,7 +1181,10 @@ esac"#,
                 pages,
                 user,
                 write,
-                &format!("[ \"$GH_HOST\" = '{host}' ] || exit 9; printf '%s\\n' \"${var}\""),
+                &format!(
+                    "{}\n[ \"$GH_HOST\" = '{host}' ] || exit 9; printf '%s\\n' \"$gh_tok\"",
+                    crate::test_helpers::fake_tool::GH_TOKEN_FOR_HOST_SH
+                ),
             );
             let gh = crate::git::GhCli::with_program(&dir.tool_path("gh"), api)
                 .with_token(Some("github_pat_ghe"));

@@ -22,11 +22,10 @@
 )]
 
 use std::path::Path;
-use std::process::Command;
 use tempfile::TempDir;
 
-fn anodizer() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_anodizer"))
+fn anodizer() -> anodizer_core::test_helpers::network_guard::Offline {
+    anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
 }
 
 /// Write `.anodizer.yaml` into a fresh temp dir and return it.
@@ -49,7 +48,11 @@ fn promote_with_source_date(dir: &Path, value: &str, args: &[&str]) -> (bool, St
     promote_with(cmd, dir, args)
 }
 
-fn promote_with(mut cmd: Command, dir: &Path, args: &[&str]) -> (bool, String) {
+fn promote_with(
+    mut cmd: anodizer_core::test_helpers::network_guard::Offline,
+    dir: &Path,
+    args: &[&str],
+) -> (bool, String) {
     let out = cmd
         .current_dir(dir)
         .arg("promote")

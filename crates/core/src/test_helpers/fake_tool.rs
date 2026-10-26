@@ -573,6 +573,27 @@ pub fn output_retrying_etxtbsy(cmd: &mut std::process::Command) -> std::process:
     panic!("fake tool stayed ETXTBSY after 50 retries");
 }
 
+/// A POSIX-shell fragment for a fake `gh` that sets `$gh_tok` to the token
+/// real gh reads: for `GH_HOST` github.com (or unset), `github.localhost` or
+/// a `*.ghe.com` tenancy, `GH_TOKEN` then `GITHUB_TOKEN`; for any other host,
+/// `GH_ENTERPRISE_TOKEN` then `GITHUB_ENTERPRISE_TOKEN`. A port on the host
+/// is ignored, as gh ignores it. `gh auth token` in a fake prints `$gh_tok`.
+///
+/// ```text
+/// #!/bin/sh
+/// {GH_TOKEN_FOR_HOST_SH}
+/// case "$*" in 'auth token') printf '%s\n' "$gh_tok"; exit 0;; esac
+/// ```
+///
+/// Held to `anodizer_core::git::gh_token_vars` by
+/// `the_fake_gh_token_is_the_one_gh_token_vars_names_for_every_host`.
+pub const GH_TOKEN_FOR_HOST_SH: &str = r#"gh_host="${GH_HOST:-github.com}"
+gh_host="${gh_host%%:*}"
+case "$gh_host" in
+  github.com|github.localhost|*.ghe.com) gh_tok="${GH_TOKEN:-$GITHUB_TOKEN}";;
+  *) gh_tok="${GH_ENTERPRISE_TOKEN:-$GITHUB_ENTERPRISE_TOKEN}";;
+esac"#;
+
 #[cfg(test)]
 mod creates_on_every_host {
     use super::FakeToolDir;
@@ -607,6 +628,51 @@ mod creates_on_every_host {
 // build free of unused-import warnings without per-item `#[cfg(unix)]`.
 #[cfg(all(test, unix))]
 mod tests {
+
+    /// The fragment picks the variable `gh_token_vars` names first, and
+    /// falls back to the second, for every host shape gh tells apart.
+    #[test]
+    fn the_fake_gh_token_is_the_one_gh_token_vars_names_for_every_host() {
+        let all = [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+        ];
+        for host in [
+            None,
+            Some("github.com"),
+            Some("github.localhost"),
+            Some("acme.ghe.com"),
+            Some("ghe.example.com"),
+            Some("127.0.0.1:4321"),
+        ] {
+            let vars = crate::git::gh_token_vars(host);
+            for (set, expected) in [(&vars[..], vars[0]), (&vars[1..], vars[1])] {
+                let mut cmd = std::process::Command::new("sh");
+                cmd.args([
+                    "-c",
+                    &format!("{GH_TOKEN_FOR_HOST_SH}\nprintf '%s' \"$gh_tok\""),
+                ]);
+                for var in all {
+                    cmd.env(var, format!("from-{var}"));
+                    if !set.contains(&var) {
+                        cmd.env_remove(var);
+                    }
+                }
+                match host {
+                    Some(h) => cmd.env("GH_HOST", h),
+                    None => cmd.env_remove("GH_HOST"),
+                };
+                let out = cmd.output().unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout),
+                    format!("from-{expected}"),
+                    "{host:?} with {set:?} set"
+                );
+            }
+        }
+    }
     use super::*;
     use std::process::Command;
 

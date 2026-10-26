@@ -39,6 +39,7 @@ mod preflight;
 pub mod publisher;
 mod release_body;
 mod run;
+mod shared;
 pub use entries::collect_release_upload_candidates;
 pub use preflight::release_preflight;
 pub use run::derive_release_urls;

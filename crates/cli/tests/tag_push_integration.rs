@@ -31,8 +31,8 @@ use std::path::Path;
 use std::process::Command;
 use tempfile::TempDir;
 
-fn anodizer() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_anodizer"))
+fn anodizer() -> anodizer_core::test_helpers::network_guard::Offline {
+    anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
 }
 
 fn run_git(dir: &Path, args: &[&str]) {
@@ -404,7 +404,10 @@ fn git_api_tagging_push_dry_run_previews_without_calling_the_api() {
         std::env::var("PATH").unwrap_or_default()
     );
 
+    // The preview reads the remote's tags; the github.com origin is refused
+    // without a connect.
     let out = anodizer()
+        .git_remotes_refused()
         .current_dir(root)
         .args(["tag", "--push-dry-run"])
         .env("PATH", path)

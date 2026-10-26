@@ -116,7 +116,8 @@ fn repo(mode: &str, fixture: Fixture) -> TempDir {
 /// The status lines `anodizer <args>` prints in `dir`, each without its
 /// bullet.
 fn run_lines(dir: &Path, args: &[&str]) -> Vec<String> {
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+        .github_api_refused()
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")

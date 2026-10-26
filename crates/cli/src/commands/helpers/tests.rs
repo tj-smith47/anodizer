@@ -3207,17 +3207,27 @@ fn the_refusal_quoted_in_the_github_release_docs_is_what_the_inference_produces(
     // held by `the_lines_quoted_in_the_release_preflight_docs_are_what_the_preflight_prints`
     // (crates/cli/tests/preflight_integration.rs), and the missing-token
     // error, held by `the_missing_token_error_quoted_in_the_github_docs_is_what_the_run_prints`.
-    // A fourth one fails here until a test holds it too.
+    // The "Re-uploads onto an existing release" section's three are held by
+    // `crates_sharing_a_release_that_disagree_are_refused_before_it_is_created`
+    // and `a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_shape`
+    // (crates/cli/tests/release_failure_record.rs). Another one fails here
+    // until a test holds it too.
     let page = quoted_error_lines("publish/github.md");
     let preflight =
         quoted_label_lines_in_section("publish/github.md", "## Release preflight", "Error ");
     assert_eq!(preflight.len(), 1, "{preflight:?}");
     let auth = quoted_label_lines_in_section("publish/github.md", "## Authentication", "Error ");
     assert_eq!(auth.len(), 1, "{auth:?}");
+    let reuploads = quoted_label_lines_in_section(
+        "publish/github.md",
+        "## Re-uploads onto an existing release",
+        "Error ",
+    );
+    assert_eq!(reuploads.len(), 3, "{reuploads:?}");
     assert_eq!(
         page,
-        [preflight, quoted.clone(), auth].concat(),
-        "every Error line on the page is in one of the three held sections"
+        [preflight, quoted.clone(), auth, reuploads].concat(),
+        "every Error line on the page is in one of the four held sections"
     );
     with_empty_git_repo_cwd(|| {
         let mut config = Config {

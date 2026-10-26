@@ -229,7 +229,12 @@ pub fn dispatch(
     // Best-effort durable snapshot of the in-progress report; a write
     // failure must never fail the publish itself (the summary is a
     // secondary observability channel), so it degrades to a warning.
-    let snapshot = |ctx: &Context, report: &PublishReport| {
+    // Every row is mirrored into the context the moment it is decided: a
+    // signal or a mid-release flush writes the run record from
+    // `ctx.publish_report()`, so a skip or gate row held only in the local
+    // report would be missing from the record such a flush leaves.
+    let snapshot = |ctx: &mut Context, report: &PublishReport| {
+        ctx.set_publish_report(report.clone());
         if !opts.persist_snapshots {
             return;
         }
@@ -709,7 +714,6 @@ pub fn dispatch(
                 crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
             };
             report.results.push(result);
-            ctx.set_publish_report(report.clone());
             snapshot(ctx, &report);
             if failed && opts.fail_fast {
                 break 'outer;
@@ -1170,11 +1174,83 @@ mod tests {
     }
 
     #[test]
+    fn a_skip_row_is_in_the_context_before_the_next_publisher_runs() {
+        let mut ctx = Context::test_fixture();
+        ctx.options.skip_stages = vec!["npm".to_string()];
+        let flushed: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>> = Default::default();
+        let sink = std::sync::Arc::clone(&flushed);
+        ctx.run_record_flush = Some(std::sync::Arc::new(move |ctx, report, _| {
+            let names = report
+                .or_else(|| ctx.publish_report())
+                .map(|r| r.results.iter().map(|row| row.name.clone()).collect())
+                .unwrap_or_default();
+            sink.lock().unwrap().push(names);
+        }));
+        let publishers: Vec<Box<dyn Publisher>> = vec![
+            fake("npm", PublisherGroup::Manager, false, FakeOutcome::Succeed),
+            fake_config_fully_inactive("inert", PublisherGroup::Manager, false),
+            Box::new(FlushesTheRunRecord),
+        ];
+        dispatch(&publishers, &mut ctx, &DispatchOptions::default()).expect("Ok");
+        assert_eq!(
+            *flushed.lock().unwrap(),
+            [["npm", "inert"]],
+            "a flush during a publisher's run writes the deselected and config-skipped rows before it"
+        );
+    }
+
+    /// Every row the dispatch decides is mirrored into the context before
+    /// the next one is decided, through `snapshot`, which sets the report
+    /// on the context. A gate row is the last of its pass (every later door
+    /// is gated too), so no later publisher can observe it; this holds the
+    /// shape instead.
+    #[test]
+    fn every_row_the_dispatch_records_is_mirrored_into_the_context() {
+        let src = include_str!("dispatch.rs");
+        let start = src.find("pub fn dispatch(").expect("dispatch is defined");
+        let body = &src[start..start + src[start..].find("\n}\n").expect("dispatch ends")];
+        assert!(
+            body.contains("ctx.set_publish_report(report.clone());"),
+            "the snapshot closure sets the report on the context"
+        );
+        let mut n = 0;
+        for after in body.split("report.results.push(").skip(1) {
+            n += 1;
+            assert!(
+                after.contains("snapshot(ctx, &report);"),
+                "row {n} of dispatch is pushed with no snapshot before the next row or the end"
+            );
+        }
+        assert!(
+            n >= 11,
+            "the scan reads every row push of dispatch, found {n}"
+        );
+    }
+
+    /// Files that clear the report on purpose, each with its count and the
+    /// reason no row is lost.
+    const CLEARS_THE_REPORT: &[(&str, usize, &str)] = &[(
+        "crates/cli/src/commands/release/publish_only/mod.rs",
+        1,
+        "the per-crate --publish-only loop moves dist to the next crate's own directory first; the \
+         crate before it wrote its rows to its own run record at the end of its pipeline",
+    )];
+
+    #[test]
     fn no_production_code_takes_the_publish_report_out_of_the_context() {
         let mut found = Vec::new();
+        let mut cleared: std::collections::BTreeMap<String, usize> = Default::default();
         for source in anodizer_core::test_helpers::test_sources::production_corpus() {
             let text = anodizer_core::test_helpers::test_sources::without_comments(&source.text);
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            let listed = CLEARS_THE_REPORT.iter().find(|(p, _, _)| path.ends_with(p));
             for (n, line) in text.lines().enumerate() {
+                if let Some((listed, _, _)) = listed
+                    && clears_the_publish_report(line)
+                {
+                    *cleared.entry(listed.to_string()).or_default() += 1;
+                    continue;
+                }
                 if takes_the_publish_report(line) {
                     found.push(format!(
                         "{}:{}: {}",
@@ -1191,11 +1267,24 @@ mod tests {
              out of the context loses its rows; clone it instead:\n{}",
             found.join("\n")
         );
+        for (path, count, reason) in CLEARS_THE_REPORT {
+            assert_eq!(
+                cleared.get(*path).copied().unwrap_or(0),
+                *count,
+                "{path} is listed with {count} clearing lines ({reason}); update the list"
+            );
+        }
+    }
+
+    fn clears_the_publish_report(line: &str) -> bool {
+        let squeezed: String = line.split_whitespace().collect();
+        squeezed.contains("publish_report=None")
     }
 
     fn takes_the_publish_report(line: &str) -> bool {
         let squeezed: String = line.split_whitespace().collect();
         squeezed.contains("publish_report.take()")
+            || clears_the_publish_report(&squeezed)
             || (squeezed.contains("mem::take(") || squeezed.contains("mem::replace("))
                 && squeezed.contains("publish_report")
     }
@@ -1207,6 +1296,8 @@ mod tests {
             "let r = ctx . publish_report . take ();",
             "let r = std::mem::take(&mut ctx.publish_report);",
             "let r = mem::replace(&mut self.publish_report, None);",
+            "ctx.publish_report = None;",
+            "self.publish_report  =  None;",
         ] {
             assert!(takes_the_publish_report(taken), "{taken}");
         }

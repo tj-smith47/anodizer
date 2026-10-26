@@ -24,8 +24,9 @@ use tempfile::TempDir;
 /// command paired with the scratch [`TempDir`] guard the env points at; the
 /// caller must hold the guard until after the command runs so the redirected
 /// HOME / XDG dir is not reclaimed mid-spawn.
-fn anodizer() -> (Command, TempDir) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anodizer"));
+fn anodizer() -> (anodizer_core::test_helpers::network_guard::Offline, TempDir) {
+    let mut cmd =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"));
     let scratch = sandbox_env(&mut cmd);
     (cmd, scratch)
 }
@@ -285,7 +286,8 @@ fn tag_rollback_works_on_identity_less_host() {
     // construct the command (the `anodizer()` helper would inherit
     // committer env if the test process had it, so it is cleared
     // explicitly here and the fallback path is exercised).
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anodizer"));
+    let mut cmd =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"));
     cmd.current_dir(dir)
         .args(["tag", "rollback", "--no-push"])
         .env_remove("GIT_AUTHOR_NAME")

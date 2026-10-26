@@ -14,7 +14,6 @@ mod common;
 use common::*;
 
 use std::path::Path;
-use std::process::Command;
 use tempfile::TempDir;
 
 fn git(dir: &Path, args: &[&str]) {
@@ -95,7 +94,7 @@ fn repo_with(mode: &str, dir: &Path, extra: &str) -> Vec<&'static str> {
 /// `anodizer <args>` started in `cwd`: whether it succeeded and every line
 /// it printed, each `\\` read as `/`.
 fn anodizer(cwd: &Path, args: &[&str]) -> (bool, Vec<String>) {
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
         .current_dir(cwd)
         .env("NO_COLOR", "1")

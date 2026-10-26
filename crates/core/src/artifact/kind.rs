@@ -346,10 +346,9 @@ pub fn signable_subject_kinds() -> &'static [ArtifactKind] {
 /// ALLOW-LIST taxonomy — [`checksummable_subject_kinds`] /
 /// [`signable_subject_kinds`] enumerate only primary kinds, so a derived
 /// sidecar can never be selected as a subject in the first place. This
-/// predicate is the COMPLEMENTARY deny-side filter: it is used where a stage
-/// iterates the whole registry rather than an allow-listed kind set —
-/// `refresh_combined_checksums` skips every artifact for which this returns
-/// `true` so a freshly-produced `.sig` is not re-hashed into the combined file.
+/// predicate is the COMPLEMENTARY deny-side filter: it is used where code
+/// iterates the whole registry rather than an allow-listed kind set — the
+/// registry collapses a re-added sidecar at its existing path.
 pub fn is_derived_sidecar_kind(kind: ArtifactKind) -> bool {
     matches!(
         kind,

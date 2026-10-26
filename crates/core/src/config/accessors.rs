@@ -36,6 +36,22 @@ impl Config {
             .collect()
     }
 
+    /// Whether more than one crate of [`Self::crate_universe`] produces the
+    /// artifact `produces` answers for. A stage that finds several names each
+    /// crate's artifact after the crate (`ProjectName` rebound to the crate's
+    /// name), so two crates' default names stay distinct.
+    ///
+    /// The `--crate` selection is not read: `release --crate app` names app's
+    /// archive and installers as the run of every crate does, so a release
+    /// that crates of one tag fill in separate runs holds the same names.
+    pub fn several_crates_produce(&self, produces: impl Fn(&CrateConfig) -> bool) -> bool {
+        self.crate_universe()
+            .into_iter()
+            .filter(|c| produces(c))
+            .nth(1)
+            .is_some()
+    }
+
     /// Borrow a crate by name from [`Self::crate_universe`] (top-level wins
     /// on a name collision). The single by-name lookup every consumer must
     /// use — a `config.crates.iter().find(...)` cannot see workspace-only

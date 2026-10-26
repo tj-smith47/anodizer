@@ -6,6 +6,14 @@ use anyhow::Result;
 
 use crate::release_body::collect_extra_files;
 
+/// One crate's release assets: each file with the name it is uploaded
+/// under when that is not its own, and the text each templated extra file
+/// rendered to, by its path.
+pub(crate) struct AssembledAssets {
+    pub(crate) entries: Vec<(std::path::PathBuf, Option<String>)>,
+    pub(crate) rendered: std::collections::BTreeMap<std::path::PathBuf, String>,
+}
+
 /// Collect the full set of `(path, Option<custom_name>)` entries to upload as
 /// release assets for one crate.
 ///
@@ -14,18 +22,16 @@ use crate::release_body::collect_extra_files;
 /// 1. Uploadable artifacts produced by upstream stages, filtered by
 ///    `ids_filter` and the crate name (`release_uploadable_kinds()` +
 ///    optional `Metadata` when `include_meta`).
-/// 2. `refresh_combined_checksums` updates combined sidecars in-place so
-///    they include signatures/artifacts added after the checksum stage ran.
-/// 3. `release.extra_files` glob patterns expand and append (with their
+/// 2. `release.extra_files` glob patterns expand and append (with their
 ///    optional `name_template` honored).
-/// 4. `release.templated_extra_files` are rendered into the dist dir and
+/// 3. `release.templated_extra_files` are rendered into the dist dir and
 ///    appended with their `dst` name as the custom_name.
-/// 5. `include_meta: true` appends `metadata.json` (only the Metadata kind,
+/// 4. `include_meta: true` appends `metadata.json` (only the Metadata kind,
 ///    never anodizer's local `artifacts.json` dist manifest).
-// One private helper for the release-entry assembly; the ids/exclude/meta/
-// dry-run knobs are each a distinct filter the single caller threads through,
-// and a params struct would only relocate the same fields.
-#[allow(clippy::too_many_arguments)]
+///
+/// The combined checksums are refreshed and re-signed once per release
+/// before this runs (`refresh_release_checksums` in `run.rs`), never
+/// per crate.
 pub(crate) fn assemble_artifact_entries(
     ctx: &mut Context,
     log: &anodizer_core::log::StageLogger,
@@ -34,8 +40,7 @@ pub(crate) fn assemble_artifact_entries(
     ids_filter: Option<&Vec<String>>,
     exclude_filter: Option<&Vec<String>>,
     include_meta: bool,
-    dry_run: bool,
-) -> Result<Vec<(std::path::PathBuf, Option<String>)>> {
+) -> Result<AssembledAssets> {
     // The id-filtered set BEFORE exclude, so an exclude that drops every
     // remaining asset can be distinguished from an ids filter that already
     // matched nothing.
@@ -91,36 +96,25 @@ pub(crate) fn assemble_artifact_entries(
         ));
     }
 
-    // Refresh combined checksum files before
-    // upload so they include signatures/artifacts added after the checksum
-    // stage ran.
-    anodizer_stage_checksum::refresh_combined_checksums(ctx, dry_run)?;
-
-    // The refresh above rewrites `checksums.txt`, so the signature the sign
-    // stage produced now certifies stale bytes. Re-sign the combined checksums
-    // in place before upload so the uploaded `checksums.txt.sig` matches the
-    // uploaded `checksums.txt` — otherwise verify-release's crypto gate fails
-    // BAD and blocks the one-way-door submitters. No-op when checksum signing
-    // is not configured or the signature consumers are deselected.
-    anodizer_stage_sign::resign_combined_checksums(ctx, dry_run)?;
-
     if let Some(extra_specs) = &release_cfg.extra_files {
         let extra = collect_extra_files(extra_specs, ctx)?;
         artifact_entries.extend(extra);
     }
 
     // Rendered templated_extra_files are written to the shared dist
-    // directory. If multiple release configs use the same dst name, later
-    // writes will overwrite earlier ones — callers should ensure dst names
-    // are unique across configs.
+    // directory under their `dst` name, so two crates of one release that
+    // render the same name write one path; the rendered text is kept so the
+    // release can tell whether they agree.
+    let mut rendered_text = std::collections::BTreeMap::new();
     if let Some(ref tpl_specs) = release_cfg.templated_extra_files
         && !tpl_specs.is_empty()
     {
         let dist_dir = &ctx.config.dist;
-        let rendered = anodizer_core::templated_files::process_templated_extra_files(
+        let rendered = anodizer_core::templated_files::process_templated_extra_files_rendered(
             tpl_specs, ctx, dist_dir, "release",
         )?;
-        for (path, dst_name) in rendered {
+        for (path, dst_name, text) in rendered {
+            rendered_text.insert(path.clone(), text);
             artifact_entries.push((path, Some(dst_name)));
         }
     }
@@ -153,7 +147,10 @@ pub(crate) fn assemble_artifact_entries(
         }
     }
 
-    Ok(artifact_entries)
+    Ok(AssembledAssets {
+        entries: artifact_entries,
+        rendered: rendered_text,
+    })
 }
 
 /// Enumerate the release-upload candidate set for a single crate.

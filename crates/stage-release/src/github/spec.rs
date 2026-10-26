@@ -103,8 +103,11 @@ pub(crate) enum AlreadyExistsAction {
 }
 
 /// Check whether an existing release's assets block a retry when
-/// `replace_existing_artifacts` is false. Returns the list of asset names
-/// that would conflict, or `None` when uploads may proceed.
+/// `replace_existing_artifacts` is false. `differing_asset_names` are the
+/// assets the release holds under one of this build's file names with other
+/// bytes; an asset the build does not produce, or holds with the same bytes,
+/// blocks nothing. Returns the names that conflict, or `None` when uploads
+/// may proceed.
 ///
 /// Pure function so the pre-check logic can be unit-tested without I/O.
 /// Returns `None` (uploads proceed) when ANY of:
@@ -112,21 +115,26 @@ pub(crate) enum AlreadyExistsAction {
 ///   - `resume_release` is true (the user explicitly opted into continuing
 ///     into a leftover release via `--resume-release`),
 ///   - `replace_existing_artifacts` is true (overwrites are permitted), or
-///   - no assets exist on the release yet.
+///   - no asset of the release differs from this build's.
 pub(crate) fn check_existing_assets_block_upload(
     skip_upload: bool,
     resume_release: bool,
     replace_existing_artifacts: bool,
-    existing_asset_names: &[&str],
+    differing_asset_names: &[&str],
 ) -> Option<Vec<String>> {
     if skip_upload
         || resume_release
         || replace_existing_artifacts
-        || existing_asset_names.is_empty()
+        || differing_asset_names.is_empty()
     {
         return None;
     }
-    Some(existing_asset_names.iter().map(|s| s.to_string()).collect())
+    Some(
+        differing_asset_names
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    )
 }
 
 /// Decide what to do when the GitHub upload-asset API returns

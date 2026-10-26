@@ -52,9 +52,11 @@ pub(crate) fn build_octocrab_client(
         api.parse()
             .context("release: invalid github_urls.api URL")?
     } else {
-        anodizer_core::github_host::GITHUB_API
+        // The one resolver, so the `ANODIZER_GITHUB_API_BASE` hook a run
+        // reads for every other GitHub call reaches this client too.
+        anodizer_core::github_host::api_base(github_urls.as_ref(), &anodizer_core::ProcessEnvSource)
             .parse()
-            .unwrap_or_else(|e| panic!("hardcoded URI is valid: {e}"))
+            .context("release: invalid ANODIZER_GITHUB_API_BASE URL")?
     };
 
     let upload_uri: http::Uri =

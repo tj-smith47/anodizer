@@ -20,7 +20,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use tempfile::TempDir;
 
@@ -69,7 +68,7 @@ fn setup_fixture(tmp: &Path, marker: &Path, before: Option<&str>) {
 }
 
 fn run_anodizer(tmp: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
         .current_dir(tmp)
         .env_remove("COSIGN_KEY")

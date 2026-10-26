@@ -115,7 +115,7 @@ fn is_plugin_in_krew_index(plugin_name: &str, token: Option<&str>) -> Option<boo
     // whatever the user's forge configuration or API-base override says.
     let url = format!(
         "{}/repos/kubernetes-sigs/krew-index/contents/plugins/{plugin_name}.yaml",
-        anodizer_core::github_host::GITHUB_API
+        anodizer_core::github_host::public_index_api_base(&anodizer_core::ProcessEnvSource)
     );
     let client = anodizer_core::http::blocking_client(std::time::Duration::from_secs(10)).ok()?;
     let mut req = client

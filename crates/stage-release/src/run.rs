@@ -16,6 +16,9 @@ use crate::release_body::{
     render_nondeterministic_exemptions_block, resolve_content_source, resolve_header_footer,
     resolve_release_footer,
 };
+use crate::shared::{
+    CrateAssets, ReleaseGroup, merge_release_assets, plan_releases, sibling_assets,
+};
 use crate::{
     compose_release_url, gitea, github, gitlab, populate_artifact_download_urls,
     resolve_release_repo,
@@ -98,119 +101,25 @@ impl Stage for super::ReleaseStage {
     }
 }
 
-/// The crates whose releases are one release: those naming the same
-/// repository under the same tag. GitHub holds one release per tag, so the
-/// first crate's release is created and published once, carrying every
-/// crate's assets.
-struct ReleaseGroup {
-    key: Option<(String, String, String)>,
-    owner: anodizer_core::config::CrateConfig,
-    tag: String,
-    siblings: Vec<anodizer_core::config::CrateConfig>,
-}
-
-/// Group the selected `crates` into the releases the run makes, in the
-/// order the first crate of each appears. A crate whose release the config
-/// skips is reported and recorded here, and takes no part.
-fn plan_releases(
-    ctx: &mut Context,
-    crates: &[anodizer_core::config::CrateConfig],
-    log: &anodizer_core::log::StageLogger,
-) -> Result<Vec<ReleaseGroup>> {
-    let quiet =
-        anodizer_core::log::StageLogger::new("release", anodizer_core::log::Verbosity::Quiet);
-    let mut groups: Vec<ReleaseGroup> = Vec::new();
-    for crate_cfg in crates {
-        let Some(release_cfg) = crate_cfg.release.as_ref() else {
-            continue;
-        };
-        if let Some(reason) =
-            anodizer_core::crate_scope::release_skipped_by_config(ctx, &crate_cfg.name)?
-        {
-            log.status(&reason);
-            record_release_skip(ctx, &crate_cfg.name);
-            continue;
-        }
-        let tag = resolve_release_tag(ctx, crate_cfg, release_cfg.tag.as_deref())?;
-        let repo = {
-            let scope = CrateScope::anchor(ctx, crate_cfg, &tag, &quiet);
-            resolve_release_repo(release_cfg, scope.token_type, &scope)?
-        };
-        let key = repo.map(|r| {
-            (
-                r.owner.to_ascii_lowercase(),
-                r.name.to_ascii_lowercase(),
-                tag.clone(),
-            )
-        });
-        match groups.iter_mut().find(|g| key.is_some() && g.key == key) {
-            Some(group) => group.siblings.push(crate_cfg.clone()),
-            None => groups.push(ReleaseGroup {
-                key,
-                owner: crate_cfg.clone(),
-                tag,
-                siblings: Vec::new(),
-            }),
-        }
-    }
-    Ok(groups)
-}
-
-/// Add the assets of each of `siblings` to `entries`, each read in its own
-/// crate's scope; an asset name already listed keeps its first entry.
-fn add_sibling_entries(
-    ctx: &mut Context,
-    log: &anodizer_core::log::StageLogger,
-    siblings: &[anodizer_core::config::CrateConfig],
-    owner: &str,
-    tag: &str,
-    dry_run: bool,
-    entries: &mut Vec<(std::path::PathBuf, Option<String>)>,
-) -> Result<()> {
-    let mut names: std::collections::HashSet<String> = entries
-        .iter()
-        .map(|(path, name)| crate::forge::asset_file_name(path, name.as_deref()))
-        .collect();
-    let quiet =
-        anodizer_core::log::StageLogger::new("release", anodizer_core::log::Verbosity::Quiet);
-    for sibling in siblings {
-        let Some(release_cfg) = sibling.release.as_ref() else {
-            continue;
-        };
-        log.status(&format!(
-            "crate '{}' shares the release {tag} of crate '{owner}'",
-            sibling.name
-        ));
-        let mut scope = CrateScope::anchor(ctx, sibling, tag, &quiet);
-        let ctx: &mut Context = &mut scope;
-        let include_meta =
-            resolve_release_flags(ctx, release_cfg, &sibling.name, tag)?.include_meta;
-        let own = assemble_artifact_entries(
-            ctx,
-            log,
-            sibling,
-            release_cfg,
-            release_cfg.ids.as_ref(),
-            release_cfg.exclude.as_ref(),
-            include_meta,
-            dry_run,
-        )?;
-        for (path, name) in own {
-            if names.insert(crate::forge::asset_file_name(&path, name.as_deref())) {
-                entries.push((path, name));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Record that `crate_name` has no release in this run, so the
 /// verify-release gate does not hunt for its assets.
-fn record_release_skip(ctx: &mut Context, crate_name: &str) {
+pub(crate) fn record_release_skip(ctx: &mut Context, crate_name: &str) {
     let skipped = &mut ctx.stage_outputs.release_skipped_crates;
     if !skipped.iter().any(|c| c == crate_name) {
         skipped.push(crate_name.to_string());
     }
+}
+
+/// Refresh the combined checksums and re-sign them, once per release, before
+/// its assets are listed: the refresh folds in the signatures and artifacts
+/// added after the checksum stage ran, and rewrites `checksums.txt`, so the
+/// signature the sign stage made certifies stale bytes until the re-sign. An
+/// uploaded `checksums.txt.sig` that does not match the uploaded
+/// `checksums.txt` fails verify-release's crypto gate. No-op on a dry run, or
+/// when checksum signing is not configured or its consumers are deselected.
+fn refresh_release_checksums(ctx: &mut Context, dry_run: bool) -> Result<()> {
+    anodizer_stage_checksum::refresh_combined_checksums(ctx, dry_run)?;
+    anodizer_stage_sign::resign_combined_checksums(ctx, dry_run)
 }
 
 /// Give the run's own `ReleaseURL` the URL of the first crate released, as
@@ -299,29 +208,27 @@ fn release_one_crate(
 
     let release_name = resolve_release_name(ctx, release_cfg, &crate_cfg.name)?;
 
-    let flags = resolve_release_flags(ctx, release_cfg, &crate_name, &tag)?;
-    let ids_filter = release_cfg.ids.as_ref();
-    let exclude_filter = release_cfg.exclude.as_ref();
+    let mut flags = resolve_release_flags(ctx, release_cfg, &crate_name, &tag)?;
 
-    let mut artifact_entries = assemble_artifact_entries(
+    refresh_release_checksums(ctx, dry_run)?;
+    let own = assemble_artifact_entries(
         ctx,
         log,
         crate_cfg,
         release_cfg,
-        ids_filter,
-        exclude_filter,
+        release_cfg.ids.as_ref(),
+        release_cfg.exclude.as_ref(),
         flags.include_meta,
-        dry_run,
     )?;
-    add_sibling_entries(
-        ctx,
-        log,
-        siblings,
-        &crate_name,
-        &tag,
-        dry_run,
-        &mut artifact_entries,
-    )?;
+    let mut crates = vec![CrateAssets {
+        crate_name: crate_name.clone(),
+        skip_upload: flags.skip_upload,
+        entries: own.entries,
+        rendered: own.rendered,
+    }];
+    crates.extend(sibling_assets(ctx, log, siblings, &crate_name, &tag)?);
+    let (artifact_entries, uploading) = merge_release_assets(log, &tag, crates)?;
+    flags.skip_upload = uploading.is_empty();
     let sharing: Vec<&str> = std::iter::once(crate_name.as_str())
         .chain(siblings.iter().map(|c| c.name.as_str()))
         .collect();
@@ -431,7 +338,7 @@ fn release_one_crate(
         }
         ctx.flush_run_record(None, &[]);
         for name in &sharing {
-            if !flags.skip_upload {
+            if uploading.iter().any(|u| u == name) {
                 populate_artifact_download_urls(
                     ctx,
                     name,

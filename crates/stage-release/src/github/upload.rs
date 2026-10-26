@@ -1152,6 +1152,22 @@ mod tests {
             "the terminal error names the reappearance; got: {msg}"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 21, "three full ladders");
+
+        // github.md quotes this error, for its own asset, tag and attempt count.
+        let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/github.md");
+        let quoted = page
+            .lines()
+            .find(|l| l.contains("asset reappeared after its delete and re-upload"))
+            .expect("github.md quotes the reappeared-asset error");
+        let expected = quoted
+            .trim_end_matches('…')
+            .replace("'myapp_1.2.3_linux_amd64.tar.gz'", "'app.tar.gz'")
+            .replace("'v1.2.3'", "'v1'")
+            .replace("after 10 attempts", "after 3 attempts");
+        assert!(
+            msg.starts_with(&expected),
+            "github.md quotes {quoted}; the upload returns {msg}"
+        );
     }
 
     /// `replace_existing_artifacts: false` deletes nothing: the first 422 on a

@@ -323,18 +323,14 @@ pub fn default_archive_name_template(ctx: &Context) -> String {
     }
 }
 
-/// Whether this run archives more than one crate — the archive stage's
-/// `work.len() > 1`, which decides both the default `name_template` and
-/// whether `ProjectName` is rebound to the per-crate name while a name is
-/// rendered.
+/// Whether more than one crate of the run's universe is archived, which
+/// decides both the default `name_template` and whether `ProjectName` is
+/// rebound to the per-crate name while a name is rendered
+/// ([`crate::config::Config::several_crates_produce`]: the `--crate`
+/// selection is not read).
 pub fn archives_more_than_one_crate(ctx: &Context) -> bool {
-    crate::archive_selection::archive_producing_crates(
-        &ctx.config,
-        &ctx.artifacts,
-        &ctx.options.selected_crates,
-    )
-    .len()
-        > 1
+    ctx.config
+        .several_crates_produce(|c| crate::archive_selection::produces_archives(c, &ctx.artifacts))
 }
 
 /// [`archives_more_than_one_crate`] answered from CONFIG alone.
@@ -345,13 +341,9 @@ pub fn archives_more_than_one_crate(ctx: &Context) -> bool {
 /// rehydrated from the preserved manifest) disagree about it. A derivation that
 /// must name one asset identically under both commands asks this instead.
 pub fn config_archives_more_than_one_crate(ctx: &Context) -> bool {
-    crate::archive_selection::archive_producing_crates(
-        &ctx.config,
-        &crate::artifact::ArtifactRegistry::new(),
-        &ctx.options.selected_crates,
-    )
-    .len()
-        > 1
+    let empty = crate::artifact::ArtifactRegistry::new();
+    ctx.config
+        .several_crates_produce(|c| crate::archive_selection::produces_archives(c, &empty))
 }
 
 /// The project-wide default archive format (`defaults.archives.formats[0]`,
@@ -965,5 +957,93 @@ mod tests {
         assert_eq!(binstall_pkg_fmt("tar.xz"), Some("txz"));
         assert_eq!(binstall_pkg_fmt("binary"), None);
         assert_eq!(binstall_pkg_fmt("none"), None);
+    }
+
+    /// A `--crate` run names its archive as the run of every crate does: two
+    /// crates with a binary each are named per crate whichever one is selected,
+    /// and a library crate beside one binary crate leaves the project name.
+    #[test]
+    fn the_per_crate_name_decision_does_not_read_the_crate_selection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let krate = |name: &str, bin: bool| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n"),
+            )
+            .unwrap();
+            let file = if bin { "main.rs" } else { "lib.rs" };
+            std::fs::write(dir.join("src").join(file), "").unwrap();
+            crate::config::CrateConfig {
+                name: name.to_string(),
+                path: dir.to_string_lossy().into_owned(),
+                ..Default::default()
+            }
+        };
+        for (crates, multi) in [
+            (vec![krate("core", true), krate("app", true)], true),
+            (vec![krate("lib", false), krate("cli", true)], false),
+        ] {
+            for selected in [vec![], vec![crates[1].name.clone()]] {
+                let config = Config {
+                    project_name: "demo".to_string(),
+                    crates: crates.clone(),
+                    ..Default::default()
+                };
+                let ctx = Context::new(
+                    config,
+                    ContextOptions {
+                        selected_crates: selected.clone(),
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(
+                    archives_more_than_one_crate(&ctx),
+                    multi,
+                    "selected {selected:?}"
+                );
+                assert_eq!(
+                    config_archives_more_than_one_crate(&ctx),
+                    multi,
+                    "selected {selected:?}"
+                );
+            }
+        }
+    }
+
+    /// Every stage that names an artifact after its crate (`ProjectName`
+    /// rebound to the crate's name) decides it over the universe through
+    /// `Config::several_crates_produce`, so no `--crate` run renames an asset.
+    #[test]
+    fn every_per_crate_name_decision_reads_the_universe_not_the_selection() {
+        let mut deciders = 0;
+        for source in crate::test_helpers::test_sources::production_corpus() {
+            for body in &source.bodies {
+                // A rebind to a crate's name, not the restore of the saved
+                // project name after the loop.
+                let rebinds = body.split(".set(\"ProjectName\", &").skip(1).any(|rest| {
+                    ![
+                        "original_project_name",
+                        "saved_project_name",
+                        "project_name)",
+                        "config.project_name",
+                    ]
+                    .iter()
+                    .any(|restore| rest.starts_with(restore))
+                });
+                if !rebinds && !body.contains("let multi_crate =") {
+                    continue;
+                }
+                deciders += 1;
+                assert!(
+                    body.contains("several_crates_produce(")
+                        || body.contains("archives_more_than_one_crate("),
+                    "{}: a per-crate name is not decided through several_crates_produce",
+                    source.path.display()
+                );
+            }
+        }
+        assert!(deciders >= 8, "read {deciders} per-crate name decisions");
     }
 }

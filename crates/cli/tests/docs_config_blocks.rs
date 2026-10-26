@@ -170,7 +170,7 @@ fn lay_out(dir: &Path, body: &str, served: &str) -> String {
 /// Run `anodizer check config` in `dir`; the error lines it printed when it
 /// refused the config.
 fn check_config(dir: &Path) -> Option<String> {
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(["check", "config"])
         .current_dir(dir)
         .env("NO_COLOR", "1")

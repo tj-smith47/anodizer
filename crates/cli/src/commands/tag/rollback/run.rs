@@ -211,7 +211,9 @@ pub(super) fn run_with_logger(
         };
         let winget_probe = |spec: &WingetProbeSpec| {
             anodizer_stage_publish::post_publish::winget::version_pr_blocking(
-                anodizer_core::github_host::GITHUB_API,
+                &anodizer_core::github_host::public_index_api_base(
+                    &anodizer_core::ProcessEnvSource,
+                ),
                 &spec.upstream,
                 &spec.package_id,
                 &spec.version,

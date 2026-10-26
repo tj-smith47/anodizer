@@ -3153,9 +3153,9 @@ fn test_include_meta_uploads_metadata_json_but_never_artifacts_json() {
         None,
         None,
         true,
-        true,
     )
-    .expect("assemble entries");
+    .expect("assemble entries")
+    .entries;
 
     let names: Vec<String> = entries
         .iter()
@@ -3439,9 +3439,9 @@ fn test_dry_run_with_templated_extra_files() {
         None,
         None,
         false,
-        false,
     )
-    .expect("assemble entries");
+    .expect("assemble entries")
+    .entries;
     let notes = dist.join("RELEASE-NOTES.md");
     assert!(
         entries

@@ -1080,11 +1080,12 @@ fn every_spawn_with_its_own_env_logs_through_the_child_env_redactor() {
     use crate::test_helpers::test_sources::production_corpus;
 
     // Functions returning a `Command` that already carries a non-literal env.
-    const BUILDERS: [&str; 6] = [
+    const BUILDERS: [&str; 7] = [
         "build_fetch_command",
         "build_npm_publish_command",
         "build_subprocess_command",
         "gh_command",
+        "reapply",
         "whitelisted",
         "whitelisted_with_env",
     ];

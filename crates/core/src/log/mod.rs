@@ -82,6 +82,8 @@ mod verbosity;
 #[cfg(test)]
 mod error_chain_tests;
 #[cfg(test)]
+mod error_once_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(feature = "test-helpers")]

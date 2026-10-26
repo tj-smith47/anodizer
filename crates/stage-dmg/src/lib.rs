@@ -379,7 +379,9 @@ impl Stage for DmgStage {
         // templates like `{{ ProjectName }}_{{ Arch }}` distinct per crate so
         // two crates' DMGs don't render the same filename and clobber each
         // other. The original value is restored after the loop.
-        let multi_crate = crates.len() > 1;
+        // Read over every crate, not the `--crate` selection, so a run of one
+        // crate names its installer as the run of all of them does.
+        let multi_crate = ctx.config.several_crates_produce(|c| c.dmgs.is_some());
         let original_project_name = ctx
             .template_vars()
             .get("ProjectName")

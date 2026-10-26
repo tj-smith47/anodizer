@@ -85,7 +85,7 @@ const TAG: &[&str] = &["tag"];
 fn run(dir: &Path, args: &[&str]) -> String {
     // A group of its own keeps anodizer off the terminal's foreground, where
     // a hook would run without its limit.
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")

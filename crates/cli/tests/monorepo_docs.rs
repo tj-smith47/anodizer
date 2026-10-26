@@ -117,7 +117,8 @@ fn inline_quotes(page: &str, prefix: &str) -> Vec<String> {
 fn the_lines_quoted_inline_in_the_monorepo_docs_are_what_a_release_prints() {
     let page = read_docs_page("advanced/monorepo.md");
     let repo = monorepo();
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+        .github_api_refused()
         .args(["release", "--dry-run", "--skip=build,sign,sbom,preflight"])
         .current_dir(repo.path())
         .env("NO_COLOR", "1")

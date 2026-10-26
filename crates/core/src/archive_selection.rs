@@ -1,6 +1,7 @@
 //! Which crates the archive stage will produce archives for.
 //!
-//! The archive stage's multi-vs-single decision (`work.len() > 1`) drives
+//! The archive stage's multi-vs-single decision (more than one crate of the
+//! universe [`produces_archives`], whatever the `--crate` selection) drives
 //! per-crate `ProjectName` rebinding and the default `name_template`
 //! selection, and name-deriving consumers (cargo-binstall `pkg_url`
 //! derivation, the remote installer) must reproduce the exact asset names
@@ -23,9 +24,7 @@ pub const ARCHIVABLE_KINDS: &[ArtifactKind] = &[
 
 /// The crates the archive stage will produce archives for this run: every
 /// [`Config::crate_universe`] crate that passes the `selected` scope filter
-/// (empty = all) and has something to archive — configured builds, a
-/// meta-archive, or already-registered archivable artifacts. `archives:
-/// false` excludes a crate outright.
+/// (empty = all) and [`produces_archives`].
 ///
 /// The builds / meta components are pure config, so they answer identically
 /// at any pipeline point; the registered-artifact component reflects
@@ -41,18 +40,25 @@ pub fn archive_producing_crates<'a>(
     config
         .selected_crates(selected)
         .into_iter()
-        .filter(|c| match &c.archives {
-            ArchivesConfig::Disabled => false,
-            ArchivesConfig::Configs(cfgs) => {
-                let has_builds = c.builds.as_ref().is_some_and(|b| !b.is_empty());
-                let has_meta_archive = cfgs.iter().any(|cfg| cfg.meta.unwrap_or(false));
-                let has_existing_artifacts = !artifacts
-                    .by_kinds_and_crate(ARCHIVABLE_KINDS, &c.name)
-                    .is_empty();
-                has_builds || has_meta_archive || has_existing_artifacts
-            }
-        })
+        .filter(|c| produces_archives(c, artifacts))
         .collect()
+}
+
+/// Whether the archive stage archives `krate`: its archives are not turned
+/// off, and it has a build (configured, or the default `--bin <crate>` build
+/// [`crate::build_plan::planned_builds`] gives a crate declaring that binary),
+/// a meta-archive, or archivable artifacts in `artifacts`.
+pub fn produces_archives(krate: &CrateConfig, artifacts: &ArtifactRegistry) -> bool {
+    match &krate.archives {
+        ArchivesConfig::Disabled => false,
+        ArchivesConfig::Configs(cfgs) => {
+            crate::build_plan::planned_builds(krate).is_some()
+                || cfgs.iter().any(|cfg| cfg.meta.unwrap_or(false))
+                || !artifacts
+                    .by_kinds_and_crate(ARCHIVABLE_KINDS, &krate.name)
+                    .is_empty()
+        }
+    }
 }
 
 /// The effective archive-config list for a crate: its configured list, or one

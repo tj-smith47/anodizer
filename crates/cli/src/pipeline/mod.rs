@@ -285,17 +285,10 @@ impl Pipeline {
                         ctx.populate_release_notes_var();
                     }
                 }
-                Err(e) => {
-                    // The message names the failing stage; the section header
-                    // already scopes it inside `::group::<name>`. A tool killed
-                    // at its limit already names the tool, the work and the key
-                    // that raises the limit, and the run's final error prints
-                    // that line, so it is not printed twice.
-                    if !anodizer_core::run::is_tool_timeout(&e) {
-                        log.error(&format!("{name} failed: {e:#}"));
-                    }
-                    return Err(e);
-                }
+                // The run's final error prints the failure with its causes
+                // (`main`), so it is not printed here as well; the stage's
+                // own header, and `::group::<name>` on CI, name the stage.
+                Err(e) => return Err(e),
             }
         }
 
@@ -648,8 +641,9 @@ mod tests {
             "skip row must flush before the next stage's output: {msgs:?}"
         );
 
-        // Skip → failing stage: the row still flushes before the failure
-        // line and is not swallowed by the early `?` return.
+        // Skip → failing stage: the row still flushes, and is not swallowed
+        // by the early return. The failure itself is left to the run's
+        // final error, so the pipeline logs no line of its own for it.
         let mut p = Pipeline::new();
         p.add(Box::new(NoopNamedStage("alpha")));
         p.add(Box::new(FailingGuardStage));
@@ -665,20 +659,18 @@ mod tests {
         ctx.with_log_capture(capture.clone());
         let _dist_guard = isolate_dist(&mut ctx);
         let log = ctx.logger("pipeline-test");
-        p.run(&mut ctx, &log)
+        let err = p
+            .run(&mut ctx, &log)
             .expect_err("failing stage must abort the pipeline");
         let msgs: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
-        let skip_idx = msgs
-            .iter()
-            .position(|m| m == "skipped = alpha")
-            .unwrap_or_else(|| panic!("consolidated skip row missing: {msgs:?}"));
-        let fail_idx = msgs
-            .iter()
-            .position(|m| m.starts_with("prepublish-guard failed:"))
-            .unwrap_or_else(|| panic!("failure line missing: {msgs:?}"));
         assert!(
-            skip_idx < fail_idx,
-            "skip row must flush before the failing stage's error line: {msgs:?}"
+            msgs.iter().any(|m| m == "skipped = alpha"),
+            "consolidated skip row missing: {msgs:?}"
+        );
+        let cause = format!("{err:#}");
+        assert!(
+            !msgs.iter().any(|m| m.contains(&cause)),
+            "the failure is printed once, by the run's final error: {msgs:?}"
         );
     }
 }

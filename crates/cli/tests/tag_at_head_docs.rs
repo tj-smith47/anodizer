@@ -114,7 +114,7 @@ fn run(dir: &Path, command: &str) -> (bool, Vec<String>) {
         .unwrap_or_else(|| panic!("not an anodizer command: {command}"))
         .split_whitespace()
         .collect();
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(&args)
         .current_dir(dir)
         .env("NO_COLOR", "1")

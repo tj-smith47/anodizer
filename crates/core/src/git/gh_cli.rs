@@ -63,15 +63,18 @@ impl GhCli {
         Self::with_program(Path::new("gh"), api)
     }
 
-    /// `program` as the gh for the host `api` names.
+    /// `program` as the gh for the host `api` names. The API base is read
+    /// through [`crate::github_host::api_base`], so with no `api` the
+    /// `ANODIZER_GITHUB_API_BASE` test hook points gh where it points every
+    /// other GitHub call.
     pub fn with_program(program: &Path, api: Option<&str>) -> Self {
-        let host = api
-            .and_then(gh_host_for_api)
-            .unwrap_or_else(|| crate::github_host::GITHUB_HOST.to_string());
         let urls = crate::config::GitHubUrlsConfig {
             api: api.map(str::to_string),
             ..Default::default()
         };
+        let resolved = crate::github_host::api_base(Some(&urls), &crate::ProcessEnvSource);
+        let host = gh_host_for_api(&resolved)
+            .unwrap_or_else(|| crate::github_host::GITHUB_HOST.to_string());
         Self {
             program: program.to_path_buf(),
             web: crate::github_host::web_base(Some(&urls)),

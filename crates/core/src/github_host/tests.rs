@@ -93,6 +93,11 @@ fn github_literals(text: &str) -> Vec<String> {
 /// An entry whose file is empty matches in every file.
 const NOT_A_HOST_ADDRESS: &[(&str, &str, &str)] = &[
     (
+        "crates/core/src/test_helpers/fake_tool.rs",
+        "${GH_HOST:-github.com}",
+        "the host a fake gh reads when GH_HOST is unset, as real gh does",
+    ),
+    (
         "",
         "github.com/tj-smith47/anodizer",
         "anodizer's own repository: the attribution, generated-file headers and feedback links",
@@ -248,4 +253,52 @@ fn the_public_index_base_ignores_the_config_and_reads_the_test_hook() {
     assert_eq!(public_index_api_base(&env), GITHUB_API);
     let env = crate::MapEnvSource::new().with("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1/");
     assert_eq!(public_index_api_base(&env), "http://127.0.0.1:1");
+}
+
+/// The calls in `text` that read the `GITHUB_API` const itself, each as
+/// written. Comments are left out first.
+fn github_api_const_reads(text: &str) -> Vec<String> {
+    use crate::test_helpers::test_sources::{cached_regex, without_comments};
+    let code = without_comments(text);
+    cached_regex(r"\bGITHUB_API\b")
+        .find_iter(&code)
+        .map(|m| m.as_str().to_string())
+        .collect()
+}
+
+/// A base read from the const skips the `ANODIZER_GITHUB_API_BASE` hook a
+/// test points at a loopback stub, so the call reaches api.github.com from
+/// a test run: every base goes through `api_base` or `public_index_api_base`.
+#[test]
+fn no_production_base_reads_the_github_api_const_past_its_resolver() {
+    use crate::test_helpers::test_sources::production_corpus;
+    let mut offenders = Vec::new();
+    for source in production_corpus() {
+        let path = source.path.display().to_string().replace('\\', "/");
+        let Some(start) = path.find("crates/") else {
+            continue;
+        };
+        let rel = &path[start..];
+        if rel == "crates/core/src/github_host.rs" {
+            continue;
+        }
+        if !github_api_const_reads(&source.text).is_empty() {
+            offenders.push(rel.to_string());
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "read the API base through github_host::api_base (the run's github_urls) or \
+         public_index_api_base (an index on github.com), never GITHUB_API: {offenders:#?}"
+    );
+}
+
+#[test]
+fn the_const_scan_reads_a_use_and_no_comment() {
+    let text = concat!(
+        "// GITHUB_API in a comment\n",
+        "fn f() { let a = anodizer_core::github_host::GITHUB_API; }\n",
+        "fn g() { let b = GITHUB_API_BASE; }\n",
+    );
+    assert_eq!(github_api_const_reads(text).len(), 1);
 }

@@ -63,7 +63,7 @@ fn commit_and_tag(repo: &Path, tags: &[&str], changed: &Path) {
 }
 
 fn anodizer(cwd: &Path, args: &[&str]) -> (bool, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
         .current_dir(cwd)
         .env("NO_COLOR", "1")
@@ -420,16 +420,17 @@ fn a_refused_lock_refresh_puts_back_every_rewritten_file_in_every_config_mode() 
             "per-crate" => &["tag", "--crate", name],
             _ => &["tag"],
         };
-        let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-            .args(args)
-            .current_dir(&repo)
-            .env("PATH", &path)
-            .env("NO_COLOR", "1")
-            .env_remove("GITHUB_TOKEN")
-            .env_remove("GITHUB_ACTIONS")
-            .env_remove("CI")
-            .output()
-            .unwrap();
+        let out =
+            anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+                .args(args)
+                .current_dir(&repo)
+                .env("PATH", &path)
+                .env("NO_COLOR", "1")
+                .env_remove("GITHUB_TOKEN")
+                .env_remove("GITHUB_ACTIONS")
+                .env_remove("CI")
+                .output()
+                .unwrap();
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -510,7 +511,7 @@ fn check_config_asks_cargo_for_a_ten_crate_workspace_at_most_once_per_crate_and_
             log.display()
         ),
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(["check", "config"])
         .current_dir(&repo)
         .env("CARGO", &wrapper)

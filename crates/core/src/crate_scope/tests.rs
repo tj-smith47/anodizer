@@ -2898,9 +2898,9 @@ fn every_per_crate_publishing_stage_reads_the_workspace_skip() {
     );
     assert!(
         body_of("stage-release/src/run.rs", "run").contains("plan_releases(")
-            && body_of("stage-release/src/run.rs", "plan_releases")
+            && body_of("stage-release/src/shared.rs", "plan_releases")
                 .contains("release_skipped_by_config("),
-        "stage-release/src/run.rs::run plans its releases through plan_releases, which reads each \
+        "stage-release/src/run.rs::run plans its releases through plan_releases (shared.rs), which reads each \
          crate's release skip through the one reader"
     );
     for (path, fn_name) in [

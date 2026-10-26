@@ -34,7 +34,7 @@ fn the_kill_line_quoted_in_the_hooks_docs_is_what_a_release_prints() {
 
     // A group of its own keeps anodizer off the terminal's foreground, where
     // a hook would run without its limit.
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(["release", "--snapshot", "--clean"])
         .current_dir(dir)
         .env("NO_COLOR", "1")

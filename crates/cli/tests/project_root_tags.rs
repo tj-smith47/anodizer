@@ -79,7 +79,8 @@ fn other_repo(dir: &Path) {
 /// `-f` naming `config` when given: whether it succeeded and its lines, each
 /// `\\` read as `/`.
 fn dry_run(cwd: &Path, config: Option<&Path>) -> (bool, Vec<String>) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anodizer"));
+    let mut cmd =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"));
     cmd.arg("--verbose");
     if let Some(config) = config {
         cmd.arg("-f").arg(config);
@@ -167,7 +168,7 @@ fn a_release_named_by_its_config_reads_the_tags_of_that_repository_from_any_cwd(
 /// `anodizer <args>` started in `cwd`: whether it succeeded, its stdout and
 /// its stderr, each `\\` read as `/`.
 fn anodizer(cwd: &Path, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
         .current_dir(cwd)
         .env("NO_COLOR", "1")

@@ -2914,7 +2914,7 @@ fn message_literals(src: &str) -> Vec<String> {
 /// happened to hold the defect among them.
 /// How many function bodies under `check/config/` build a message. Fixed
 /// so a rename or a move that empties the scan fails.
-const MESSAGE_BUILDING_BODIES: usize = 39;
+const MESSAGE_BUILDING_BODIES: usize = 40;
 
 #[test]
 fn no_check_config_message_carries_a_run_of_spaces() {
@@ -4844,5 +4844,76 @@ fn check_config_names_each_untagged_crate_whose_entry_gate_reads_the_version_onc
         if named == 1 {
             assert!(warnings[0].starts_with("crate 'core' has no release tag"));
         }
+    }
+}
+
+/// Crates that share one release (one repository, one tag) and set a
+/// release-level field differently are an error naming both crates and the
+/// field; their own upload settings, and crates under other tags or in
+/// other repositories, are not.
+#[test]
+fn crates_sharing_a_release_that_set_a_release_level_field_differently_are_refused() {
+    use anodizer_core::config::{ReleaseConfig, ScmRepoConfig};
+    let errors = |crates: Vec<(&str, &str, &str, ReleaseConfig)>| {
+        let crates = crates
+            .into_iter()
+            .map(|(name, template, repo, release)| CrateConfig {
+                release: Some(ReleaseConfig {
+                    github: Some(ScmRepoConfig {
+                        owner: "acme".to_string(),
+                        name: repo.to_string(),
+                        token: None,
+                    }),
+                    ..release
+                }),
+                ..make_crate(name, template, None)
+            })
+            .collect();
+        let mut errors = Vec::new();
+        check_shared_release_fields(&make_config(crates), &mut errors);
+        errors
+    };
+    let draft = || ReleaseConfig {
+        draft: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(
+        errors(vec![
+            ("core", "v{{ Version }}", "widget", ReleaseConfig::default()),
+            ("app", "v{{ Version }}", "widget", draft()),
+        ]),
+        vec![
+            "crates 'core' and 'app' share the release of tag 'v{{ Version }}', but their \
+             release blocks set release.draft differently; one release takes one value for \
+             each, so write the same in both (each crate keeps its own ids, exclude, \
+             extra_files, templated_extra_files, include_meta, skip_upload, skip)"
+                .to_string()
+        ]
+    );
+    let own = ReleaseConfig {
+        ids: Some(vec!["app".to_string()]),
+        skip_upload: Some(anodizer_core::config::StringOrBool::Bool(true)),
+        ..Default::default()
+    };
+    for crates in [
+        vec![
+            ("core", "v{{ Version }}", "widget", ReleaseConfig::default()),
+            ("app", "v{{ Version }}", "widget", own),
+        ],
+        vec![
+            (
+                "core",
+                "core-v{{ Version }}",
+                "widget",
+                ReleaseConfig::default(),
+            ),
+            ("app", "app-v{{ Version }}", "widget", draft()),
+        ],
+        vec![
+            ("core", "v{{ Version }}", "widget", ReleaseConfig::default()),
+            ("app", "v{{ Version }}", "gadget", draft()),
+        ],
+    ] {
+        assert!(errors(crates).is_empty());
     }
 }

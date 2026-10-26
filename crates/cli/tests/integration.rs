@@ -29,11 +29,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -46,11 +47,12 @@ crates:
 fn test_check_invalid_config() {
     let tmp = TempDir::new().unwrap();
     // No anodizer.yaml at all
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -73,11 +75,12 @@ totally_unknown_key: oops
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -108,11 +111,12 @@ signs:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -152,11 +156,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -175,11 +180,12 @@ fn test_init_generates_config() {
     create_test_project(tmp.path());
     init_git_repo(tmp.path());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .arg("init")
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .arg("init")
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -211,10 +217,11 @@ fn test_init_generates_config() {
 
 #[test]
 fn test_help_output() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .arg("--help")
+            .output()
+            .unwrap();
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -235,10 +242,11 @@ fn test_help_output() {
 
 #[test]
 fn test_version_output() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .arg("--version")
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .arg("--version")
+            .output()
+            .unwrap();
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -267,11 +275,12 @@ crates:
     .unwrap();
 
     // Use -f to point to the custom config
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["-f", config_path.to_str().unwrap(), "check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["-f", config_path.to_str().unwrap(), "check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -299,11 +308,12 @@ crates:
     .unwrap();
 
     // Use --config (long form) to point to the custom config
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["--config", config_path.to_str().unwrap(), "check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["--config", config_path.to_str().unwrap(), "check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -314,10 +324,11 @@ crates:
 
 #[test]
 fn test_check_with_config_flag_nonexistent() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["-f", "/tmp/does-not-exist-anodizer.yaml", "check", "config"])
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["-f", "/tmp/does-not-exist-anodizer.yaml", "check", "config"])
+            .output()
+            .unwrap();
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -330,10 +341,11 @@ fn test_check_with_config_flag_nonexistent() {
 
 #[test]
 fn test_release_help_shows_timeout_flag() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--help"])
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--help"])
+            .output()
+            .unwrap();
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -346,10 +358,11 @@ fn test_release_help_shows_timeout_flag() {
 
 #[test]
 fn test_build_help_shows_timeout_flag() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["build", "--help"])
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["build", "--help"])
+            .output()
+            .unwrap();
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -414,7 +427,7 @@ crates:
 /// polled: with `output()`, a hook left running would hold the inherited
 /// pipes open and make it wait.
 fn start_anodizer(dir: &Path, args: &[&str]) -> std::process::Child {
-    Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
         .current_dir(dir)
         .stdout(std::process::Stdio::null())
@@ -692,11 +705,12 @@ crates:
         "git",
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--snapshot", "--verbose"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--snapshot", "--verbose"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -727,10 +741,11 @@ fn test_man_renders_roff() {
     // subcommand dispatches; this asserts the rendering path actually emits
     // valid roff via clap_mangen, so a regression in clap/clap_mangen wiring
     // (not just parsing) is caught.
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .arg("man")
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .arg("man")
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -760,10 +775,11 @@ fn test_man_renders_roff() {
 
 #[test]
 fn test_completion_bash_produces_output() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["completion", "bash"])
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["completion", "bash"])
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -780,10 +796,11 @@ fn test_completion_bash_produces_output() {
 
 #[test]
 fn test_completion_zsh_produces_output() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["completion", "zsh"])
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["completion", "zsh"])
+            .output()
+            .unwrap();
 
     assert!(output.status.success(), "completion zsh should succeed");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -792,10 +809,11 @@ fn test_completion_zsh_produces_output() {
 
 #[test]
 fn test_healthcheck_succeeds() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .arg("healthcheck")
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .arg("healthcheck")
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -812,10 +830,11 @@ fn test_healthcheck_succeeds() {
 
 #[test]
 fn test_release_help_shows_new_flags() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--help"])
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--help"])
+            .output()
+            .unwrap();
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -843,10 +862,11 @@ fn test_release_help_shows_new_flags() {
 
 #[test]
 fn test_build_help_shows_new_flags() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["build", "--help"])
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["build", "--help"])
+            .output()
+            .unwrap();
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -877,11 +897,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--timeout", "notavalidtimeout"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--timeout", "notavalidtimeout"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1063,17 +1084,18 @@ fn test_e2e_snapshot_release_produces_artifacts() {
     let config = create_single_crate_snapshot_config(&host);
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -1164,17 +1186,18 @@ fn test_e2e_archive_records_bundled_license_readme_in_metadata() {
     let config = create_single_crate_snapshot_config(&host);
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -1273,7 +1296,7 @@ fn test_release_prepare_matches_explicit_skip() {
         ];
         args.extend_from_slice(extra_args);
 
-        Command::new(env!("CARGO_BIN_EXE_anodizer"))
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
             .args(&args)
             .current_dir(tmp)
             .output()
@@ -1360,17 +1383,18 @@ fn test_e2e_dry_run_no_side_effects() {
     let config = create_single_crate_snapshot_config(&host);
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--dry-run",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--dry-run",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -1433,13 +1457,14 @@ fn a_config_without_crates_sets_the_version_for_a_dry_run() {
             anodizer_core::test_helpers::git_test_ok(tmp.path(), &["add", "-A"]);
             anodizer_core::test_helpers::git_test_ok(tmp.path(), &["commit", "-m", "initial"]);
         }
-        let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-            .arg("release")
-            .args(flags)
-            .arg("--verbose")
-            .current_dir(tmp.path())
-            .output()
-            .unwrap();
+        let output =
+            anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+                .arg("release")
+                .args(flags)
+                .arg("--verbose")
+                .current_dir(tmp.path())
+                .output()
+                .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success(),
@@ -1534,11 +1559,12 @@ changelog:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -1560,11 +1586,12 @@ fn test_e2e_init_generates_parseable_yaml() {
     create_test_project(tmp.path());
     init_git_repo(tmp.path());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .arg("init")
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .arg("init")
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -1625,11 +1652,12 @@ fn test_e2e_init_generates_parseable_yaml() {
     init_git_repo(tmp2.path());
     create_config(tmp2.path(), &config_content);
 
-    let check_output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp2.path())
-        .output()
-        .unwrap();
+    let check_output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp2.path())
+            .output()
+            .unwrap();
 
     assert!(
         check_output.status.success(),
@@ -1658,11 +1686,12 @@ fn test_build_output_is_refused_before_compiling_when_two_builds_would_run() {
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["build", "--single-target", "--output", "picked"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["build", "--single-target", "--output", "picked"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !output.status.success(),
@@ -1699,11 +1728,12 @@ fn test_e2e_workspace_all_force_detects_crates() {
     create_config(tmp.path(), &config);
 
     // 1. Verify config is valid
-    let check_output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let check_output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         check_output.status.success(),
@@ -1712,22 +1742,23 @@ fn test_e2e_workspace_all_force_detects_crates() {
     );
 
     // 2. Run dry-run release with --all --force
-    let release_output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--dry-run",
-            "--all",
-            "--force",
-            // Show the per-crate skip detail at default verbosity so the
-            // crate-name assertions below can read it.
-            "--show-skipped",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let release_output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--dry-run",
+                "--all",
+                "--force",
+                // Show the per-crate skip detail at default verbosity so the
+                // crate-name assertions below can read it.
+                "--show-skipped",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&release_output.stderr);
     assert!(
@@ -1768,19 +1799,20 @@ fn test_e2e_workspace_snapshot_produces_artifacts() {
     let config = create_workspace_snapshot_config(&host);
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--all",
-            "--force",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--all",
+                "--force",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -1836,11 +1868,12 @@ fn test_e2e_init_workspace_generates_depends_on() {
     create_workspace_project(tmp.path());
     init_git_repo(tmp.path());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .arg("init")
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .arg("init")
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -1916,11 +1949,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -2017,23 +2051,24 @@ crates:
     git(&["commit", "-m", "modify core-lib only"]);
 
     // Run release with --all but WITHOUT --force, so change detection kicks in
-    let release_output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--dry-run",
-            "--snapshot",
-            "--all",
-            "--single-target",
-            // Show the per-crate skip detail at default verbosity so the
-            // crate-name assertions below can read it.
-            "--show-skipped",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let release_output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--dry-run",
+                "--snapshot",
+                "--all",
+                "--single-target",
+                // Show the per-crate skip detail at default verbosity so the
+                // crate-name assertions below can read it.
+                "--show-skipped",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&release_output.stderr);
     assert!(
@@ -2175,26 +2210,27 @@ crates:
     // the per-crate `[build] ... crate '<name>'` lines enumerate the selection.
     let subdir = tmp.path().join("crates/myapp");
     let config_path = tmp.path().join(".anodizer.yaml");
-    let release_output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--dry-run",
-            "--snapshot",
-            "--all",
-            "--single-target",
-            // Show the per-crate build-skip detail (these libs have no
-            // binary target) at default verbosity so the `crate '<name>'`
-            // selection assertions below can read it.
-            "--show-skipped",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-            "--config",
-        ])
-        .arg(&config_path)
-        .current_dir(&subdir)
-        .output()
-        .unwrap();
+    let release_output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--dry-run",
+                "--snapshot",
+                "--all",
+                "--single-target",
+                // Show the per-crate build-skip detail (these libs have no
+                // binary target) at default verbosity so the `crate '<name>'`
+                // selection assertions below can read it.
+                "--show-skipped",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+                "--config",
+            ])
+            .arg(&config_path)
+            .current_dir(&subdir)
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&release_output.stderr);
     assert!(
@@ -2241,11 +2277,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -2275,11 +2312,12 @@ crates: "this should be an array not a string"
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -2315,17 +2353,18 @@ crates:
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--dry-run",
-            "--skip=build,archive,checksum,release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--dry-run",
+                "--skip=build,archive,checksum,release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -2361,20 +2400,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--skip=brew",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--skip=brew",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -2411,20 +2451,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--skip=choco",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--skip=choco",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -2457,20 +2498,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--skip=cargo",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--skip=cargo",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     // See note on `test_skip_brew_rejected` for why this checks the exact
@@ -2507,20 +2549,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--skip=krew",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--skip=krew",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     // See note on `test_skip_brew_rejected` for why this checks the exact
@@ -2555,20 +2598,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--skip=homebrew",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--skip=homebrew",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     // Validation passing is the assertion: the well-known rejection phrase
@@ -2607,20 +2651,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--skip=chocolatey",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--skip=chocolatey",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     // Validation passing is the assertion (see note on
@@ -2654,20 +2699,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--skip=crates",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--skip=crates",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -2702,20 +2748,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--publishers=cargo,homebrew",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--publishers=cargo,homebrew",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -2748,20 +2795,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--publishers=bogusname",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--publishers=bogusname",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -2793,20 +2841,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--skip=bogusname",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--skip=bogusname",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -2840,20 +2889,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--skip=homebrew",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--skip=homebrew",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -2899,11 +2949,12 @@ crates:
     // Assert both: the selector is not flagged invalid AND the run reached
     // the post-gate dist stage (non-vacuous — a pre-gate abort would not
     // print the manifest error).
-    let publish_out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["publish", "--publishers=npm", "--dry-run"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let publish_out =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["publish", "--publishers=npm", "--dry-run"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     let publish_err = String::from_utf8_lossy(&publish_out.stderr);
     assert!(
         !publish_err.contains("invalid --publishers value"),
@@ -2919,11 +2970,12 @@ crates:
     // `check config --publishers=cargo` names a CONFIGURED publisher → passes
     // and reaches config validation (non-vacuous: "Config is valid." prints
     // only after the publisher check passes).
-    let check_ok = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config", "--publishers=cargo"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let check_ok =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config", "--publishers=cargo"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     let check_ok_err = String::from_utf8_lossy(&check_ok.stderr);
     assert!(
         check_ok.status.success(),
@@ -2938,11 +2990,12 @@ crates:
 
     // `check config --publishers=npm` names a KNOWN but UNCONFIGURED publisher
     // → rejected with the not-configured error (not the typo phrase).
-    let check_unconfigured = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config", "--publishers=npm"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let check_unconfigured =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config", "--publishers=npm"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     assert!(
         !check_unconfigured.status.success(),
         "check config --publishers=npm (unconfigured) should exit nonzero"
@@ -2955,11 +3008,12 @@ crates:
     );
 
     // A check-config typo keeps the loud invalid-value rejection + nonzero exit.
-    let check_typo = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config", "--publishers=bogusname"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let check_typo =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config", "--publishers=bogusname"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     assert!(
         !check_typo.status.success(),
         "check config --publishers=bogusname should exit nonzero"
@@ -2992,11 +3046,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["continue", "--publishers=bogusname", "--dry-run"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["continue", "--publishers=bogusname", "--dry-run"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -3029,11 +3084,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["continue", "--skip=nmp", "--dry-run"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["continue", "--skip=nmp", "--dry-run"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -3066,11 +3122,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["continue", "--skip=npm", "--dry-run"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["continue", "--skip=npm", "--dry-run"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -3100,20 +3157,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--publishers=blob,snapcraft-publish,docker,docker-sign,announce",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--publishers=blob,snapcraft-publish,docker,docker-sign,announce",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -3146,20 +3204,21 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--skip=blob,snapcraft-publish",
-            "--dry-run",
-            "--snapshot",
-            "--single-target",
-            "--clean",
-            "--timeout",
-            "30s",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--skip=blob,snapcraft-publish",
+                "--dry-run",
+                "--snapshot",
+                "--single-target",
+                "--clean",
+                "--timeout",
+                "30s",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -3187,11 +3246,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -3221,11 +3281,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -3285,18 +3346,19 @@ crates:
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--single-target",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "2m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--single-target",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "2m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -3322,11 +3384,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -3359,11 +3422,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -3389,11 +3453,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -3421,11 +3486,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -3452,11 +3518,12 @@ crates:
 "#,
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -3511,17 +3578,18 @@ crates:
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -3648,17 +3716,18 @@ crates:
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--dry-run",
-            "--skip=release,publish,docker,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--dry-run",
+                "--skip=release,publish,docker,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -3778,17 +3847,18 @@ crates:
     git(&["commit", "-m", "feat: implement second feature"]);
 
     // Run a snapshot release that includes the changelog stage
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--skip=release,publish,docker,sign,announce,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--skip=release,publish,docker,sign,announce,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -3946,11 +4016,12 @@ fn run_changelog_json(dir: &std::path::Path, range: Option<&str>) -> String {
         args.push(r);
     }
     args.extend(["--format", "json"]);
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(&args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(&args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
     assert!(
         output.status.success(),
         "changelog {:?} should succeed.\nstderr:\n{}",
@@ -3963,17 +4034,18 @@ fn run_changelog_json(dir: &std::path::Path, range: Option<&str>) -> String {
 /// Run `anodizer changelog <range> --snapshot --format release-notes` and
 /// return stdout.
 fn run_changelog_release_notes(dir: &std::path::Path, range: &str) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "changelog",
-            range,
-            "--snapshot",
-            "--format",
-            "release-notes",
-        ])
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "changelog",
+                range,
+                "--snapshot",
+                "--format",
+                "release-notes",
+            ])
+            .current_dir(dir)
+            .output()
+            .unwrap();
     assert!(
         output.status.success(),
         "changelog {range:?} should succeed.\nstderr:\n{}",
@@ -4030,11 +4102,12 @@ crates:
     git(&["add", "-A"]);
     git(&["commit", "-m", "initial"]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["changelog", "v9.9.9-does-not-exist..HEAD"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["changelog", "v9.9.9-does-not-exist..HEAD"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     assert!(
         !output.status.success(),
         "changelog with a nonexistent range start must fail, not emit an empty changelog.\nstdout:\n{}",
@@ -4056,11 +4129,12 @@ fn test_e2e_config_validation_round_trip() {
     init_git_repo(tmp.path());
 
     // Step 1: Generate config with `init`
-    let init_output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .arg("init")
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let init_output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .arg("init")
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         init_output.status.success(),
@@ -4116,11 +4190,12 @@ fn test_e2e_config_validation_round_trip() {
     create_config(tmp.path(), &modified_config);
 
     // Step 3: Validate with `check`
-    let check_output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let check_output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         check_output.status.success(),
@@ -4129,17 +4204,18 @@ fn test_e2e_config_validation_round_trip() {
     );
 
     // Step 4: Run `release --snapshot` with the modified config.
-    let build_output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let build_output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&build_output.stderr);
     assert!(
@@ -4177,22 +4253,23 @@ fn test_e2e_workspace_dependency_ordering() {
     let config = create_workspace_snapshot_config(&host);
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--dry-run",
-            "--all",
-            "--force",
-            // Show the per-crate skip detail at default verbosity so the
-            // crate-ordering assertions below can read it.
-            "--show-skipped",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--dry-run",
+                "--all",
+                "--force",
+                // Show the per-crate skip detail at default verbosity so the
+                // crate-ordering assertions below can read it.
+                "--show-skipped",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -4240,20 +4317,21 @@ fn test_e2e_skip_archive_and_checksum() {
     let config = create_single_crate_snapshot_config(&host);
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            // Show the consolidated pipeline skip row at default verbosity
-            // so the archive/checksum skip assertions below can read it.
-            "--show-skipped",
-            "--skip=archive,checksum,release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                // Show the consolidated pipeline skip row at default verbosity
+                // so the archive/checksum skip assertions below can read it.
+                "--show-skipped",
+                "--skip=archive,checksum,release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -4357,17 +4435,18 @@ crates:
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--dry-run",
-            "--skip=release,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--dry-run",
+                "--skip=release,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -4431,17 +4510,18 @@ crates:
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--dry-run",
-            "--skip=release,publish,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--dry-run",
+                "--skip=release,publish,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -4498,11 +4578,12 @@ crates:
     );
 
     // Verify config with format_overrides passes validation
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -4543,17 +4624,18 @@ crates:
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -4668,21 +4750,22 @@ crates:
     git(&["add", "-A"]);
     git(&["commit", "-m", "feat: dry-run test commit"]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--dry-run",
-            "--snapshot",
-            // Show the changelog skip detail at default verbosity so the
-            // changelog-stage assertion below can read it.
-            "--show-skipped",
-            "--skip=release,publish,docker,announce,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--dry-run",
+                "--snapshot",
+                // Show the changelog skip detail at default verbosity so the
+                // changelog-stage assertion below can read it.
+                "--show-skipped",
+                "--skip=release,publish,docker,announce,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -4851,24 +4934,25 @@ fn a_dry_run_of_every_stage_leaves_only_config_yaml_in_dist_in_every_config_mode
         let tmp = TempDir::new().unwrap();
         every_stage_fixture(tmp.path(), mode);
         fs::write(tmp.path().join("notes.tmpl"), "notes for {{ Version }}\n").unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-            .args([
-                "release",
-                "--dry-run",
-                "--timeout",
-                "5m",
-                "--release-notes-tmpl",
-                "notes.tmpl",
-            ])
-            .current_dir(tmp.path())
-            .env("GITHUB_TOKEN", "x")
-            .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
-            .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
-            .env("AWS_SECRET_ACCESS_KEY", "probe")
-            .env_remove("GH_TOKEN")
-            .env_remove("ANODIZER_GITHUB_TOKEN")
-            .output()
-            .unwrap();
+        let output =
+            anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+                .args([
+                    "release",
+                    "--dry-run",
+                    "--timeout",
+                    "5m",
+                    "--release-notes-tmpl",
+                    "notes.tmpl",
+                ])
+                .current_dir(tmp.path())
+                .env("GITHUB_TOKEN", "x")
+                .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
+                .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
+                .env("AWS_SECRET_ACCESS_KEY", "probe")
+                .env_remove("GH_TOKEN")
+                .env_remove("ANODIZER_GITHUB_TOKEN")
+                .output()
+                .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{mode}: dry run failed:\n{stderr}");
         for ran in [
@@ -4934,11 +5018,12 @@ crates:
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["-f", config_path.to_str().unwrap(), "check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["-f", config_path.to_str().unwrap(), "check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -4979,12 +5064,13 @@ homebrew_casks:
             ),
         )
         .unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-            .args(["check", "config"])
-            .current_dir(tmp.path())
-            .env_remove("RUST_LOG")
-            .output()
-            .unwrap();
+        let output =
+            anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+                .args(["check", "config"])
+                .current_dir(tmp.path())
+                .env_remove("RUST_LOG")
+                .output()
+                .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert!(
             output.status.success(),
@@ -5042,11 +5128,12 @@ fn test_e2e_init_yaml_structural_round_trip() {
     create_test_project(tmp.path());
     init_git_repo(tmp.path());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .arg("init")
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .arg("init")
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -5191,19 +5278,20 @@ crates:
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--all",
-            "--force",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--all",
+                "--force",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -5256,10 +5344,11 @@ crates:
 /// E2E #15: Healthcheck detects available tools and reports their versions.
 #[test]
 fn test_e2e_healthcheck_detects_tools() {
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .arg("healthcheck")
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .arg("healthcheck")
+            .output()
+            .unwrap();
 
     assert!(
         output.status.success(),
@@ -5356,17 +5445,18 @@ crates:
     git(&["add", "-A"]);
     git(&["commit", "-m", "feat: add header/footer test feature"]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--skip=release,publish,docker,sign,announce,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--skip=release,publish,docker,sign,announce,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -5489,18 +5579,19 @@ crates:
     git(&["add", "-A"]);
     git(&["commit", "-m", "feat: cross-axis smoke"]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "--strict",
-            "release",
-            "--snapshot",
-            "--skip=release,docker,sign,announce,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "--strict",
+                "release",
+                "--snapshot",
+                "--skip=release,docker,sign,announce,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -5648,17 +5739,18 @@ crates:
     git(&["add", "-A"]);
     git(&["commit", "-m", "fix: visible bugfix"]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--skip=release,publish,docker,sign,announce,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--skip=release,publish,docker,sign,announce,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -5713,17 +5805,18 @@ fn test_e2e_auto_snapshot_dirty_repo() {
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--auto-snapshot",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--auto-snapshot",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -5776,17 +5869,18 @@ crates:
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -5845,17 +5939,18 @@ crates:
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--dry-run",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--dry-run",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -5898,11 +5993,12 @@ tag_template = "v{{ .Version }}"
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["-f", config_path.to_str().unwrap(), "check", "config"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["-f", config_path.to_str().unwrap(), "check", "config"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -5949,17 +6045,18 @@ crates:
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--snapshot",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -6025,11 +6122,12 @@ crates:
     );
     create_config(tmp.path(), &config);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["build", "--timeout", "5m"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["build", "--timeout", "5m"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -6121,17 +6219,18 @@ crates:
         publish: true
 "#,
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "promote",
-            "--to",
-            "stable",
-            "--from-run",
-            "../../etc/passwd",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "promote",
+                "--to",
+                "stable",
+                "--from-run",
+                "../../etc/passwd",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -6166,12 +6265,13 @@ crates:
     tag_template: "v{{ .Version }}"
 "#,
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--simulate-failure", "cargo"])
-        .env_remove("ANODIZE_TEST_HARNESS")
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--simulate-failure", "cargo"])
+            .env_remove("ANODIZE_TEST_HARNESS")
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -6229,7 +6329,7 @@ crates:
     );
     init_git_repo(tmp.path());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let output = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args([
             "release",
             // This test checks the publish gate; without the skip the run
@@ -6305,7 +6405,7 @@ crates:
     );
     init_git_repo(tmp.path());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+    let output = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args([
             "release",
             "--simulate-failure",
@@ -6360,15 +6460,17 @@ crates:
     );
     init_git_repo(tmp.path());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release"])
-        .env_remove("CARGO_REGISTRY_TOKEN")
-        .env_remove("ANODIZER_GITHUB_TOKEN")
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_TOKEN")
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .registries_refused()
+            .args(["release"])
+            .env_remove("CARGO_REGISTRY_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -6416,11 +6518,12 @@ crates:
     tag_template: "v{{ .Version }}"
 "#,
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--allow-nondeterministic", "barevalue"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--allow-nondeterministic", "barevalue"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -6451,11 +6554,12 @@ crates:
     tag_template: "v{{ .Version }}"
 "#,
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--allow-nondeterministic", "foo="])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--allow-nondeterministic", "foo="])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -6487,16 +6591,17 @@ crates:
     tag_template: "v{{ .Version }}"
 "#,
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "--strict",
-            "release",
-            "--allow-nondeterministic",
-            "foo.rpm=tool-bug",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "--strict",
+                "release",
+                "--allow-nondeterministic",
+                "foo.rpm=tool-bug",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -6530,20 +6635,22 @@ fn test_release_skip_announce_still_writes_summary_json() {
 
     let summary_path = tmp.path().join("summary.json");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--snapshot",
-            "--dry-run",
-            "--skip=build,archive,checksum,docker,sign,nfpm,changelog,sbom,release,publish,announce",
-            "--summary-json",
-            summary_path.to_str().unwrap(),
-            "--timeout",
-            "2m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output = anodizer_core::test_helpers::network_guard::offline(env!(
+        "CARGO_BIN_EXE_anodizer"
+    ))
+    .args([
+        "release",
+        "--snapshot",
+        "--dry-run",
+        "--skip=build,archive,checksum,docker,sign,nfpm,changelog,sbom,release,publish,announce",
+        "--summary-json",
+        summary_path.to_str().unwrap(),
+        "--timeout",
+        "2m",
+    ])
+    .current_dir(tmp.path())
+    .output()
+    .unwrap();
 
     assert!(
         output.status.success(),
@@ -6581,11 +6688,12 @@ fn test_release_skip_announce_still_writes_summary_json() {
 #[test]
 fn test_release_allow_rerun_flag_is_rejected_as_unknown() {
     let tmp = TempDir::new().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--allow-rerun"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--allow-rerun"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     assert!(
         !output.status.success(),
@@ -6661,20 +6769,21 @@ fn test_release_workspace_dry_run_scopes_to_workspace() {
     create_two_workspace_project(tmp.path(), &host);
     init_git_repo(tmp.path());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--workspace",
-            "ws-a",
-            "--dry-run",
-            "--show-skipped",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--workspace",
+                "ws-a",
+                "--dry-run",
+                "--show-skipped",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -6703,19 +6812,20 @@ fn test_release_workspace_snapshot_scopes_to_workspace() {
     create_two_workspace_project(tmp.path(), &host);
     init_git_repo(tmp.path());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--workspace",
-            "ws-a",
-            "--snapshot",
-            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
-            "--timeout",
-            "5m",
-        ])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--workspace",
+                "ws-a",
+                "--snapshot",
+                "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+                "--timeout",
+                "5m",
+            ])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -6793,18 +6903,19 @@ workspaces:
     init_git_repo(tmp.path());
 
     for order in [["wa-app", "top-app"], ["top-app", "wa-app"]] {
-        let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-            .args([
-                "release",
-                "--dry-run",
-                "--crate",
-                order[0],
-                "--crate",
-                order[1],
-            ])
-            .current_dir(tmp.path())
-            .output()
-            .unwrap();
+        let output =
+            anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+                .args([
+                    "release",
+                    "--dry-run",
+                    "--crate",
+                    order[0],
+                    "--crate",
+                    order[1],
+                ])
+                .current_dir(tmp.path())
+                .output()
+                .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success(),
@@ -6869,11 +6980,12 @@ fn test_build_unknown_crate_hard_errors_naming_known_crates() {
     let tmp = TempDir::new().unwrap();
     create_workspaces_member_build_project(tmp.path());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["build", "--crate", "nope"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["build", "--crate", "nope"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !output.status.success(),
@@ -6896,11 +7008,12 @@ fn test_build_ws_member_crate_applies_workspace_inference() {
     let tmp = TempDir::new().unwrap();
     create_workspaces_member_build_project(tmp.path());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["build", "--crate", "member"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["build", "--crate", "member"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
@@ -6961,14 +7074,16 @@ crates:
         ),
     );
     init_git_repo(repo.path());
-    Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--verbose",
-            "--skip=build,archive,checksum,sign,publish,announce,changelog,sbom",
-        ])
-        .current_dir(repo.path())
-        .env_clear()
+    let mut cmd =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"));
+    cmd.args([
+        "release",
+        "--verbose",
+        "--skip=build,archive,checksum,sign,publish,announce,changelog,sbom",
+    ])
+    .current_dir(repo.path())
+    .env_clear();
+    cmd.reapply()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home)
         // The release reads the Cargo workspace through `$CARGO`; with HOME
@@ -7113,18 +7228,20 @@ fn dry_run_tagged_as_written(
     for tag in tags {
         anodizer_core::test_helpers::git_test_ok(dir, &["tag", tag]);
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "release",
-            "--dry-run",
-            "--skip=build,archive,checksum,sign,sbom,announce,verify-release",
-            // The seeded download URLs are reported at `-v`.
-            "--verbose",
-        ])
-        .env("GITHUB_TOKEN", "x")
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .github_api_refused()
+            .args([
+                "release",
+                "--dry-run",
+                "--skip=build,archive,checksum,sign,sbom,announce,verify-release",
+                // The seeded download URLs are reported at `-v`.
+                "--verbose",
+            ])
+            .env("GITHUB_TOKEN", "x")
+            .current_dir(dir)
+            .output()
+            .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     assert!(output.status.success(), "{mode}: dry run failed:\n{stderr}");
     stderr
@@ -7390,19 +7507,20 @@ fn a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed() 
         ];
         for args in runs {
             requests.lock().unwrap().clear();
-            let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-                .args(&args)
-                .env("PROBE_TOKEN", SECRET)
-                .env("UPLOAD_PROBE_SECRET", PASSWORD)
-                .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
-                .env("AWS_SECRET_ACCESS_KEY", "probe")
-                .env("GITHUB_TOKEN", "x")
-                .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
-                .env_remove("GH_TOKEN")
-                .env_remove("ANODIZER_GITHUB_TOKEN")
-                .current_dir(dir)
-                .output()
-                .unwrap();
+            let output =
+                anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+                    .args(&args)
+                    .env("PROBE_TOKEN", SECRET)
+                    .env("UPLOAD_PROBE_SECRET", PASSWORD)
+                    .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
+                    .env("AWS_SECRET_ACCESS_KEY", "probe")
+                    .env("GITHUB_TOKEN", "x")
+                    .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
+                    .env_remove("GH_TOKEN")
+                    .env_remove("ANODIZER_GITHUB_TOKEN")
+                    .current_dir(dir)
+                    .output()
+                    .unwrap();
             let text = format!(
                 "{}{}",
                 String::from_utf8_lossy(&output.stdout),
@@ -7721,7 +7839,8 @@ fn every_destination_renders_under_its_crates_tag_and_an_unrenderable_record_is_
         let rollback = ["tag", "rollback", "--no-push", "--force", "--verbose"];
         let run = |args: &[&str], token: bool| {
             requests.lock().unwrap().clear();
-            let mut cmd = Command::new(env!("CARGO_BIN_EXE_anodizer"));
+            let mut cmd =
+                anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"));
             cmd.args(args)
                 .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
                 .env("AWS_SECRET_ACCESS_KEY", "probe")
@@ -7918,15 +8037,16 @@ fn a_crate_name_gate_on_a_top_level_entry_uploads_the_crate_it_names_in_every_ru
             "--skip=sign,sbom,announce,verify-release,preflight,release",
             "--publishers=artifactory",
         ]);
-        let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-            .args(&args)
-            .env("GITHUB_TOKEN", "x")
-            .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
-            .env_remove("GH_TOKEN")
-            .env_remove("ANODIZER_GITHUB_TOKEN")
-            .current_dir(dir)
-            .output()
-            .unwrap();
+        let output =
+            anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+                .args(&args)
+                .env("GITHUB_TOKEN", "x")
+                .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
+                .env_remove("GH_TOKEN")
+                .env_remove("ANODIZER_GITHUB_TOKEN")
+                .current_dir(dir)
+                .output()
+                .unwrap();
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),

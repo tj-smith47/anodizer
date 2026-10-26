@@ -35,7 +35,6 @@
 
 use anodizer_core::DeterminismReport;
 use std::fs;
-use std::process::Command;
 use tempfile::TempDir;
 
 mod common;
@@ -68,20 +67,21 @@ fn cargo_package_stage_is_byte_stable_on_minimal_repo() {
     bootstrap_minimal_cargo_repo(repo, "anodizer-cargo-package-fixture");
 
     let report_path = repo.join("det.json");
-    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args([
-            "check",
-            "determinism",
-            "--runs",
-            "2",
-            "--stages",
-            "cargo-package",
-            "--report",
-        ])
-        .arg(&report_path)
-        .current_dir(repo)
-        .output()
-        .expect("invoking anodizer check determinism --stages=cargo-package");
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "check",
+                "determinism",
+                "--runs",
+                "2",
+                "--stages",
+                "cargo-package",
+                "--report",
+            ])
+            .arg(&report_path)
+            .current_dir(repo)
+            .output()
+            .expect("invoking anodizer check determinism --stages=cargo-package");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);

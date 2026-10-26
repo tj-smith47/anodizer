@@ -366,10 +366,14 @@ impl Stage for AttestStage {
             .map(|c| c.name.clone())
             .filter(|name| crate_has_artifacts(ctx, name))
             .collect();
-        // Per-crate output naming only kicks in when more than one crate
-        // contributes attestable output in the same invocation (workspace
-        // per-crate mode).
-        let multi_crate = crates.len() > 1;
+        // Per-crate output naming kicks in when more than one crate of the
+        // universe has output: a crate with a build, or with artifacts in the
+        // registry. The `--crate` selection is not read, so a run of one crate
+        // names its statement as the run of all of them does.
+        let multi_crate = ctx.config.several_crates_produce(|c| {
+            anodizer_core::build_plan::planned_builds(c).is_some()
+                || crate_has_artifacts(ctx, &c.name)
+        });
 
         let selected_desc = describe_selection(selected.as_deref());
 

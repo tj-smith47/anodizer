@@ -1427,6 +1427,105 @@ fn a_retouched_live_release_gets_only_the_assets_it_does_not_hold() {
     );
 }
 
+/// A re-run of `release` with no `--resume-release`, over a published
+/// release that holds one of its assets with the same bytes, uploads only
+/// the asset it lacks; one that holds a same-named asset with other bytes
+/// stops before any upload, naming that asset and no other.
+#[test]
+fn a_rerun_without_resume_uploads_only_what_the_live_release_lacks() {
+    for held_size in [16_u64, 99] {
+        let tmp = TempDir::new().expect("tempdir");
+        let held = write_artifact(tmp.path(), "demo.tar.gz", b"already-attached");
+        let missing = write_artifact(tmp.path(), "other.tar.gz", b"new-bytes");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let attached = asset_json(9, "demo.tar.gz", held_size);
+        let mut live: serde_json::Value =
+            serde_json::from_str(&release_json(addr, 77, false, "v1.2.3")).unwrap();
+        live["assets"] =
+            serde_json::json!([serde_json::from_str::<serde_json::Value>(&attached).unwrap()]);
+        let live = live.to_string();
+        let routes = vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/o/r/releases/tags/v1.2.3",
+                response: http_ok(live.clone()),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/o/r/releases/77",
+                response: http_ok(live.clone()),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "PATCH",
+                path_pattern: "/repos/o/r/releases/77",
+                response: http_ok(live.clone()),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/o/r/releases/77/assets?per_page=100&page=1",
+                response: http_ok(format!("[{attached}]")),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "POST",
+                path_pattern: "/upload/77?name=other.tar.gz",
+                response: http_201(asset_json(10, "other.tar.gz", 9)),
+                times: Some(1),
+            },
+        ];
+        let (_addr2, log) = spawn_scripted_responder_on(listener, |_| routes);
+        let ctx = build_ctx(addr);
+        let crate_cfg = build_crate_cfg();
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        let token = Some("test-token".to_string());
+        let artifacts = vec![
+            (held, Some("demo.tar.gz".to_string())),
+            (missing, Some("other.tar.gz".to_string())),
+        ];
+        let spec = GithubReleaseSpec {
+            tag: "v1.2.3",
+            name: "v1.2.3",
+            body: "release body",
+            mode: "keep-existing",
+            draft: false,
+            prerelease: false,
+            make_latest: &None,
+            target_commitish: &None,
+            discussion_category: &None,
+        };
+        let opts = base_opts();
+        assert!(!opts.resume_release && !opts.replace_existing_artifacts);
+        let result = run_backend(&rt, &ctx, &token, &crate_cfg, &spec, &opts, &artifacts);
+        let uploads: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.path.starts_with("/upload/"))
+            .map(|e| e.path.clone())
+            .collect();
+        if held_size == 16 {
+            result.expect("backend succeeds").expect("returns Some");
+            assert_eq!(uploads, ["/upload/77?name=other.tar.gz"]);
+        } else {
+            let err = format!(
+                "{:#}",
+                result.expect_err("other bytes under the name stop the run")
+            );
+            assert!(
+                err.contains(
+                    "already holds 1 asset (demo.tar.gz) with other bytes than this build"
+                ),
+                "{err}"
+            );
+            assert!(uploads.is_empty(), "nothing is uploaded: {uploads:?}");
+        }
+    }
+}
+
 /// A live release holding an asset of the same name with other bytes is not
 /// overwritten without `replace_existing_artifacts`: the upload fails naming
 /// the asset, so a second crate cannot replace the first crate's file.
