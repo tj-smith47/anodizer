@@ -55,8 +55,10 @@ pub(crate) fn run_git_in_envs(
         )
     })?;
     if !output.status.success() {
-        let stderr = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr));
-        let stdout = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stdout));
+        let stderr =
+            anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr), args);
+        let stdout =
+            anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stdout), args);
         anyhow::bail!(
             "{}: git {} failed ({})\nstderr: {}\nstdout: {}",
             label,
@@ -113,8 +115,10 @@ fn run_bounded(
     })?;
     if !output.status.success() {
         let output = redact_output_token(output, secret);
-        let stderr = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr));
-        let stdout = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stdout));
+        let stderr =
+            anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr), args);
+        let stdout =
+            anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stdout), args);
         let joined = redact_str(&anodizer_core::git::shown_git_args(args), secret);
         anyhow::bail!(
             "{}: {} {} failed ({})\nstderr: {}\nstdout: {}",
@@ -152,8 +156,10 @@ pub(crate) fn run_git_in_redacted(
         })?;
     if !output.status.success() {
         let output = redact_output_token(output, secret);
-        let stderr = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr));
-        let stdout = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stdout));
+        let stderr =
+            anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr), args);
+        let stdout =
+            anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stdout), args);
         let joined = redact_str(&anodizer_core::git::shown_git_args(args), secret);
         anyhow::bail!(
             "{}: git {} failed ({})\nstderr: {}\nstdout: {}",

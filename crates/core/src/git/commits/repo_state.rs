@@ -327,7 +327,7 @@ pub fn path_state_in(cwd: &Path, rel: &str) -> Result<PathState> {
             "{}",
             crate::redact::redact_process_env(&format!(
                 "git check-ignore {rel} failed: {}",
-                crate::git::shown_git_text(String::from_utf8_lossy(&ignored.stderr).trim())
+                crate::git::shown_git_text(String::from_utf8_lossy(&ignored.stderr).trim(), &[rel])
             ))
         ),
     }
@@ -350,9 +350,10 @@ const COMMITTED_ONLY_WHEN_TRACKED: &str = "Cargo.lock";
 /// | ignored | no, a verbose line says git ignores it |
 /// | untracked, not ignored | yes, except a `Cargo.lock`, which a verbose line says the repository does not track |
 ///
-/// A file that differed from `HEAD` when the writeback first wrote it
-/// ([`crate::git::recorded_over_uncommitted_edits`]) stops the commit before
-/// anything is staged: the commit would carry the operator's own edits.
+/// A file that differed from `HEAD` when the writeback first wrote it, or
+/// that changed after the writeback last wrote it
+/// ([`crate::git::edits_the_run_did_not_make`]), stops the commit before
+/// anything is staged: the commit would carry edits the run did not make.
 ///
 /// Each file is recorded in the writeback guard before it is staged
 /// ([`crate::git::record_before_write`]), so a failed commit gives its index
@@ -401,16 +402,26 @@ pub fn stage_and_commit_in(
         return Ok(false);
     }
     let kept_paths: Vec<std::path::PathBuf> = kept.iter().map(|f| cwd.join(f)).collect();
-    let edited = crate::git::recorded_over_uncommitted_edits(&kept_paths);
-    if !edited.is_empty() {
-        let mut names: Vec<String> = edited
-            .iter()
-            .map(|p| crate::path_util::display_resolved(p))
-            .collect();
-        names.sort();
+    let foreign = crate::git::edits_the_run_did_not_make(&kept_paths);
+    if !foreign.is_empty() {
+        let mut groups: Vec<String> = Vec::new();
+        for how in [
+            crate::git::ForeignEdit::BeforeTheWriteback,
+            crate::git::ForeignEdit::AfterTheWrite,
+        ] {
+            let mut names: Vec<String> = foreign
+                .iter()
+                .filter(|(_, h)| *h == how)
+                .map(|(p, _)| crate::path_util::display_resolved(p))
+                .collect();
+            if !names.is_empty() {
+                names.sort();
+                groups.push(format!("{} {how}", names.join(", ")));
+            }
+        }
         return Err(crate::error_class::deterministic_msg(format!(
-            "the bump commit would carry edits the run did not make: {} held uncommitted changes before the version writeback; commit or stash them, then run again",
-            names.join(", ")
+            "the bump commit would carry edits the run did not make: {}; commit or stash them, then run again",
+            groups.join("; ")
         )));
     }
     let specs: Vec<String> = kept.iter().map(crate::git::literal_pathspec).collect();
@@ -448,9 +459,9 @@ fn bump_commit_git(cwd: &Path, args: &[&str], files: &[&str]) -> Result<()> {
     if output.status.success() {
         return Ok(());
     }
-    let stderr = crate::git::shown_git_text(String::from_utf8_lossy(&output.stderr).trim());
+    let stderr = crate::git::shown_git_text(String::from_utf8_lossy(&output.stderr).trim(), args);
     let detail = if stderr.is_empty() {
-        crate::git::shown_git_text(String::from_utf8_lossy(&output.stdout).trim())
+        crate::git::shown_git_text(String::from_utf8_lossy(&output.stdout).trim(), args)
     } else {
         stderr
     };
@@ -487,6 +498,7 @@ pub fn log_subjects_for_range(
     rel_path: &str,
     expand_squash_merges: bool,
 ) -> Result<Vec<String>> {
+    let spec = crate::git::literal_pathspec(rel_path);
     let out = crate::git::git_command()
         .arg("-C")
         .arg(workspace_root)
@@ -497,7 +509,7 @@ pub fn log_subjects_for_range(
             "--pretty=format:%B%x00",
             range,
             "--",
-            &crate::git::literal_pathspec(rel_path),
+            &spec,
         ])
         .recorded_output()?;
     if !out.status.success() {
@@ -505,7 +517,7 @@ pub fn log_subjects_for_range(
         // is a legitimate "no commits" outcome. Any other fatal (e.g. an
         // empty pathspec) must propagate — swallowing it made `bump`
         // preview Skip on repos whose crate lives at the workspace root.
-        let stderr = crate::git::shown_git_text(&String::from_utf8_lossy(&out.stderr));
+        let stderr = crate::git::shown_git_text(&String::from_utf8_lossy(&out.stderr), &[&spec]);
         let missing_range = stderr.contains("unknown revision")
             || stderr.contains("bad revision")
             || stderr.contains("does not have any commits yet");

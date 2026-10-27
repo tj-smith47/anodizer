@@ -85,6 +85,7 @@ pub fn changelog_regenerated_recorded_in(
     changelog_rel_path: &str,
 ) -> Result<bool> {
     let marker = changelog_regenerated_marker(crate_name, version);
+    let spec = crate::git::literal_pathspec(changelog_rel_path);
     let out = crate::git::git_command()
         .arg("-C")
         .arg(workspace_root)
@@ -96,11 +97,11 @@ pub fn changelog_regenerated_recorded_in(
             "--pretty=format:%B",
             "--",
         ])
-        .arg(crate::git::literal_pathspec(changelog_rel_path))
+        .arg(&spec)
         .recorded_output()
         .context("failed to invoke git log for the changelog provenance marker")?;
     if !out.status.success() {
-        let stderr = crate::git::shown_git_text(&String::from_utf8_lossy(&out.stderr));
+        let stderr = crate::git::shown_git_text(&String::from_utf8_lossy(&out.stderr), &[&spec]);
         // A repo with no commits yet trivially records no marker.
         if stderr.contains("does not have any commits yet") {
             return Ok(false);

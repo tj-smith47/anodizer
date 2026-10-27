@@ -743,181 +743,41 @@ mod tests {
     type ScanSource = (String, String, Vec<String>, Vec<String>);
 
     /// Whether the code at `at` in `text` (comments and literals emptied)
-    /// runs only on a real run: it sits in the branch of an `if` that a dry
-    /// run does not take (`if !ctx.is_dry_run() { … }`, the `else` of
-    /// `if dry_run { … }`), or after an `if ctx.is_dry_run() { … }` in the
-    /// same block whose branch leaves it (`return`, `bail!`, `continue`,
-    /// `break`). A gate that only logs, a `continue` in a loop the code is
-    /// not in, and a `dry_run` value never tested protect nothing.
-    fn behind_dry_run_gate(text: &str, at: usize) -> bool {
-        use crate::test_helpers::test_sources::cached_regex;
-        let bytes = text.as_bytes();
-        let gate = cached_regex(
-            r"(!\s*)?(?:\b[A-Za-z_][A-Za-z0-9_]*\s*(?:\(\s*\))?\s*\.\s*)*(?:\bis_dry_run\s*\(\s*\)|\bdry_run\b)",
-        );
-        // The `}` closing the `{` at `open`.
-        let close_of = |open: usize| {
-            let mut depth = 0usize;
-            for (i, &c) in bytes.iter().enumerate().skip(open) {
-                match c {
-                    b'{' => depth += 1,
-                    b'}' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return i;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            bytes.len()
+    /// does not write on a dry run: it sits behind a dry-run gate
+    /// ([`behind_gate`] over [`DRY_RUN_GATE`]); or in the arguments of a
+    /// writeback plan pass ([`PLAN_PASS_CALL`]), which runs while
+    /// `git::planning()` holds and which
+    /// `every_writeback_plan_pass_writes_nothing` holds to recording each
+    /// file and writing none; or in a local closure that the body names
+    /// only at such places.
+    ///
+    /// [`behind_gate`]: crate::test_helpers::file_writes::behind_gate
+    /// [`DRY_RUN_GATE`]: crate::test_helpers::file_writes::DRY_RUN_GATE
+    /// [`PLAN_PASS_CALL`]: crate::test_helpers::file_writes::PLAN_PASS_CALL
+    fn dry_gated(text: &str, at: usize) -> bool {
+        use crate::test_helpers::file_writes::{
+            DRY_RUN_GATE, PLAN_PASS_CALL, behind_gate, call_spans, closure_references,
+            local_closures,
         };
-        // The `{` of the innermost block holding `pos`.
-        let open_of = |pos: usize| {
-            let mut depth = 0usize;
-            for i in (0..pos).rev() {
-                match bytes[i] {
-                    b'}' => depth += 1,
-                    b'{' if depth == 0 => return Some(i),
-                    b'{' => depth -= 1,
-                    _ => {}
-                }
-            }
-            None
-        };
-        // A name bound to the gate (`let write = !ctx.is_dry_run();`), with
-        // whether it holds on a real run.
-        let aliases: Vec<(String, bool)> = cached_regex(
-            r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*bool\s*)?=\s*([^;]*);",
-        )
-        .captures_iter(text)
-        .filter_map(|c| {
-            let value = gate
-                .captures(&c[2])
-                .filter(|g| g.get(0).unwrap().as_str() == c[2].trim())?;
-            Some((c[1].to_string(), value.get(1).is_some()))
-        })
-        .collect();
-        for m in cached_regex(r"\bif\b").find_iter(text) {
-            // The condition runs to the first `{` outside brackets.
-            let mut depth = 0usize;
-            let Some(then_open) = (m.end()..bytes.len()).find(|&i| {
-                match bytes[i] {
-                    b'(' | b'[' => depth += 1,
-                    b')' | b']' => depth = depth.saturating_sub(1),
-                    b'{' if depth == 0 => return true,
-                    _ => {}
-                }
-                false
-            }) else {
-                continue;
-            };
-            let cond = &text[m.end()..then_open];
-            if cond.trim_start().starts_with("let ") {
-                continue;
-            }
-            // Each term as whether it holds on a real run (`!dry_run`).
-            let mut terms: Vec<bool> = gate
-                .captures_iter(cond)
-                .map(|c| c.get(1).is_some())
-                .collect();
-            for (name, real) in &aliases {
-                terms.extend(
-                    cached_regex(format!(r"(!\s*)?\b{name}\b"))
-                        .captures_iter(cond)
-                        .map(|c| c.get(1).is_some() != *real),
-                );
-            }
-            if terms.is_empty() {
-                continue;
-            }
-            let then_close = close_of(then_open);
-            // The `else` arms after the first branch, `else if` included, as
-            // the span from the first `else` to the end of the chain.
-            let mut end = then_close;
-            let mut else_open = None;
-            while let Some(e) = cached_regex(r"^\s*else\b").find(&text[end + 1..]) {
-                else_open.get_or_insert(end + 1 + e.end());
-                let Some(open) = text[end + 1 + e.end()..].find('{') else {
-                    break;
-                };
-                end = close_of(end + 1 + e.end() + open);
-            }
-            let inside = |open: usize, close: usize| open < at && at < close;
-            // `if !dry … { here }`: no `||` lets a dry run in.
-            if terms.iter().all(|&negated| negated) && !cond.contains("||") {
-                if inside(then_open, then_close) {
-                    return true;
-                }
-                continue;
-            }
-            if terms.iter().any(|&negated| negated) || cond.contains("&&") {
-                continue;
-            }
-            // `if dry … { … } else { here }`, or a branch that leaves
-            // before `here` in the block the `if` sits in.
-            if else_open.is_some_and(|o| inside(o, end)) {
+        fn gated(text: &str, at: usize, depth: usize) -> bool {
+            if behind_gate(text, at, DRY_RUN_GATE)
+                || call_spans(text, PLAN_PASS_CALL)
+                    .iter()
+                    .any(|&(from, to)| from <= at && at < to)
+            {
                 return true;
             }
-            // Only a leave at the branch's own top level always runs: one
-            // inside a nested block (`if quiet { return; }`) may not.
-            let leaves = cached_regex(r"\b(?:return|continue|break)\b|\bbail!")
-                .find_iter(&text[then_open + 1..then_close])
-                .any(|l| {
-                    let before = &bytes[then_open + 1..then_open + 1 + l.start()];
-                    let opened = before.iter().filter(|&&c| c == b'{').count();
-                    let closed = before.iter().filter(|&&c| c == b'}').count();
-                    opened == closed
-                });
-            let block = open_of(m.start());
-            if leaves && at > end && block.is_none_or(|b| at < close_of(b)) {
-                return true;
-            }
-        }
-        // `match dry { true => …, false => { here } }`: the arm a real run
-        // takes, a block or an expression up to the `,` that ends it.
-        for m in cached_regex(r"\bmatch\b").find_iter(text) {
-            let Some(open) = text[m.end()..].find('{').map(|i| m.end() + i) else {
-                continue;
-            };
-            let Some(g) = gate.captures(&text[m.end()..open]) else {
-                continue;
-            };
-            if g.get(0).unwrap().as_str() != text[m.end()..open].trim() {
-                continue;
-            }
-            let real = if g.get(1).is_some() { "true" } else { "false" };
-            let close = close_of(open);
-            // With only the dry arm written, `_ =>` is the arm a real run
-            // takes.
-            let Some(arm) = cached_regex(format!(r"\b{real}\s*=>\s*"))
-                .find(&text[open..close])
-                .or_else(|| cached_regex(r"(?:^|[^A-Za-z0-9_])_\s*=>\s*").find(&text[open..close]))
-                .map(|a| open + a.end())
+            let Some((name, bound, open, close)) = local_closures(text)
+                .into_iter()
+                .filter(|&(_, _, open, close)| open <= at && at < close)
+                .min_by_key(|&(_, _, open, close)| close - open)
             else {
-                continue;
+                return false;
             };
-            let arm_end = if bytes[arm] == b'{' {
-                close_of(arm)
-            } else {
-                let mut depth = 0usize;
-                (arm..close)
-                    .find(|&i| {
-                        match bytes[i] {
-                            b'(' | b'[' | b'{' => depth += 1,
-                            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-                            b',' if depth == 0 => return true,
-                            _ => {}
-                        }
-                        false
-                    })
-                    .unwrap_or(close)
-            };
-            if arm <= at && at < arm_end {
-                return true;
-            }
+            let named = closure_references(text, &name, bound, (open, close));
+            depth < 8 && !named.is_empty() && named.iter().all(|&n| gated(text, n, depth + 1))
         }
-        false
+        gated(text, at, 0)
     }
 
     /// The bodies that write a file (`fs::write`, `File::create`,
@@ -926,7 +786,7 @@ mod tests {
     /// `OpenOptions` / `File::options` open for writing, chained or bound to a
     /// name first, or a call of a listed write primitive) where a dry run reaches the write: neither the body nor
     /// every body that calls it, at any depth, puts it behind a dry-run gate
-    /// ([`behind_dry_run_gate`]). Each as (path, impl owner, function), with
+    /// ([`dry_gated`]). Each as (path, impl owner, function), with
     /// the listed entries that name no such body.
     fn ungated_writers(
         sources: &[ScanSource],
@@ -1053,8 +913,7 @@ mod tests {
                 .peekable();
             callers.peek().is_some()
                 && callers.all(|(c, at)| {
-                    at.iter()
-                        .all(|&at| behind_dry_run_gate(&bodies[c].text, at))
+                    at.iter().all(|&at| dry_gated(&bodies[c].text, at))
                         || gated(c, bodies, &mut seen.clone())
                 })
         }
@@ -1074,7 +933,7 @@ mod tests {
                 matched.extend(listed.iter().map(|e| (e.0, e.1, e.2)));
                 continue;
             }
-            if b.writes.iter().all(|&at| behind_dry_run_gate(&b.text, at))
+            if b.writes.iter().all(|&at| dry_gated(&b.text, at))
                 || gated(k, &bodies, &mut Default::default())
             {
                 continue;
@@ -1131,6 +990,154 @@ mod tests {
             stale.is_empty(),
             "these listed bodies write nothing or are gated; remove them: {stale:?}"
         );
+    }
+
+    /// The writeback plan pass: a write is accepted when it cannot run while
+    /// `git::planning()` holds, and a call there runs only when it can.
+    fn plan_scan(
+        sources: &[(String, String, Vec<String>)],
+    ) -> crate::test_helpers::file_writes::WritebackScan {
+        use crate::test_helpers::file_writes::{
+            PLAN_PASS_CALL, PLANNING_GATE, WritebackPass, behind_gate, writeback_scan,
+        };
+        writeback_scan(
+            sources,
+            &WritebackPass {
+                root: PLAN_PASS_CALL,
+                accepted: &|text, at| behind_gate(text, at, PLANNING_GATE),
+                runs: &|text, at| !behind_gate(text, at, PLANNING_GATE),
+            },
+            &[],
+        )
+    }
+
+    /// A dry run of `tag` and `bump --commit` runs the version writeback as
+    /// a plan pass, which [`dry_gated`] reads as writing nothing: every
+    /// file write the pass reaches goes through `git::write_recorded` /
+    /// `write_recorded_with`, which record the file and write nothing while
+    /// `git::planning()` holds, or runs only when it does not hold.
+    #[test]
+    fn every_writeback_plan_pass_writes_nothing() {
+        let sources: Vec<(String, String, Vec<String>)> =
+            crate::test_helpers::test_sources::production_corpus()
+                .iter()
+                .filter_map(|s| {
+                    let path = crate::path_util::slash_display(&s.path);
+                    let rel = path
+                        .rfind("crates/")
+                        .map_or(path.clone(), |i| path[i + "crates/".len()..].to_string());
+                    (!rel.contains("/src/test_helpers/") && !rel.starts_with("xtask/"))
+                        .then(|| (rel, s.text.clone(), s.bodies.clone()))
+                })
+                .collect();
+        let scan = plan_scan(&sources);
+        assert!(
+            scan.bare.is_empty(),
+            "a writeback plan pass reaches a file write that runs while git::planning() \
+             holds, so a dry run writes it; write it through git::write_recorded or \
+             git::write_recorded_with, or put it behind `if !git::planning()`:\n{}",
+            scan.bare.join("\n")
+        );
+        // single crate, the repository-level bump, lockstep, per-crate, bump.
+        assert!(scan.roots >= 5, "{} plan passes read", scan.roots);
+        for expected in [
+            "cli/src/commands/bump/cargo_edit.rs apply_plan",
+            "cli/src/commands/changelog_sync.rs persist_update",
+            "core/src/version_files.rs",
+            "stage-build/src/version_sync.rs",
+            "cli/src/commands/tag/mod.rs refresh_cargo_lock",
+            "core/src/git/commits/repo_state.rs stage_and_commit_in",
+        ] {
+            assert!(
+                scan.read.iter().any(|r| r.starts_with(expected)),
+                "the plan scan never reached {expected}: {:#?}",
+                scan.read
+            );
+        }
+    }
+
+    /// The plan-pass scan and the dry-run scan read a writeback closure both
+    /// ways.
+    #[test]
+    fn a_plan_pass_closure_is_read_by_where_it_runs() {
+        use crate::test_helpers::test_sources::{function_bodies, item_initializers};
+        let run = |closure: &str, guard: &str| {
+            format!(
+                "pub fn run(root: &Path, dry_run: bool, log: &L) -> Result<()> {{\n    \
+                 let write = |log: &L| -> Result<()> {{\n        {closure}\n        helper(root)?;\n        Ok(())\n    }};\n    \
+                 refuse_writes_over_edits(root, dry_run, false, log, &write)?;\n    {guard}\n    Ok(())\n}}\n"
+            )
+        };
+        let gated_guard =
+            "if !dry_run {\n        guard_the_writeback(root, || write(log))?;\n    }";
+        let helper_recorded =
+            "fn helper(p: &Path) -> Result<()> {\n    git::write_recorded(p, b)?;\n    Ok(())\n}\n";
+        let scans = |text: &str| {
+            let whole = format!("{text}{helper_recorded}");
+            let dry = ungated_writers(
+                &[(
+                    "cli/src/a.rs".to_string(),
+                    whole.clone(),
+                    function_bodies(&whole),
+                    item_initializers(&whole),
+                )],
+                &[],
+                &[],
+            )
+            .0;
+            let plan = plan_scan(&[(
+                "cli/src/a.rs".to_string(),
+                whole.clone(),
+                function_bodies(&whole),
+            )]);
+            (
+                dry.into_iter().map(|b| b.2).collect::<Vec<_>>(),
+                plan.bare,
+                plan.roots,
+            )
+        };
+        let run_bare = vec!["run".to_string()];
+        let plan_bare = vec!["cli/src/a.rs run".to_string()];
+        // A raw write in the closure: the real run is gated, so only the plan
+        // pass finds it, and it does.
+        let leak = run(
+            "std::fs::create_dir_all(root.join(\"PLAN_LEAK\"))?;",
+            gated_guard,
+        );
+        assert_eq!(scans(&leak), (vec![], plan_bare.clone(), 1));
+        // A recorded write, and a raw one behind `!planning()`, are accepted.
+        for closure in [
+            "git::write_recorded(&root.join(\"x\"), b)?;",
+            "if !git::planning() {\n            std::fs::create_dir_all(root.join(\"d\"))?;\n        }",
+            "if git::planning() {\n            return Ok(());\n        }\n        std::fs::write(root.join(\"x\"), b)?;",
+        ] {
+            assert_eq!(
+                scans(&run(closure, gated_guard)),
+                (vec![], vec![], 1),
+                "{closure}"
+            );
+        }
+        // A callee whose raw write only a dry-run gate holds back writes
+        // during the plan pass, which passes `dry_run` false.
+        let dry_only = "fn helper(dry_run: bool, p: &Path) -> Result<()> {\n    if dry_run {\n        return Ok(());\n    }\n    std::fs::write(p, b)?;\n    Ok(())\n}\n";
+        let text = run("", gated_guard).replace("helper(root)?;", "helper(false, root)?;");
+        let whole = format!("{text}{dry_only}");
+        let plan = plan_scan(&[(
+            "cli/src/a.rs".to_string(),
+            whole.clone(),
+            function_bodies(&whole),
+        )]);
+        assert_eq!(plan.bare, ["cli/src/a.rs helper"]);
+        // The real run outside a dry-run gate reaches the raw write on a dry
+        // run, and the dry-run scan finds it.
+        let ungated = run(
+            "std::fs::create_dir_all(root.join(\"PLAN_LEAK\"))?;",
+            "guard_the_writeback(root, || write(log))?;",
+        );
+        assert_eq!(scans(&ungated), (run_bare, plan_bare, 1));
+        // A closure the body never names runs nowhere.
+        let unnamed = "pub fn run(root: &Path) {\n    let write = |log: &L| {\n        std::fs::write(root, b);\n    };\n}\n";
+        assert_eq!(scans(unnamed).0, vec!["run".to_string()]);
     }
 
     /// The write scan reads both ways.

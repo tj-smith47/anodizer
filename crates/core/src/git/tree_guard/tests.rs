@@ -253,7 +253,8 @@ fn the_index_reader_keeps_every_stage_and_the_intent_to_add_flag() {
 
 #[test]
 #[serial(tree_guard)]
-fn a_file_recorded_over_uncommitted_edits_is_named_and_a_clean_or_new_one_is_not() {
+fn a_commit_of_a_file_edited_before_or_after_the_writeback_is_named_and_a_clean_or_new_one_is_not()
+{
     let tmp = repo();
     let dir = tmp.path();
     std::fs::write(dir.join("a.txt"), "unstaged edit\n").unwrap();
@@ -278,16 +279,55 @@ fn a_file_recorded_over_uncommitted_edits_is_named_and_a_clean_or_new_one_is_not
     );
     // `[v]/c.txt` is clean; a glob read of it would see the edit in v/c.txt.
     std::fs::write(dir.join("v/c.txt"), "edit\n").unwrap();
+    std::fs::write(dir.join("ita.txt"), "draft\n").unwrap();
+    git_test_ok(dir, &["add", "-N", "ita.txt"]);
+    std::fs::write(dir.join("added.txt"), "draft\n").unwrap();
+    git_test_ok(dir, &["add", "added.txt"]);
+    std::fs::write(dir.join("later.txt"), "l0\n").unwrap();
+    git_test_ok(dir, &["add", "later.txt"]);
+    git_test_ok(dir, &["commit", "-q", "-m", "l", "--", "later.txt"]);
+    let files = [
+        "a.txt",
+        "b.txt",
+        "[v]/c.txt",
+        "new.txt",
+        "ita.txt",
+        "added.txt",
+        "later.txt",
+    ];
     let guard = TreeGuard::take(dir);
-    for f in ["a.txt", "b.txt", "[v]/c.txt", "new.txt"] {
+    for f in files {
         write_recorded(&dir.join(f), "bumped\n").unwrap();
     }
-    let paths: Vec<PathBuf> = ["a.txt", "b.txt", "[v]/c.txt", "new.txt"]
-        .iter()
-        .map(|f| dir.join(f))
-        .collect();
-    let edited = recorded_over_uncommitted_edits(&paths);
-    assert_eq!(edited, vec![dir.join("a.txt"), dir.join("b.txt")]);
+    // Something else writes after the writeback did.
+    std::fs::write(dir.join("later.txt"), "bumped\nand an edit\n").unwrap();
+    let paths: Vec<PathBuf> = files.iter().map(|f| dir.join(f)).collect();
+    let abs = |f: &str| std::path::absolute(dir.join(f)).unwrap();
+    assert_eq!(
+        edits_the_run_did_not_make(&paths),
+        vec![
+            (abs("a.txt"), ForeignEdit::BeforeTheWriteback),
+            (abs("b.txt"), ForeignEdit::BeforeTheWriteback),
+            (abs("ita.txt"), ForeignEdit::BeforeTheWriteback),
+            (abs("added.txt"), ForeignEdit::BeforeTheWriteback),
+            (abs("later.txt"), ForeignEdit::AfterTheWrite),
+        ]
+    );
+    // The put-back leaves the later change where it is and gives every
+    // other file its bytes back.
+    let outcome = guard.put_back();
+    assert_eq!(read(&dir.join("later.txt")), "bumped\nand an edit\n");
+    assert!(
+        outcome
+            .left
+            .iter()
+            .any(|(p, why)| p == &abs("later.txt")
+                && why.starts_with("changed after the run wrote it")),
+        "{outcome:?}"
+    );
+    assert_eq!(read(&dir.join("a.txt")), "unstaged edit\n");
+    assert_eq!(read(&dir.join("ita.txt")), "draft\n");
+    assert!(!dir.join("new.txt").exists());
     drop(guard);
 }
 
@@ -299,233 +339,21 @@ const NOT_A_WRITEBACK_WRITE: &[(&str, &str, &str)] = &[(
     "creates the parent directory of a changelog it then writes through write_recorded; a put-back removes the file, and git reports no change for the empty directory left",
 )];
 
-/// One production function for the writeback scan.
-struct ScanBody {
-    path: String,
-    krate: String,
-    /// The workspace crates its file names (`anodizer_x`).
-    names_crates: std::collections::BTreeSet<String>,
-    name: String,
-    /// Comments and literals emptied.
-    text: String,
-}
-
-/// The text between the `(` that ends at `open` and its matching `)`.
-fn call_span(text: &str, open: usize) -> (usize, usize) {
-    let mut depth = 0usize;
-    for (i, c) in text[open..].char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return (open + 1, open + i);
-                }
-            }
-            _ => {}
-        }
-    }
-    (open + 1, text.len())
-}
-
-/// The body of a closure bound by `let <name> = |…| … { … }` in `text`,
-/// from after its opening brace to its closing one.
-fn local_closure_span(text: &str, name: &str) -> Option<(usize, usize)> {
-    use crate::test_helpers::test_sources::cached_regex;
-    let bind = cached_regex(format!(
-        r"\blet\s+(?:mut\s+)?{}\s*(?::[^=]*)?=\s*(?:move\s*)?\|",
-        regex::escape(name)
-    ));
-    let m = bind.find(text)?;
-    let open = m.end() + text[m.end()..].find('{')?;
-    let mut depth = 0usize;
-    for (i, c) in text[open..].char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((open + 1, open + i));
-                }
-            }
-            _ => {}
-        }
-    }
-    Some((open + 1, text.len()))
-}
-
-/// Whether the write at `at` sits in the closure of a `write_recorded_with(`
-/// call and writes the path the closure is handed.
-fn inside_recorded_write(text: &str, at: usize) -> bool {
-    use crate::test_helpers::test_sources::cached_regex;
-    let call = cached_regex(r"\bwrite_recorded_with\s*\(");
-    let param = cached_regex(r"\|\s*&?([a-z_][a-z0-9_]*)\s*(?::[^|]*)?\|");
-    call.find_iter(&text[..at]).any(|m| {
-        let (from, to) = call_span(text, m.end() - 1);
-        if !(from..to).contains(&at) {
-            return false;
-        }
-        let Some(p) = param.captures(&text[from..to]) else {
-            return false;
-        };
-        let arg = text[at..].split_once('(').map_or("", |(_, rest)| rest);
-        let arg = arg.trim_start().trim_start_matches('&').trim_start();
-        arg.strip_prefix(&p[1])
-            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
-    })
-}
-
-/// What the writeback scan found: each in-process write a writeback
-/// reaches outside the guard (`<path> <function>`), the listed entries that
-/// name no such write, the recorded writes read, and the functions read.
-struct WritebackScan {
-    bare: Vec<String>,
-    stale: Vec<String>,
-    recorded: usize,
-    read: Vec<String>,
-}
-
-/// Read every closure handed to `guard_the_writeback(` and every function
-/// it reaches through a call by name (a free function or a `Type::f` path
-/// call, in its own crate or one its file names), and report each file
-/// write ([`file_write_offsets`], a call of a [`WRITE_PRIMITIVES`] entry)
-/// that is not a `write_recorded(` or the closure of a
-/// `write_recorded_with(` writing the path it is handed.
-///
-/// [`file_write_offsets`]: crate::test_helpers::file_writes::file_write_offsets
-/// [`WRITE_PRIMITIVES`]: crate::test_helpers::file_writes::WRITE_PRIMITIVES
-fn writeback_scan(
+/// The real writeback: every write it reaches records its file first.
+fn guarded_scan(
     sources: &[(String, String, Vec<String>)],
     allowed: &[(&str, &str, &str)],
-) -> WritebackScan {
-    use crate::test_helpers::file_writes::{WRITE_PRIMITIVES, file_write_offsets};
-    use crate::test_helpers::test_sources::{cached_regex, without_comments_or_literals};
-    use std::collections::BTreeSet;
-    const RECORDED: &[&str] = &["write_recorded", "write_recorded_with"];
-    let mut bodies = Vec::new();
-    for (path, whole, raw) in sources {
-        let krate = path.split('/').next().unwrap_or_default().to_string();
-        let names_crates: BTreeSet<String> = cached_regex(r"\banodizer_([a-z0-9_]+)")
-            .captures_iter(whole)
-            .map(|c| c[1].replace('_', "-"))
-            .collect();
-        for raw in raw {
-            let text = without_comments_or_literals(raw);
-            let Some(name) = cached_regex(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
-                .captures(&text)
-                .map(|c| c[1].to_string())
-            else {
-                continue;
-            };
-            bodies.push(ScanBody {
-                path: path.clone(),
-                krate: krate.clone(),
-                names_crates: names_crates.clone(),
-                name,
-                text,
-            });
-        }
-    }
-    let is_primitive = |b: &ScanBody| {
-        WRITE_PRIMITIVES
-            .iter()
-            .any(|(suffix, _, name, _)| b.path.ends_with(suffix) && b.name == *name)
-    };
-    let primitive_call = cached_regex(format!(
-        r"(?:^|[^.\w])({})\s*\(",
-        WRITE_PRIMITIVES
-            .iter()
-            .map(|p| p.2)
-            .filter(|n| !RECORDED.contains(n))
-            .collect::<Vec<_>>()
-            .join("|")
-    ));
-    let call = cached_regex(r"(?:^|[^.\w])([a-z_][a-z0-9_]*)\s*(?:::<[^>]*>)?\s*\(");
-    let root = cached_regex(r"\bguard_the_writeback\s*\(");
-    // (body, code start, code end) still to read.
-    let mut queue: Vec<(usize, usize, usize)> = Vec::new();
-    for (k, b) in bodies.iter().enumerate() {
-        if b.name == "guard_the_writeback" {
-            continue;
-        }
-        for m in root.find_iter(&b.text) {
-            let (from, to) = call_span(&b.text, m.end() - 1);
-            queue.push((k, from, to));
-        }
-    }
-    let mut seen: BTreeSet<usize> = BTreeSet::new();
-    let mut seen_closures: BTreeSet<(usize, usize)> = BTreeSet::new();
-    let mut scan = WritebackScan {
-        bare: Vec::new(),
-        stale: Vec::new(),
-        recorded: 0,
-        read: Vec::new(),
-    };
-    let mut matched = BTreeSet::new();
-    while let Some((k, from, to)) = queue.pop() {
-        let b = &bodies[k];
-        let code = &b.text[..to];
-        scan.read.push(format!("{} {}", b.path, b.name));
-        scan.recorded += RECORDED
-            .iter()
-            .chain(&["record_before_write"])
-            .map(|r| {
-                cached_regex(format!(r"\b{r}\s*\("))
-                    .find_iter(&code[from..])
-                    .count()
-            })
-            .sum::<usize>();
-        let mut writes = file_write_offsets(code, from);
-        writes.extend(
-            primitive_call
-                .captures_iter(&code[from..])
-                .map(|c| from + c.get(1).map_or(0, |m| m.start())),
-        );
-        if writes.iter().any(|&at| !inside_recorded_write(code, at)) {
-            match allowed
-                .iter()
-                .find(|(suffix, name, _)| b.path.ends_with(suffix) && b.name == *name)
-            {
-                Some(entry) => {
-                    matched.insert((entry.0, entry.1));
-                }
-                None => scan.bare.push(format!("{} {}", b.path, b.name)),
-            }
-        }
-        for c in call.captures_iter(&code[from..]) {
-            let name = &c[1];
-            // A closure bound in the same body shadows a function of its
-            // name; its body is read as part of the writeback.
-            if let Some(span) = local_closure_span(&b.text, name) {
-                if seen_closures.insert((k, span.0)) {
-                    queue.push((k, span.0, span.1));
-                }
-                continue;
-            }
-            for (j, callee) in bodies.iter().enumerate() {
-                let reaches = callee.krate == b.krate || b.names_crates.contains(&callee.krate);
-                let guard_own = callee.path.ends_with("core/src/git/tree_guard.rs")
-                    && RECORDED.contains(&callee.name.as_str());
-                if callee.name == name
-                    && reaches
-                    && !is_primitive(callee)
-                    && !guard_own
-                    && seen.insert(j)
-                {
-                    let start = callee.text.find('{').unwrap_or(callee.text.len());
-                    queue.push((j, start, callee.text.len()));
-                }
-            }
-        }
-    }
-    scan.stale = allowed
-        .iter()
-        .filter(|e| !matched.contains(&(e.0, e.1)))
-        .map(|e| format!("{} {}", e.0, e.1))
-        .collect();
-    scan.read.sort();
-    scan.read.dedup();
-    scan
+) -> crate::test_helpers::file_writes::WritebackScan {
+    use crate::test_helpers::file_writes::{GUARDED_WRITEBACK_CALL, WritebackPass, writeback_scan};
+    writeback_scan(
+        sources,
+        &WritebackPass {
+            root: GUARDED_WRITEBACK_CALL,
+            accepted: &|_, _| false,
+            runs: &|_, _| true,
+        },
+        allowed,
+    )
 }
 
 /// Every file a version writeback writes in process is written through
@@ -548,7 +376,7 @@ fn every_writeback_write_is_recorded_before_it_writes() {
                     .then(|| (rel, s.text.clone(), s.bodies.clone()))
             })
             .collect();
-    let scan = writeback_scan(&sources, NOT_A_WRITEBACK_WRITE);
+    let scan = guarded_scan(&sources, NOT_A_WRITEBACK_WRITE);
     assert!(
         scan.bare.is_empty(),
         "a version writeback writes a file the guard cannot put back; write it through \
@@ -587,7 +415,7 @@ fn the_writeback_scan_follows_the_guarded_closure_and_tells_a_recorded_write_fro
         )
     };
     let scan_of = |root: &str, helper: &str| {
-        writeback_scan(
+        guarded_scan(
             &[
                 source("cli/src/a.rs", "", &[root]),
                 source("cli/src/b.rs", "", &[helper]),
@@ -656,7 +484,7 @@ fn the_writeback_scan_follows_the_guarded_closure_and_tells_a_recorded_write_fro
         let run = format!(
             "fn run() {{ let write = |log: &L| -> Result<()> {{ {closure} Ok(()) }}; guard_the_writeback(root, || write(log))?; }}"
         );
-        let scan = writeback_scan(
+        let scan = guarded_scan(
             &[
                 source("cli/src/a.rs", "", &[&run]),
                 source(
@@ -670,7 +498,7 @@ fn the_writeback_scan_follows_the_guarded_closure_and_tells_a_recorded_write_fro
         let want: &[&str] = if bare { &["cli/src/a.rs run"] } else { &[] };
         assert_eq!(scan.bare, want, "{closure}");
     }
-    let scan = writeback_scan(
+    let scan = guarded_scan(
         &[
             source("cli/src/a.rs", "", &[root]),
             source(
@@ -682,7 +510,7 @@ fn the_writeback_scan_follows_the_guarded_closure_and_tells_a_recorded_write_fro
         &[("cli/src/b.rs", "helper", "a reason")],
     );
     assert!(scan.bare.is_empty() && scan.stale.is_empty());
-    let scan = writeback_scan(
+    let scan = guarded_scan(
         &[source("cli/src/a.rs", "", &[root])],
         &[("cli/src/b.rs", "helper", "a reason")],
     );
@@ -722,11 +550,11 @@ fn every_porcelain_code_reads_as_its_edit_state() {
         ("DU", Some(Unmerged)),
         ("AA", Some(Unmerged)),
         ("UU", Some(Unmerged)),
-        ("A ", None),
-        ("AM", None),
-        ("AT", None),
-        ("AD", None),
-        (" A", None),
+        ("A ", Some(NewlyStaged)),
+        ("AM", Some(NewlyStaged)),
+        ("AT", Some(NewlyStaged)),
+        ("AD", Some(NewlyStaged)),
+        (" A", Some(IntentToAdd)),
         ("??", None),
         ("!!", None),
         ("  ", None),
@@ -751,10 +579,14 @@ fn a_plan_pass_writes_nothing_and_names_each_edited_file_with_its_state() {
     std::fs::write(dir.join("c.txt"), "staged\n").unwrap();
     git_test_ok(dir, &["add", "c.txt"]);
     std::fs::write(dir.join("c.txt"), "and unstaged\n").unwrap();
+    std::fs::write(dir.join("d.txt"), "draft\n").unwrap();
+    git_test_ok(dir, &["add", "-N", "d.txt"]);
+    std::fs::write(dir.join("e.txt"), "draft\n").unwrap();
+    git_test_ok(dir, &["add", "e.txt"]);
     let index_before = git_test_stdout(dir, &["ls-files", "-s"]);
     let (result, edits) = TreeGuard::plan(dir, || -> anyhow::Result<()> {
         assert!(planning());
-        for f in ["a.txt", "b.txt", "c.txt", "new.txt"] {
+        for f in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "new.txt"] {
             write_recorded(&dir.join(f), "bumped\n")?;
         }
         Ok(())
@@ -773,6 +605,8 @@ fn a_plan_pass_writes_nothing_and_names_each_edited_file_with_its_state() {
             (abs("a.txt"), EditState::Unstaged),
             (abs("b.txt"), EditState::Staged),
             (abs("c.txt"), EditState::StagedAndUnstaged),
+            (abs("d.txt"), EditState::IntentToAdd),
+            (abs("e.txt"), EditState::NewlyStaged),
         ]
     );
     let refusal = uncommitted_edits_refusal(&edits).unwrap();
@@ -780,10 +614,12 @@ fn a_plan_pass_writes_nothing_and_names_each_edited_file_with_its_state() {
     assert_eq!(
         refusal,
         format!(
-            "the version writeback would write over uncommitted changes, so nothing was written: {} (unstaged), {} (staged), {} (staged and unstaged); commit or stash them, then run again",
+            "the version writeback would write over uncommitted changes, so nothing was written: {} (unstaged), {} (staged), {} (staged and unstaged), {} (intent-to-add), {} (newly staged); commit or stash them, then run again",
             shown("a.txt"),
             shown("b.txt"),
-            shown("c.txt")
+            shown("c.txt"),
+            shown("d.txt"),
+            shown("e.txt")
         )
     );
     assert_eq!(uncommitted_edits_refusal(&[]), None);

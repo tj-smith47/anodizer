@@ -57,23 +57,35 @@ are tagged together and never drift from the manifest. See
 ### Uncommitted edits in a file the bump writes
 
 Before the version writeback writes anything, `anodizer tag` and
-`anodizer bump --commit` check every file it would write: the manifests, the
-`Cargo.lock`, the enrolled `version_files` and the changelog. When one of
-them holds uncommitted changes, the bump commit would carry them, so the run
-stops, writes nothing and names each file with the state git reports for it
-(`staged`, `unstaged`, `staged and unstaged`, or `unmerged: a merge
-conflict`):
+`anodizer bump --commit` check every file it would write.
+`anodizer tag` writes the manifests, the `Cargo.lock`, the enrolled `version_files` and, with `--changelog`, the changelog.
+`anodizer bump --commit` writes the manifests, the `Cargo.lock` and, with `--changelog`, the changelog; it rewrites no `version_files`.
+When one of those files holds uncommitted changes, the bump commit would
+carry them, so the run stops, writes nothing and names each file with the
+state git reports for it (`staged`, `unstaged`, `staged and unstaged`,
+`intent-to-add`, `newly staged`, or `unmerged: a merge conflict`):
 
 ```text
        Error the version writeback would write over uncommitted changes, so nothing was written: Cargo.toml (unstaged); commit or stash them, then run again
 ```
 
+A file the writeback wrote and something else changed before the bump
+commit (a hook, a `cargo` on `PATH`, an editor) stops the run the same way,
+and that change is left in the file.
+
 A dry run (`anodizer tag --dry-run`, `anodizer bump --commit --dry-run`)
-warns with the same text, goes on with the preview, and repeats the warning
-as it ends:
+warns with the refusal the real run would stop on first, goes on with the
+preview, and repeats the warning as it ends:
 
 ```text
      Warning would stop: the version writeback would write over uncommitted changes, so nothing was written: Cargo.toml (unstaged); commit or stash them, then run again
+```
+
+Without `--allow-dirty`, `anodizer bump` stops on any uncommitted change
+before it reads the writeback, so its dry run warns with that refusal:
+
+```text
+     Warning would stop: working tree has uncommitted changes — commit them or pass --allow-dirty
 ```
 
 `bump --allow-dirty` lets the run start on a dirty tree, but it does not

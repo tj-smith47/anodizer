@@ -38,10 +38,31 @@ struct Entry {
     /// How the file differed from `HEAD` when it was recorded, so a commit
     /// of it would carry edits the writeback did not make.
     edited: Option<EditState>,
+    /// The bytes the writeback's last write left in the file, so a change
+    /// made after it (a hook, a tool, the operator) is told from its own.
+    written: Option<Vec<u8>>,
 }
 
-/// How a file `HEAD` holds differs from it before the writeback writes it,
-/// read from its two-letter `git status --porcelain` code.
+/// An edit a bump commit would carry that the run did not make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForeignEdit {
+    /// The file differed from `HEAD` when the writeback first recorded it.
+    BeforeTheWriteback,
+    /// The file changed after the writeback wrote it.
+    AfterTheWrite,
+}
+
+impl std::fmt::Display for ForeignEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::BeforeTheWriteback => "held uncommitted changes before the version writeback",
+            Self::AfterTheWrite => "changed after the run wrote it",
+        })
+    }
+}
+
+/// How a file differs from `HEAD` before the writeback writes it, read
+/// from its two-letter `git status --porcelain` code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditState {
     /// The index differs from `HEAD`; the working tree matches the index.
@@ -50,29 +71,39 @@ pub enum EditState {
     Unstaged,
     /// Both differ.
     StagedAndUnstaged,
+    /// `HEAD` does not hold the path and the index marks it to be added
+    /// (`git add -N`); its content is the operator's.
+    IntentToAdd,
+    /// `HEAD` does not hold the path and the index does (`git add`).
+    NewlyStaged,
     /// A merge left the path with conflict stages.
     Unmerged,
 }
 
 impl EditState {
-    /// The state a porcelain code names, `None` for a path that is not an
-    /// edit of a committed file: untracked (`??`), ignored (`!!`), added in
-    /// the index (`A` first, `AM` and `AD` included) or intent-to-add
-    /// (` A`). Every unmerged pair (`DD`, `AU`, `UD`, `UA`, `DU`, `AA`,
-    /// `UU`) is [`EditState::Unmerged`].
+    /// The state a porcelain code names, `None` for a path that holds no
+    /// operator change git knows of: untracked (`??`), ignored (`!!`) or
+    /// unchanged. A path added in the index (`A` first, `AM` and `AD`
+    /// included) is [`EditState::NewlyStaged`], an intent-to-add one (` A`)
+    /// [`EditState::IntentToAdd`], and every unmerged pair (`DD`, `AU`,
+    /// `UD`, `UA`, `DU`, `AA`, `UU`) [`EditState::Unmerged`].
     ///
     /// ```
     /// use anodizer_core::git::EditState;
     /// assert_eq!(EditState::from_porcelain(" M"), Some(EditState::Unstaged));
     /// assert_eq!(EditState::from_porcelain("AA"), Some(EditState::Unmerged));
-    /// assert_eq!(EditState::from_porcelain("A "), None);
+    /// assert_eq!(EditState::from_porcelain("A "), Some(EditState::NewlyStaged));
+    /// assert_eq!(EditState::from_porcelain(" A"), Some(EditState::IntentToAdd));
+    /// assert_eq!(EditState::from_porcelain("??"), None);
     /// ```
     pub fn from_porcelain(code: &str) -> Option<Self> {
         let mut chars = code.chars();
         let (x, y) = (chars.next()?, chars.next()?);
         match (x, y) {
             ('D', 'D') | ('A', 'U') | ('U', _) | ('D', 'U') | ('A', 'A') => Some(Self::Unmerged),
-            ('?', '?') | ('!', '!') | ('A', _) | (' ', 'A') | (' ', ' ') => None,
+            ('?', '?') | ('!', '!') | (' ', ' ') => None,
+            ('A', _) => Some(Self::NewlyStaged),
+            (' ', 'A') => Some(Self::IntentToAdd),
             (' ', _) => Some(Self::Unstaged),
             (_, ' ') => Some(Self::Staged),
             _ => Some(Self::StagedAndUnstaged),
@@ -86,6 +117,8 @@ impl std::fmt::Display for EditState {
             Self::Staged => "staged",
             Self::Unstaged => "unstaged",
             Self::StagedAndUnstaged => "staged and unstaged",
+            Self::IntentToAdd => "intent-to-add",
+            Self::NewlyStaged => "newly staged",
             Self::Unmerged => "unmerged: a merge conflict",
         })
     }
@@ -282,6 +315,7 @@ pub fn record_before_write(path: &Path) -> std::io::Result<()> {
             path,
             before,
             edited,
+            written: None,
         });
     }
     Ok(())
@@ -306,7 +340,7 @@ pub fn write_recorded_with<T: Default>(
     let Some(journal) = CURRENT.with(|c| c.borrow().last().cloned()) else {
         return write(path);
     };
-    let j = lock(&journal);
+    let mut j = lock(&journal);
     if j.closed {
         return Err(ended());
     }
@@ -314,8 +348,32 @@ pub fn write_recorded_with<T: Default>(
         return Ok(T::default());
     }
     let result = write(path);
+    if result.is_ok() {
+        note_written(&mut j, path);
+    }
     drop(j);
     result
+}
+
+/// Keep the bytes a tool the writeback ran (`cargo update`) left in
+/// `path`, a file recorded through [`record_before_write`] before the tool
+/// ran, so a change made after it is told from the tool's own.
+pub fn record_written(path: &Path) {
+    let Some(journal) = CURRENT.with(|c| c.borrow().last().cloned()) else {
+        return;
+    };
+    let mut j = lock(&journal);
+    if !j.closed && !j.planning {
+        note_written(&mut j, path);
+    }
+}
+
+fn note_written(j: &mut Journal, path: &Path) {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let bytes = std::fs::read(&path).ok();
+    if let Some(entry) = j.entries.iter_mut().find(|e| e.path == path) {
+        entry.written = bytes;
+    }
 }
 
 /// Whether this thread runs a plan pass ([`TreeGuard::plan`]): a step that
@@ -350,10 +408,11 @@ pub fn uncommitted_edits_refusal(edits: &[(PathBuf, EditState)]) -> Option<Strin
     ))
 }
 
-/// The files among `paths` that the writeback guard of this thread
-/// recorded while they differed from `HEAD`, staged or not. A commit of
-/// them would carry edits the writeback did not make.
-pub fn recorded_over_uncommitted_edits(paths: &[PathBuf]) -> Vec<PathBuf> {
+/// The files among `paths` a commit would carry with edits the run did
+/// not make, each with how: recorded by the writeback guard of this thread
+/// while it differed from `HEAD`, staged or not, or changed since the
+/// writeback last wrote it.
+pub fn edits_the_run_did_not_make(paths: &[PathBuf]) -> Vec<(PathBuf, ForeignEdit)> {
     let Some(journal) = CURRENT.with(|c| c.borrow().last().cloned()) else {
         return Vec::new();
     };
@@ -362,10 +421,13 @@ pub fn recorded_over_uncommitted_edits(paths: &[PathBuf]) -> Vec<PathBuf> {
         .iter()
         .filter_map(|p| {
             let p = std::path::absolute(p).unwrap_or_else(|_| p.clone());
-            j.entries
-                .iter()
-                .any(|e| e.edited.is_some() && e.path == p)
-                .then_some(p)
+            let entry = j.entries.iter().find(|e| e.path == p)?;
+            if entry.edited.is_some() {
+                return Some((p, ForeignEdit::BeforeTheWriteback));
+            }
+            let written = entry.written.as_ref()?;
+            (std::fs::read(&p).ok().as_ref() != Some(written))
+                .then_some((p, ForeignEdit::AfterTheWrite))
         })
         .collect()
 }
@@ -477,6 +539,9 @@ impl std::error::Error for NoteLink {
     }
 }
 
+/// Why a put-back left a file the writeback wrote as it is.
+const KEPT: &str = "changed after the run wrote it, so the change is kept";
+
 fn put_back_journal(journal: &Mutex<Journal>) -> PutBack {
     // Taking the lock waits out a write [`write_recorded_with`] is making,
     // and `closed` refuses every later one, so the files are put back over
@@ -497,10 +562,13 @@ fn put_back_journal(journal: &Mutex<Journal>) -> PutBack {
         let result = match &entry.before {
             Before::Unreadable(why) => Err(format!("unreadable before the run: {why}")),
             Before::Absent if current.is_none() => Ok(false),
+            Before::Bytes(bytes) if current.as_ref() == Some(bytes) => Ok(false),
+            // Something changed the file after the writeback wrote it: its
+            // bytes are no longer the run's to put back.
+            _ if entry.written.is_some() && current != entry.written => Err(KEPT.to_string()),
             Before::Absent => std::fs::remove_file(&entry.path)
                 .map(|()| true)
                 .map_err(|e| e.to_string()),
-            Before::Bytes(bytes) if current.as_ref() == Some(bytes) => Ok(false),
             Before::Bytes(bytes) => std::fs::write(&entry.path, bytes)
                 .map(|()| true)
                 .map_err(|e| e.to_string()),
@@ -514,7 +582,14 @@ fn put_back_journal(journal: &Mutex<Journal>) -> PutBack {
                     index_paths.push((entry.path.clone(), rel));
                 }
             }
-            Err(why) => outcome.left.push((entry.path.clone(), why)),
+            Err(why) => {
+                if why == KEPT
+                    && let Some(rel) = checkout.as_ref().and_then(|c| rel_in(&c.top, &entry.path))
+                {
+                    index_paths.push((entry.path.clone(), rel));
+                }
+                outcome.left.push((entry.path.clone(), why));
+            }
         }
     }
     if let Some(checkout) = checkout {
@@ -586,6 +661,7 @@ fn restore_entries(top: &Path, rel: &str, entries: &[IndexEntry]) -> Result<(), 
     if !out.status.success() {
         return Err(super::shown_git_text(
             String::from_utf8_lossy(&out.stderr).trim(),
+            &["update-index", "-z", "--index-info"],
         ));
     }
     if entries.iter().any(|e| e.intent_to_add) {
@@ -706,6 +782,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     } else {
         Err(super::shown_git_text(
             String::from_utf8_lossy(&out.stderr).trim(),
+            args,
         ))
     }
 }

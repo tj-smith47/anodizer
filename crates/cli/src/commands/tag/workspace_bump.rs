@@ -122,12 +122,9 @@ pub(crate) fn apply_workspace_bump(
         root_crate_names: Vec::new(),
     };
 
-    // A plan pass runs the writes with `dry_run` false: every file write in
-    // it goes through the writeback guard, which records and writes nothing.
-    let write = |dry_run: bool, log: &StageLogger| -> Result<bool> {
-        if dry_run {
-            return Ok(false);
-        }
+    // The plan pass runs the same writes: while `git::planning()` holds,
+    // every write records its file and writes nothing.
+    let write = |log: &StageLogger| -> Result<bool> {
         // `apply_plan` heals every minimum in this workspace as the last step of its
         // dep-spec propagation, so the real path needs no separate sweep.
         apply_plan(workspace_root, &rows, false, log)?;
@@ -222,7 +219,7 @@ pub(crate) fn apply_workspace_bump(
             log,
         )
     };
-    super::refuse_writes_over_edits(workspace_root, dry_run, false, log, |log| write(false, log))?;
+    super::refuse_writes_over_edits(workspace_root, dry_run, false, log, &write)?;
     if dry_run {
         log.status(&format!(
             "(dry-run) would bump {} → {}",
@@ -263,7 +260,7 @@ pub(crate) fn apply_workspace_bump(
         return Ok(false);
     }
 
-    super::guard_the_writeback(workspace_root, || write(dry_run, log))?;
+    super::guard_the_writeback(workspace_root, || write(log))?;
 
     log.status(&format!(
         "bumped {} → {}",

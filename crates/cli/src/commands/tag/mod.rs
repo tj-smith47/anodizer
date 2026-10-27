@@ -301,6 +301,7 @@ pub(crate) fn refresh_cargo_lock(
             });
         }
     }
+    git::record_written(&lockfile);
     Ok(Some(anodizer_core::path_util::display_under_root(
         root, &lockfile,
     )))
@@ -326,8 +327,8 @@ thread_local! {
 }
 
 /// Before a version writeback writes anything, refuse it when it would
-/// write over the operator's uncommitted changes, naming each file and
-/// whether its change is staged, unstaged or unmerged.
+/// write over the operator's uncommitted changes, naming each file with its
+/// [`git::EditState`].
 ///
 /// `write` is the real writeback; it is run once as a plan pass
 /// ([`git::TreeGuard::plan`]), which records every file it would write and
@@ -352,13 +353,34 @@ pub(crate) fn refuse_writes_over_edits<T>(
     if dirty_flag {
         refusal.push_str(" (`--allow-dirty` does not cover a file the writeback writes)");
     }
-    if dry_run {
-        let line = format!("would stop: {refusal}");
-        log.warn(&line);
-        DRY_RUN_STOPS.with(|s| s.borrow_mut().push(line));
-        return Ok(());
+    stop_or_warn_dry_run(
+        dry_run,
+        log,
+        anodizer_core::error_class::deterministic_msg(refusal),
+    )
+}
+
+/// Stop the run with `refusal`, or, in a dry run, warn `would stop:
+/// <refusal>` and go on so the preview still prints. The real run stops at
+/// its first refusal, so a dry run warns only for the first one it meets;
+/// [`repeat_dry_run_stops`] repeats it as the command ends.
+pub(crate) fn stop_or_warn_dry_run(
+    dry_run: bool,
+    log: &StageLogger,
+    refusal: anyhow::Error,
+) -> Result<()> {
+    if !dry_run {
+        return Err(refusal);
     }
-    Err(anodizer_core::error_class::deterministic_msg(refusal))
+    DRY_RUN_STOPS.with(|s| {
+        let mut stops = s.borrow_mut();
+        if stops.is_empty() {
+            let line = format!("would stop: {refusal}");
+            log.warn(&line);
+            stops.push(line);
+        }
+    });
+    Ok(())
 }
 
 /// Repeat, as the command ends, each refusal its dry run warned about, so

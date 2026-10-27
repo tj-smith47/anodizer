@@ -96,7 +96,8 @@ fn run_git_log(args: &[String], range: &str) -> Result<Option<String>> {
         .recorded_output()
         .with_context(|| "failed to invoke git log".to_string())?;
     if !out.status.success() {
-        let stderr = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&out.stderr));
+        let stderr =
+            anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&out.stderr), args);
         // A typo'd or nonexistent `from`/`to` ref must be reported as an error
         // rather than a silently-empty changelog: git names it an
         // unknown/ambiguous revision. Any other non-zero exit (e.g. an empty

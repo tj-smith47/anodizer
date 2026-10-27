@@ -69,9 +69,16 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
     let workspace_root =
         crate::commands::helpers::project_root_for(opts.config_override.as_deref())?;
 
-    // Dirty-tree guard, read in the workspace the bump rewrites.
-    if !opts.allow_dirty && !opts.dry_run && anodizer_core::git::is_git_dirty_in(&workspace_root) {
-        bail!("working tree has uncommitted changes — commit them or pass --allow-dirty");
+    // Dirty-tree guard, read in the workspace the bump rewrites. A dry run
+    // warns with the refusal the real run stops on and goes on previewing.
+    if !opts.allow_dirty && anodizer_core::git::is_git_dirty_in(&workspace_root) {
+        crate::commands::tag::stop_or_warn_dry_run(
+            opts.dry_run,
+            &log,
+            anyhow::anyhow!(
+                "working tree has uncommitted changes — commit them or pass --allow-dirty"
+            ),
+        )?;
     }
 
     // The command's ONLY config load — threaded into the coherence guard,
@@ -130,12 +137,9 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
 
     plan::render_text_table(&rows);
 
-    // A plan pass runs the writes with `dry_run` false: every file write in
-    // it goes through the writeback guard, which records and writes nothing.
-    let write = |dry_run: bool, log: &StageLogger| -> Result<()> {
-        if dry_run {
-            return Ok(());
-        }
+    // The plan pass runs the same writes: while `git::planning()` holds,
+    // every write records its file and writes nothing.
+    let write = |log: &StageLogger| -> Result<()> {
         let dep_edits = cargo_edit::apply_plan(&workspace_root, &rows, opts.exact, log)?;
         let lockfiles = refresh_cargo_locks(&workspace_root, &rows, log)?;
         if opts.commit {
@@ -160,7 +164,7 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
             opts.dry_run,
             opts.allow_dirty,
             &log,
-            |log| write(false, log),
+            &write,
         )?;
     }
     if opts.dry_run {
@@ -181,7 +185,7 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
         }
     }
 
-    crate::commands::tag::guard_the_writeback(&workspace_root, || write(opts.dry_run, &log))?;
+    crate::commands::tag::guard_the_writeback(&workspace_root, || write(&log))?;
 
     log.status(&format!(
         "bumped {}",

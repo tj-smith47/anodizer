@@ -24,6 +24,42 @@ const PATHSPEC_OPERANDS: &[&str] = &["add", "rm", "ls-files", "status", "clean",
 /// Subcommands that read paths as they are, never as pathspecs.
 const READS_PLAIN_PATHS: &[&str] = &["check-ignore", "update-index", "hash-object", "check-attr"];
 
+/// Git subcommands that read the operands after `--` as pathspecs. A body
+/// that never reaches a spawn helper is still read when it builds an
+/// argument list naming one of them, so a builder whose list is handed to
+/// git somewhere else is read where the list is made.
+const GIT_PATHSPEC_SUBCOMMANDS: &[&str] = &[
+    "add",
+    "rm",
+    "mv",
+    "ls-files",
+    "status",
+    "clean",
+    "stage",
+    "log",
+    "diff",
+    "commit",
+    "checkout",
+    "restore",
+    "reset",
+    "show",
+    "blame",
+    "grep",
+    "rev-list",
+    "shortlog",
+    "archive",
+    "stash",
+    "difftool",
+    "whatchanged",
+    "ls-tree",
+    "cherry",
+];
+
+/// The git spawn helpers, each with the position of the parameter that
+/// takes git's argument list (`None` for the two constructors, whose list
+/// is handed to `.args`).
+type Spawners = BTreeMap<String, Option<usize>>;
+
 /// A body's text with comments left out, and the same bytes with every
 /// literal masked, so brackets and commas inside a string are not read.
 struct Text {
@@ -51,6 +87,10 @@ impl Text {
     /// and the index of its closing bracket.
     fn group(&self, open: usize) -> Option<(Vec<Range<usize>>, usize)> {
         let m = &self.masked;
+        // An opener inside a string literal is masked, so it opens nothing.
+        if !matches!(m.get(open), Some(b'(' | b'[')) {
+            return None;
+        }
         let mut depth = 0usize;
         let mut start = open + 1;
         let mut elements = Vec::new();
@@ -163,7 +203,7 @@ impl Bindings<'_> {
     fn value_of(&self, name: &str, before: usize) -> Option<String> {
         let t = &self.text.text[..before.min(self.text.text.len())];
         let pat = format!(
-            r"\blet\s+(?:mut\s+)?{name}\b(?:\s*:[^=;]*)?\s*=|\bfor\s+(?:\(?\s*[\w,\s]*\b)?{name}\b[\w,\s)]*\s+in\b",
+            r"\blet\s+(?:mut\s+)?{name}\b(?:\s*:[^=;]*)?\s*=|\blet\s+\(\s*(?:[\w\s,]*,\s*)?(?:mut\s+)?{name}\s*(?:,[\w\s,]*)?\)(?:\s*:[^=;]*)?\s*=|\bfor\s+(?:\(?\s*[\w,\s]*\b)?{name}\b[\w,\s)]*\s+in\b",
             name = regex::escape(name)
         );
         let m = cached_regex(pat).find_iter(t).last()?;
@@ -209,17 +249,21 @@ impl Bindings<'_> {
     }
 }
 
+/// Whether `text` calls one of the spawn helpers.
+fn calls_a_spawner(text: &str, spawners: &Spawners) -> bool {
+    spawners
+        .keys()
+        .any(|s| cached_regex(format!(r"\b{}\s*\(", regex::escape(s))).is_match(text))
+}
+
 /// Every argument of `body` handed to git as a pathspec and not spelled
-/// through `literal_pathspec`, as written.
-fn raw_pathspecs(body: &str, spawners: &BTreeSet<String>) -> Vec<String> {
+/// through `literal_pathspec`, as written. A body that calls a spawn helper,
+/// or builds a list some spawn call takes (`builders`), is read whole; any
+/// other body only where it builds a list naming a git subcommand in
+/// `GIT_PATHSPEC_SUBCOMMANDS`.
+fn raw_pathspecs(body: &str, spawners: &Spawners, builders: &BTreeSet<String>) -> Vec<String> {
     let text = Text::new(body);
-    let spawns_git = spawners
-        .iter()
-        .any(|s| cached_regex(format!(r"\b{}\s*\(", regex::escape(s))).is_match(&text.text))
-        || cached_regex(r#""log"\s*\.(?:into|to_string|to_owned)\(\)"#).is_match(&text.text);
-    if !spawns_git {
-        return Vec::new();
-    }
+    let git_body = calls_a_spawner(&text.text, spawners) || builders.contains(&fn_name(body));
     let bindings = Bindings { text: &text };
     let mut raw = Vec::new();
     let check = |arg: &Range<usize>, raw: &mut Vec<String>| {
@@ -240,15 +284,28 @@ fn raw_pathspecs(body: &str, spawners: &BTreeSet<String>) -> Vec<String> {
     let list_mode = |elements: &[Range<usize>]| -> (bool, Option<usize>, bool) {
         let args: Vec<&str> = elements.iter().map(|r| text.slice(r)).collect();
         let sub = subcommand(&args);
-        let plain = sub
+        let names_git = sub
             .as_ref()
-            .is_some_and(|(_, s)| READS_PLAIN_PATHS.contains(&s.as_str()));
+            .is_some_and(|(_, s)| GIT_PATHSPEC_SUBCOMMANDS.contains(&s.as_str()));
+        // Outside a git body a list is git's only when it names a git
+        // subcommand and holds the separator: `cargo run -- <arg>` and
+        // `docker rm -f <id>` hand no pathspec.
+        let sep = args.iter().any(|a| is_separator(a));
+        let plain = (!git_body && !(names_git && sep))
+            || sub
+                .as_ref()
+                .is_some_and(|(_, s)| READS_PLAIN_PATHS.contains(&s.as_str()));
         let operands = sub
             .as_ref()
             .filter(|(_, s)| PATHSPEC_OPERANDS.contains(&s.as_str()))
             .map(|(i, _)| *i);
-        let sep = args.iter().any(|a| is_separator(a));
         (plain, operands, sep)
+    };
+    // A list outside a git body that names a git subcommand and gets its
+    // separator pushed later.
+    let names_git_subcommand = |elements: &[Range<usize>]| -> bool {
+        let args: Vec<&str> = elements.iter().map(|r| text.slice(r)).collect();
+        subcommand(&args).is_some_and(|(_, s)| GIT_PATHSPEC_SUBCOMMANDS.contains(&s.as_str()))
     };
     for (_, _, elements) in &lists {
         let (plain, operands, _) = list_mode(elements);
@@ -283,10 +340,10 @@ fn raw_pathspecs(body: &str, spawners: &BTreeSet<String>) -> Vec<String> {
             *open >= start && *open < init_end && init.trim_start().contains('[')
         }) {
             let (plain, operands, sep) = list_mode(elements);
-            if plain {
+            if plain && (git_body || !names_git_subcommand(elements)) {
                 continue;
             }
-            path_mode = sep || operands.is_some();
+            path_mode = sep || (git_body && operands.is_some());
         }
         let next_let = cached_regex(format!(r"\blet\s+(?:mut\s+)?{}\b", regex::escape(&name)))
             .find_at(&text.text, init_end)
@@ -365,7 +422,7 @@ fn raw_pathspecs(body: &str, spawners: &BTreeSet<String>) -> Vec<String> {
                 continue;
             }
             if is_separator(a) {
-                sep_seen = true;
+                sep_seen |= git_body;
             } else if sep_seen {
                 check(arg, &mut raw);
             }
@@ -383,38 +440,250 @@ fn fn_name(body: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The git spawn helpers: `git_command`, `git_command_in`, and every
-/// production function that reaches one of them and takes git's argument
-/// list as a parameter (`git_capture_in`, `git_output_in`, the publisher
-/// runners `run_git_in*`, the put-back's `git`), derived to a fixpoint.
-fn git_spawners() -> BTreeSet<String> {
-    let mut spawners: BTreeSet<String> = ["git_command", "git_command_in"]
-        .into_iter()
-        .map(String::from)
-        .collect();
-    let takes_a_list = cached_regex(r"^[^{]*\(\s*[^)]*&\s*\[[^)]*\)[^{]*\{");
+/// The parameter names of a function, in order, read from its signature
+/// whatever their types (`&[&str]`, `Vec<String>`, `impl IntoIterator`, a
+/// generic `I`).
+fn params(text: &Text) -> Vec<String> {
+    let Some(name) = cached_regex(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*").find(&text.text) else {
+        return Vec::new();
+    };
+    // The parameter list opens at the first `(` after any generics.
+    let mut depth = 0i32;
+    let mut open = None;
+    for (i, &b) in text.masked.iter().enumerate().skip(name.end()) {
+        match b {
+            b'<' => depth += 1,
+            b'>' => depth -= 1,
+            b'(' if depth == 0 => {
+                open = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let Some((elements, _)) = open.and_then(|o| text.group(o)) else {
+        return Vec::new();
+    };
+    elements
+        .iter()
+        .filter_map(|r| {
+            cached_regex(r"^(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:")
+                .captures(text.slice(r))
+                .map(|c| c[1].to_string())
+        })
+        .collect()
+}
+
+/// The argument expressions of every call of the free function `callee`
+/// in `text`. A method call `.callee(` is another function of the same
+/// name.
+fn call_args(text: &Text, callee: &str) -> Vec<Vec<Range<usize>>> {
+    cached_regex(format!(r"\b{}\s*\(", regex::escape(callee)))
+        .find_iter(&text.text)
+        .filter(|m| {
+            let before = text.text[..m.start()].trim_end();
+            // A definition `fn callee(` is no call.
+            !before.ends_with("fn") && !before.ends_with('.')
+        })
+        .filter_map(|m| text.group(m.end() - 1).map(|(e, _)| e))
+        .collect()
+}
+
+/// The name an argument expression leads with when it hands a whole list
+/// on: `args`, `&args`, `args.iter().map(…).collect()`. A field read
+/// (`opts.args`) leads with no name.
+fn leading_name(arg: &str) -> Option<String> {
+    let c =
+        cached_regex(r"^[&*\s]*(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(.?)").captures(arg.trim())?;
+    let rest = &arg.trim()[c.get(2).unwrap().start()..];
+    let method = cached_regex(r"^\.\s*[A-Za-z_][A-Za-z0-9_]*\s*(?:::\s*<[^>]*>\s*)?\(");
+    match &c[2] {
+        "" | ")" | "," => Some(c[1].to_string()),
+        "." if method.is_match(rest) => Some(c[1].to_string()),
+        _ => None,
+    }
+}
+
+/// The position of the parameter of `body` that reaches git's argument
+/// list: handed to `.args(` in a body that builds a git command, or as the
+/// list argument of another spawn helper, directly or through a `let` that
+/// names it.
+fn list_param(body: &str, spawners: &Spawners) -> Option<usize> {
+    let text = Text::new(body);
+    // A method's callers name it `.name(`, which a call scan reads as
+    // another function; the spawn helpers are free functions.
+    let head = text
+        .masked
+        .iter()
+        .position(|&b| b == b'{')
+        .map_or("", |i| &text.text[..i]);
+    if cached_regex(r"\(\s*&?\s*(?:'\w+\s+)?(?:mut\s+)?self\b").is_match(head) {
+        return None;
+    }
+    let inner_at = text.masked.iter().position(|&b| b == b'{')?;
+    let inner = &text.text[inner_at..];
+    let git_ctor = cached_regex(r"\bgit_command(?:_in)?\s*\(");
+    // The commands this body builds through the constructor, by the name
+    // a `let` gives them.
+    let git_vars: Vec<String> = cached_regex(
+        r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b[^=;]*=\s*(?:[A-Za-z_:]*::)?git_command(?:_in)?\s*\(",
+    )
+    .captures_iter(inner)
+    .map(|c| c[1].to_string())
+    .collect();
+    let reaches = |name: &str| -> bool {
+        // `.args(name)` on a git command: in the statement that builds it,
+        // or on a name bound to one.
+        let on_git = cached_regex(format!(r"\.\s*args\s*\(\s*&?\s*{}\b", regex::escape(name)))
+            .find_iter(inner)
+            .any(|m| {
+                let bytes = &text.masked[inner_at..];
+                let start = bytes[..m.start()]
+                    .iter()
+                    .rposition(|&b| matches!(b, b';' | b'{' | b'}'))
+                    .map_or(0, |i| i + 1);
+                let stmt = inner[start..m.start()].trim_start();
+                git_ctor.is_match(stmt)
+                    || git_vars.iter().any(|v| {
+                        stmt.strip_prefix(v.as_str()).is_some_and(|rest| {
+                            let rest = rest.trim_start();
+                            rest.is_empty() || rest.starts_with('.')
+                        })
+                    })
+            });
+        if on_git {
+            return true;
+        }
+        spawners.iter().any(|(s, at)| {
+            at.is_some_and(|at| {
+                call_args(&text, s).iter().any(|args| {
+                    args.get(at)
+                        .and_then(|r| leading_name(text.slice(r)))
+                        .is_some_and(|n| n == name)
+                })
+            })
+        })
+    };
+    // A `let` that renames the list whole (`let v: Vec<_> = args.iter()…`).
+    let renames: Vec<(String, String)> =
+        cached_regex(r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b(?:\s*:[^=;]*)?\s*=")
+            .captures_iter(&text.text)
+            .filter_map(|c| {
+                let at = c.get(0).unwrap().end();
+                let value = &text.text[at..text.statement_end(at)];
+                leading_name(value).map(|from| (c[1].to_string(), from))
+            })
+            .collect();
+    params(&text)
+        .iter()
+        .position(|p| reaches(p) || renames.iter().any(|(to, from)| from == p && reaches(to)))
+}
+
+/// The git spawn helpers derived to a fixpoint from `bodies`, starting at
+/// `git_command` and `git_command_in`: a function is one when a parameter
+/// of any type reaches git's argument list.
+fn derive_spawners<'a>(bodies: impl Fn() -> Vec<&'a str>) -> Spawners {
+    let mut spawners: Spawners = [
+        ("git_command".to_string(), None),
+        ("git_command_in".to_string(), None),
+    ]
+    .into_iter()
+    .collect();
     loop {
         let before = spawners.len();
-        for source in production_corpus() {
-            for body in &source.bodies {
-                let name = fn_name(body);
-                if spawners.contains(&name) || !takes_a_list.is_match(body) {
-                    continue;
-                }
-                let text = without_comments(body);
-                let inner = text.find('{').map_or("", |i| &text[i..]);
-                if spawners
-                    .iter()
-                    .any(|s| cached_regex(format!(r"\b{}\s*\(", regex::escape(s))).is_match(inner))
-                {
-                    spawners.insert(name);
-                }
+        for body in bodies() {
+            let name = fn_name(body);
+            if spawners.contains_key(&name) {
+                continue;
+            }
+            if let Some(at) = list_param(body, &spawners) {
+                spawners.insert(name, Some(at));
             }
         }
         if spawners.len() == before {
             return spawners;
         }
     }
+}
+
+/// The git spawn helpers of the production code: `git_command`,
+/// `git_command_in`, and every production function a parameter of which
+/// reaches git's argument list (`git_capture_in`, `git_output_in`, the
+/// publisher runners `run_git_in*`, the put-back's `git`).
+fn git_spawners() -> Spawners {
+    derive_spawners(|| {
+        production_corpus()
+            .iter()
+            .flat_map(|s| s.bodies.iter().map(String::as_str))
+            .collect()
+    })
+}
+
+/// How the list argument of each spawn call in `body` is made. A list
+/// written in place, a name the body binds (followed to its value), a
+/// parameter (whose callers are read in turn) and a call of a function
+/// (returned in `builders`, whose body is then read whole) are read; any
+/// other shape is returned in `unread`, so the scan never passes a list
+/// it did not see.
+fn spawn_arg_shapes(body: &str, spawners: &Spawners) -> (BTreeSet<String>, Vec<String>) {
+    let text = Text::new(body);
+    let names = params(&text);
+    let bindings = Bindings { text: &text };
+    let mut builders = BTreeSet::new();
+    let mut unread = Vec::new();
+    let call_name =
+        cached_regex(r"^(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*([A-Za-z_][A-Za-z0-9_]*)\s*\(");
+    for (s, at) in spawners {
+        let Some(at) = at else { continue };
+        for args in call_args(&text, s) {
+            let Some(r) = args.get(*at) else { continue };
+            let mut arg = text
+                .slice(r)
+                .trim_start_matches(['&', '*', ' '])
+                .to_string();
+            let mut hops = 4;
+            loop {
+                let a = arg.trim().trim_start_matches(['&', '*', ' ']).trim();
+                if a.starts_with('[') || a.starts_with("vec!") || a.starts_with("Vec::") {
+                    break;
+                }
+                // A `match` choosing between lists written in place.
+                if a.starts_with("match ") {
+                    let arms: Vec<&str> = a.split("=>").skip(1).collect();
+                    if !arms.is_empty()
+                        && arms.iter().all(|arm| {
+                            let arm = arm.trim_start().trim_start_matches('&').trim_start();
+                            arm.starts_with("vec!") || arm.starts_with('[')
+                        })
+                    {
+                        break;
+                    }
+                }
+                if let Some(c) = call_name.captures(a) {
+                    builders.insert(c[1].to_string());
+                    break;
+                }
+                let Some(name) = leading_name(a) else {
+                    unread.push(text.slice(r).to_string());
+                    break;
+                };
+                if names.contains(&name) {
+                    break;
+                }
+                match bindings.value_of(&name, r.start) {
+                    Some(v) if hops > 0 => {
+                        hops -= 1;
+                        arg = v;
+                    }
+                    _ => {
+                        unread.push(text.slice(r).to_string());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    (builders, unread)
 }
 
 #[test]
@@ -427,10 +696,29 @@ fn every_path_handed_to_git_as_a_pathspec_is_literal() {
         "run_git_in_envs",
     ] {
         assert!(
-            spawners.contains(helper),
+            spawners.contains_key(helper),
             "the git spawn helpers were not derived: {helper} missing from {spawners:?}"
         );
     }
+    let mut builders = BTreeSet::new();
+    let mut unread = Vec::new();
+    for source in production_corpus() {
+        let path = crate::path_util::slash_display(&source.path);
+        for body in &source.bodies {
+            let (b, u) = spawn_arg_shapes(body, &spawners);
+            builders.extend(b);
+            unread.extend(
+                u.into_iter()
+                    .map(|u| format!("{path}: {}: {u}", fn_name(body))),
+            );
+        }
+    }
+    assert!(
+        unread.is_empty(),
+        "a spawn call takes an argument list the scan cannot read; build it in place, \
+         bind it with `let`, or return it from a function:\n{}",
+        unread.join("\n")
+    );
     let mut raw = Vec::new();
     let mut used = BTreeSet::new();
     let mut literal = 0;
@@ -442,7 +730,7 @@ fn every_path_handed_to_git_as_a_pathspec_is_literal() {
                 .find_iter(body)
                 .count();
             let name = fn_name(body);
-            for arg in raw_pathspecs(body, &spawners) {
+            for arg in raw_pathspecs(body, &spawners, &builders) {
                 *bodies_read.entry(path.clone()).or_default() += 1;
                 if let Some(entry) = NOT_A_LITERAL_PATH
                     .iter()
@@ -477,18 +765,20 @@ fn every_path_handed_to_git_as_a_pathspec_is_literal() {
 
 #[test]
 fn a_raw_pathspec_is_told_from_a_literal_one_argument_by_argument() {
-    let spawners: BTreeSet<String> = [
-        "git_command",
-        "git_command_in",
-        "git",
-        "git_output_in",
-        "git_capture_in",
-        "run_git_in",
+    let spawners: Spawners = [
+        ("git_command", None),
+        ("git_command_in", None),
+        ("git", Some(1)),
+        ("git_output_in", Some(1)),
+        ("git_capture_in", Some(1)),
+        ("run_git_in", Some(1)),
+        ("run_vec", Some(1)),
     ]
     .into_iter()
-    .map(String::from)
+    .map(|(n, at)| (n.to_string(), at))
     .collect();
-    let found = |body: &str| raw_pathspecs(body, &spawners);
+    let builders: BTreeSet<String> = ["diff_args".to_string()].into();
+    let found = |body: &str| raw_pathspecs(body, &spawners, &builders);
     for (body, want) in [
         (
             "fn f(r: &Path, p: &str) { git_command_in(r).args([\"log\", \"--\", p]).output(); }",
@@ -538,6 +828,24 @@ fn a_raw_pathspec_is_told_from_a_literal_one_argument_by_argument() {
             "fn f(r: &Path, ps: &[String]) { let mut v = vec![\"commit\"]; v.extend([\"-m\", \"x\", \"--\"]); v.extend(ps.iter().map(String::as_str)); git_output_in(r, &v); }",
             vec!["ps.iter().map(String::as_str)"],
         ),
+        // A builder that never spawns git: read because it names `diff`,
+        // and because a spawn call takes what it returns.
+        (
+            "fn diff_args(paths: &[String]) -> Vec<String> { let mut a = vec![\"diff\".into(), \"--\".into()]; a.extend(paths.iter().cloned()); a }",
+            vec!["paths.iter().cloned()"],
+        ),
+        (
+            "fn build(paths: &[String]) -> Vec<String> { let mut a: Vec<String> = vec![\"--stat\".into(), \"--\".into()]; a.extend(paths.iter().cloned()); a }",
+            vec![],
+        ),
+        (
+            "fn f(r: &Path, p: &str) { run_vec(r, vec![\"add\".into(), \"--\".into(), p.to_string()]); }",
+            vec!["p.to_string()"],
+        ),
+        (
+            "fn f(p: &str) -> Vec<String> { vec![\"log\".into(), \"--\".into(), p.to_string()] }",
+            vec!["p.to_string()"],
+        ),
     ] {
         assert_eq!(found(body), want, "in: {body}");
     }
@@ -580,10 +888,50 @@ fn the_git_spawn_helpers_are_derived_from_the_functions_that_reach_git_command()
         "run_git_in_redacted",
     ] {
         assert!(
-            spawners.contains(helper),
+            spawners.contains_key(helper),
             "{helper} not derived: {spawners:?}"
         );
     }
+}
+
+/// A parameter of any type that reaches git's argument list makes its
+/// function a spawn helper, and a spawn call whose list the scan cannot
+/// read is named.
+#[test]
+fn a_spawn_helper_is_derived_whatever_type_its_list_parameter_has() {
+    let bodies = [
+        "fn run_vec(dir: &Path, args: Vec<String>) -> Output { git_command_in(dir).args(&args).output().unwrap() }",
+        "fn run_it<I: IntoIterator<Item = String>>(dir: &Path, args: I) { let mut c = git_command_in(dir); c.args(args); }",
+        "fn run_impl(dir: &Path, label: &str, args: impl IntoIterator<Item = String>) { let mut c = git_command(); c.arg(\"-C\").arg(dir).args(args); }",
+        "fn via(dir: &Path, list: &[&str]) { let owned: Vec<String> = list.iter().map(|s| s.to_string()).collect(); run_vec(dir, owned); }",
+        "fn not_one(dir: &Path, name: &str) { git_command_in(dir).args([\"log\", name]).output(); }",
+        "fn cargo_only(dir: &Path, args: Vec<String>) { cargo().current_dir(dir).args(&args); }",
+    ];
+    let spawners = derive_spawners(|| bodies.to_vec());
+    let at = |n: &str| spawners.get(n).copied();
+    assert_eq!(at("run_vec"), Some(Some(1)), "{spawners:?}");
+    assert_eq!(at("run_it"), Some(Some(1)), "{spawners:?}");
+    assert_eq!(at("run_impl"), Some(Some(2)), "{spawners:?}");
+    assert_eq!(at("via"), Some(Some(1)), "{spawners:?}");
+    assert_eq!(at("not_one"), None, "{spawners:?}");
+    assert_eq!(at("cargo_only"), None, "{spawners:?}");
+
+    let (builders, unread) = spawn_arg_shapes(
+        "fn f(r: &Path, ps: &[String], o: &Opts) { run_vec(r, diff_args(ps)); let a = vec![\"log\".into()]; run_vec(r, a); run_it(r, o.args.clone()); run_vec(r, if x { y } else { z }); }",
+        &spawners,
+    );
+    assert_eq!(builders, BTreeSet::from(["diff_args".to_string()]));
+    assert_eq!(
+        unread,
+        ["o.args.clone()", "if x { y } else { z }"],
+        "{unread:?}"
+    );
+    let (builders, unread) = spawn_arg_shapes(
+        "fn f(r: &Path, b: Option<&str>) { let (args, range) = log_args(r); run_vec(r, &args); let a: Vec<&str> = match b { Some(b) => vec![\"push\", b], None => vec![\"push\"] }; run_vec(r, &a); }",
+        &spawners,
+    );
+    assert_eq!(builders, BTreeSet::from(["log_args".to_string()]));
+    assert!(unread.is_empty(), "{unread:?}");
 }
 
 /// An operator's `GIT_LITERAL_PATHSPECS` would read the magic prefix as
@@ -655,32 +1003,59 @@ fn a_crate_directory_named_like_a_glob_reads_only_its_own_commits() {
 }
 
 /// Where a body shows git's own words or its argument list without
-/// taking the `:(literal)` prefix out: a `from_utf8_lossy(&….stderr)` not
-/// handed to `shown_git_text`, and, in a spawn helper (`spawner`), its
-/// argument list printed through `.join(` or `{args:?}` in place of
-/// `shown_git_args`.
-fn unshown_git_text(body: &str, spawner: bool) -> Vec<String> {
-    let text = without_comments(body);
+/// taking the `:(literal)` prefix out: a `from_utf8_lossy(&….stderr)`, or a
+/// `from_utf8_lossy(&….stdout)` in a statement that builds a message, not
+/// handed to `shown_git_text`, and, in a
+/// spawn helper, its argument list (the parameter `list`) printed through
+/// `.join(` or `{args:?}` in place of `shown_git_args`.
+fn unshown_git_text(body: &str, list: Option<&str>) -> Vec<String> {
+    let masked = Text::new(body);
+    let text = masked.text.clone();
     let mut found = Vec::new();
-    let lossy = cached_regex(r"from_utf8_lossy\s*\(\s*&\s*[A-Za-z_][\w.]*\.stderr\s*\)");
+    let lossy = cached_regex(r"from_utf8_lossy\s*\(\s*&\s*[A-Za-z_][\w.]*\.std(err|out)\s*\)");
     let wrapped = cached_regex(r"shown_git_text\s*\(\s*&?\s*(?:String\s*::\s*)?$");
-    for m in lossy.find_iter(&text) {
-        if !wrapped.is_match(&text[..m.start()]) {
+    // stdout is mostly data a caller parses; it is git's words to show only
+    // inside the arguments of a call that builds a message.
+    let message = cached_regex(
+        r"(?:\b(?:bail|anyhow|ensure|format|panic)!|\.\s*(?:context|with_context|warn|error|status))\s*$",
+    );
+    for c in lossy.captures_iter(&text) {
+        let m = c.get(0).unwrap();
+        if wrapped.is_match(&text[..m.start()]) {
+            continue;
+        }
+        let shown = &c[1] == "err" || {
+            let bytes = &masked.masked;
+            let mut depth = 0i32;
+            let mut inside_message = false;
+            for i in (0..m.start()).rev() {
+                match bytes[i] {
+                    b')' | b']' | b'}' => depth += 1,
+                    b'{' if depth == 0 => break,
+                    b'(' | b'[' | b'{' if depth > 0 => depth -= 1,
+                    b'(' if message.is_match(&text[..i]) => {
+                        inside_message = true;
+                        break;
+                    }
+                    b';' if depth == 0 => break,
+                    _ => {}
+                }
+            }
+            inside_message
+        };
+        if shown {
             found.push(m.as_str().to_string());
         }
     }
-    if spawner {
-        let params = cached_regex(r"([a-z_][a-z0-9_]*)\s*:\s*&\s*\[");
+    if let Some(list) = list {
+        let name = regex::escape(list);
         let head = text.find('{').map_or(text.as_str(), |i| &text[..i]);
-        for p in params.captures_iter(head) {
-            let name = regex::escape(&p[1]);
-            for printed in [
-                format!(r"\b{name}\s*\.\s*join\s*\("),
-                format!(r"\{{\s*{name}\s*:\s*#?\?\s*\}}"),
-            ] {
-                if let Some(m) = cached_regex(printed).find(&text[head.len()..]) {
-                    found.push(m.as_str().to_string());
-                }
+        for printed in [
+            format!(r"\b{name}\s*\.\s*join\s*\("),
+            format!(r"\{{\s*{name}\s*:\s*#?\?\s*\}}"),
+        ] {
+            if let Some(m) = cached_regex(printed).find(&text[head.len()..]) {
+                found.push(m.as_str().to_string());
             }
         }
     }
@@ -707,15 +1082,19 @@ fn no_production_message_shows_the_literal_pathspec_prefix() {
         }
         for body in &source.bodies {
             let name = fn_name(body);
-            let spawner =
-                spawners.contains(&name) && name != "git_command" && name != "git_command_in";
+            let list = spawners
+                .get(&name)
+                .copied()
+                .flatten()
+                .and_then(|at| params(&Text::new(body)).get(at).cloned());
+            let spawner = list.is_some();
             let hands_literal = cached_regex(r"\b(?:literal_pathspec|push_literal_pathspecs)\s*\(")
                 .is_match(&without_comments(body));
             if name == "literal_pathspec" || !(spawner || hands_literal) {
                 continue;
             }
             read += 1;
-            for f in unshown_git_text(body, spawner) {
+            for f in unshown_git_text(body, list.as_deref()) {
                 bad.push(format!("{path} {name}: {f}"));
             }
         }
@@ -744,15 +1123,19 @@ fn a_git_text_shown_raw_is_told_from_one_shown_through_the_helper() {
     let raw = [
         (
             "fn f(dir: &Path) { let s = String::from_utf8_lossy(&out.stderr); bail!(\"{s}\") }",
-            false,
+            None,
+        ),
+        (
+            "fn f(dir: &Path) { bail!(\"git said {}\", String::from_utf8_lossy(&out.stdout)) }",
+            None,
         ),
         (
             "fn run(dir: &Path, args: &[&str]) { bail!(\"git {} failed\", args.join(\" \")) }",
-            true,
+            Some("args"),
         ),
         (
             "fn run(dir: &Path, args: &[&str]) { bail!(\"git {args:?} failed\") }",
-            true,
+            Some("args"),
         ),
     ];
     for (body, spawner) in raw {
@@ -763,21 +1146,26 @@ fn a_git_text_shown_raw_is_told_from_one_shown_through_the_helper() {
     }
     let shown = [
         (
-            "fn f(dir: &Path) { let s = git::shown_git_text(&String::from_utf8_lossy(&out.stderr)); }",
-            false,
+            "fn f(dir: &Path) { let s = git::shown_git_text(&String::from_utf8_lossy(&out.stderr), args); }",
+            None,
         ),
         (
-            "fn f(dir: &Path) { Err(shown_git_text(String::from_utf8_lossy(&out.stderr).trim())) }",
-            false,
+            "fn f(dir: &Path) { Err(shown_git_text(String::from_utf8_lossy(&out.stdout).trim(), &[&spec])) }",
+            None,
         ),
         (
             "fn run(dir: &Path, args: &[&str]) { bail!(\"git {} failed\", shown_git_args(args)) }",
-            true,
+            Some("args"),
+        ),
+        // stdout read as data is no message.
+        (
+            "fn f(dir: &Path) { let v = String::from_utf8_lossy(&out.stdout).trim().to_string(); Ok(v) }",
+            None,
         ),
         // A list joined outside a spawn helper is not git's argument list.
         (
             "fn f(dir: &Path, names: &[&str]) { bail!(\"{}\", names.join(\", \")) }",
-            false,
+            None,
         ),
     ];
     for (body, spawner) in shown {
@@ -790,7 +1178,8 @@ fn a_git_text_shown_raw_is_told_from_one_shown_through_the_helper() {
 }
 
 /// A failed bump commit names each file it would have committed and
-/// git's own words, and shows no `:(literal)` prefix.
+/// git's own words; the prefix comes off the paths anodizer sent, and a
+/// hook's own `:(literal)` text is kept as the hook printed it.
 #[test]
 #[serial_test::serial(tree_guard)]
 fn a_failed_bump_commit_names_its_files_and_gits_words_without_the_prefix() {
@@ -807,7 +1196,7 @@ fn a_failed_bump_commit_names_its_files_and_gits_words_without_the_prefix() {
     std::fs::write(dir.join("crates/[a]/Cargo.toml"), "v1\n").unwrap();
     // A pre-commit hook that refuses makes `git commit` fail after `git add`.
     let hook = dir.join(".git/hooks/pre-commit");
-    let hook_script = "#!/bin/sh\necho refused by the hook >&2\nexit 1\n";
+    let hook_script = "#!/bin/sh\necho refused by the hook :\\(literal\\)x >&2\nexit 1\n";
     #[cfg(unix)]
     crate::test_helpers::fake_tool::write_executable_script(&hook, hook_script);
     // Git for Windows runs a hook through its own sh whatever the file's mode.
@@ -817,11 +1206,11 @@ fn a_failed_bump_commit_names_its_files_and_gits_words_without_the_prefix() {
     let err = crate::git::stage_and_commit_in(dir, &["crates/[a]/Cargo.toml"], "bump", false, &log)
         .unwrap_err()
         .to_string();
-    assert!(!err.contains(":(literal)"), "{err}");
+    assert!(!err.contains(":(literal)crates"), "{err}");
     assert!(
         err.contains("`git commit` of the bump commit failed for "),
         "{err}"
     );
     assert!(err.contains("crates/[a]/Cargo.toml"), "{err}");
-    assert!(err.contains("refused by the hook"), "{err}");
+    assert!(err.contains("refused by the hook :(literal)x"), "{err}");
 }

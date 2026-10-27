@@ -465,12 +465,9 @@ pub(crate) fn run_per_crate_tag(
         })
         .collect();
 
-    // A plan pass runs the writes with `dry_run` false: every file write in
-    // it goes through the writeback guard, which records and writes nothing.
-    let write = |dry_run: bool, log: &StageLogger| -> Result<bool> {
-        if dry_run {
-            return Ok(false);
-        }
+    // The plan pass runs the same writes: while `git::planning()` holds,
+    // every write records its file and writes nothing.
+    let write = |log: &StageLogger| -> Result<bool> {
         // The shared field first, so `sync_version` finds each inheriting
         // crate already at its new version and leaves its manifest as written.
         for (root_manifest, version) in &workspace_version_bumps {
@@ -648,11 +645,9 @@ pub(crate) fn run_per_crate_tag(
             log,
         )
     };
-    super::refuse_writes_over_edits(&workspace_root, opts.dry_run, false, log, |log| {
-        write(false, log)
-    })?;
+    super::refuse_writes_over_edits(&workspace_root, opts.dry_run, false, log, &write)?;
     if !opts.dry_run {
-        super::guard_the_writeback(&workspace_root, || write(opts.dry_run, log))?;
+        super::guard_the_writeback(&workspace_root, || write(log))?;
 
         // Pre hooks run once per unique tag, after the bump commit and before
         // the group's tags exist — the same point in the lifecycle at which

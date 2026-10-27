@@ -753,19 +753,46 @@ fn a_version_file_left_unmerged_is_refused_naming_the_conflict_in_every_config_m
     }
 }
 
-/// A dry run over the edits a real run refuses warns `would stop: …`,
-/// goes on with its preview, repeats the warning as it ends, and changes
-/// nothing.
+/// A dry run warns `would stop:` with the refusal the real run stops on,
+/// the first one the real run meets, and repeats it as the command ends;
+/// it writes nothing. `bump` refuses a dirty tree before the writeback is
+/// read, so without `--allow-dirty` that is the stop, whether the edited
+/// file is one the bump writes or another; with it, the writeback's
+/// refusal is. `tag` has no dirty-tree check: an edit in a file it writes
+/// is its stop, and an edit in another file is none.
 #[test]
 fn a_dry_run_over_uncommitted_edits_warns_and_repeats_the_refusal_in_every_config_mode() {
     assert!(
         tool_on_path("git") && tool_on_path("cargo"),
         "this test runs git and cargo"
     );
+    const DIRTY: &str = "working tree has uncommitted changes — commit them or pass --allow-dirty";
     for mode in MODES {
-        for command in ["tag", "bump"] {
+        let writeback = format!(
+            "the version writeback would write over uncommitted changes, so nothing was written: {} (staged and unstaged); commit or stash them, then run again",
+            rewritten_manifest(mode)
+        );
+        let cases: [(&str, bool, Option<String>); 6] = [
+            ("tag", true, Some(writeback.clone())),
+            ("bump", true, Some(DIRTY.to_string())),
+            (
+                "bump --allow-dirty",
+                true,
+                Some(format!(
+                    "{writeback} (`--allow-dirty` does not cover a file the writeback writes)"
+                )),
+            ),
+            ("tag", false, None),
+            ("bump", false, Some(DIRTY.to_string())),
+            ("bump --allow-dirty", false, None),
+        ];
+        for (command, manifest_edited, stop) in cases {
             let (_top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
-            edit_manifest_staged_and_unstaged(&repo, &proj, mode);
+            if manifest_edited {
+                edit_manifest_staged_and_unstaged(&repo, &proj, mode);
+            } else {
+                write(&repo.join("notes.txt"), "an unrelated edit\n");
+            }
             let head = git_out(&repo, &["rev-parse", "HEAD"]);
             let before = tree_state(&repo);
             let mut args = if command == "tag" {
@@ -773,22 +800,30 @@ fn a_dry_run_over_uncommitted_edits_warns_and_repeats_the_refusal_in_every_confi
             } else {
                 bump_args(mode, name)
             };
-            args.push("--dry-run".to_string());
-            let (ok, out) = anodizer(&proj, &args, None);
-            assert!(ok, "{mode} {command}: {out}");
-            let expected = format!(
-                "Warning would stop: the version writeback would write over uncommitted changes, so nothing was written: {} (staged and unstaged); commit or stash them, then run again",
-                rewritten_manifest(mode)
-            );
+            if command.ends_with("--allow-dirty") {
+                args.push("--allow-dirty".to_string());
+            }
+            let case = format!("{mode} {command} (manifest edited: {manifest_edited})");
+            let mut dry = args.clone();
+            dry.push("--dry-run".to_string());
+            let (ok, out) = anodizer(&proj, &dry, None);
+            assert!(ok, "{case}: {out}");
             let warned: Vec<&str> = out
                 .lines()
                 .map(str::trim_start)
                 .filter(|l| l.starts_with("Warning would stop: "))
                 .collect();
+            assert_eq!(tree_state(&repo), before, "{case}: {out}");
+            assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), head, "{case}");
+            let Some(stop) = stop else {
+                assert!(warned.is_empty(), "{case}: {out}");
+                continue;
+            };
+            let expected = format!("Warning would stop: {stop}");
             assert_eq!(
                 warned,
                 [expected.as_str(), expected.as_str()],
-                "{mode} {command}: {out}"
+                "{case}: {out}"
             );
             let last = out
                 .lines()
@@ -796,12 +831,18 @@ fn a_dry_run_over_uncommitted_edits_warns_and_repeats_the_refusal_in_every_confi
                 .find(|l| !l.trim().is_empty())
                 .unwrap()
                 .trim_start();
-            assert_eq!(
-                last, expected,
-                "{mode} {command}: the warning ends the run: {out}"
+            assert_eq!(last, expected, "{case}: the warning ends the run: {out}");
+            // The real run stops on the same text, before any write.
+            let (ok, out) = anodizer(&proj, &args, None);
+            assert!(!ok, "{case}: {out}");
+            assert!(
+                out.lines()
+                    .map(str::trim_start)
+                    .any(|l| l == format!("Error {stop}")),
+                "{case}: {out}"
             );
-            assert_eq!(tree_state(&repo), before, "{mode} {command}: {out}");
-            assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), head, "{mode}");
+            assert_eq!(tree_state(&repo), before, "{case}: {out}");
+            assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), head, "{case}");
         }
     }
 }
@@ -891,9 +932,10 @@ fn a_crate_directory_named_like_a_glob_counts_only_its_own_commits() {
     );
 }
 
-/// The refusal and the dry-run warning quoted on the auto-tagging page are
-/// what `tag` and `bump --commit --allow-dirty` print over an edited
-/// manifest.
+/// The refusals and the dry-run warnings quoted on the auto-tagging page
+/// are what `tag`, `bump --commit --dry-run` and `bump --commit
+/// --allow-dirty` print over an edited manifest, and the files the page
+/// says each command writes are the ones it commits.
 #[test]
 fn the_writeback_refusals_quoted_in_the_auto_tagging_docs_are_what_tag_and_bump_print() {
     assert!(
@@ -923,6 +965,10 @@ fn the_writeback_refusals_quoted_in_the_auto_tagging_docs_are_what_tag_and_bump_
     dry_args.push("--dry-run".to_string());
     let (ok, dry) = anodizer(&proj, &dry_args, None);
     assert!(ok, "{dry}");
+    let mut bump_dry = bump_args("single crate", name);
+    bump_dry.push("--dry-run".to_string());
+    let (ok, bump_dry) = anodizer(&proj, &bump_dry, None);
+    assert!(ok, "{bump_dry}");
     edit_manifest_staged_and_unstaged(&repo, &proj, "single crate");
     let mut bump = bump_args("single crate", name);
     bump.push("--allow-dirty".to_string());
@@ -933,14 +979,162 @@ fn the_writeback_refusals_quoted_in_the_auto_tagging_docs_are_what_tag_and_bump_
     errors.extend(printed(&bump, "Error "));
     let mut warnings = printed(&dry, "Warning ");
     warnings.dedup();
+    let mut bump_warnings = printed(&bump_dry, "Warning ");
+    bump_warnings.dedup();
+    warnings.extend(bump_warnings);
     assert_eq!(quoted("Error "), errors, "the page's Error lines");
     assert_eq!(quoted("Warning "), warnings, "the page's Warning lines");
     assert_eq!(quoted("Error ").len(), 2, "the page quotes two Error lines");
     assert_eq!(
         quoted("Warning ").len(),
-        1,
-        "the page quotes one Warning line"
+        2,
+        "the page quotes two Warning lines"
     );
+
+    // The page names the files each command writes: `tag` rewrites an
+    // enrolled version file, `bump --commit` leaves it as it is.
+    for sentence in [
+        "`anodizer tag` writes the manifests, the `Cargo.lock`, the enrolled `version_files` and, with `--changelog`, the changelog.",
+        "`anodizer bump --commit` writes the manifests, the `Cargo.lock` and, with `--changelog`, the changelog; it rewrites no `version_files`.",
+    ] {
+        assert!(page.lines().any(|l| l == sentence), "{sentence}");
+    }
+    for mode in MODES {
+        for command in ["tag", "bump"] {
+            let (_top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
+            enroll(&repo, &proj, "version_files:\n  - docs/install.md\n");
+            write(&proj.join("docs/install.md"), "install 1.0.0\n");
+            run_git(&repo, &["add", "-A"]);
+            run_git(&repo, &["commit", "-q", "-m", "docs: install"]);
+            let args = if command == "tag" {
+                tag_args(mode, name)
+            } else {
+                bump_args(mode, name)
+            };
+            let (ok, out) = anodizer(&proj, &args, None);
+            assert!(ok, "{mode} {command}: {out}");
+            let committed = git_out(&repo, &["show", "--name-only", "--format=", "HEAD"]);
+            let install = std::fs::read_to_string(proj.join("docs/install.md")).unwrap();
+            if command == "tag" {
+                assert!(
+                    committed.lines().any(|l| l == "docs/install.md"),
+                    "{mode}: {committed}"
+                );
+                assert_ne!(install, "install 1.0.0\n", "{mode} {command}");
+            } else {
+                assert!(
+                    !committed.lines().any(|l| l == "docs/install.md"),
+                    "{mode}: {committed}"
+                );
+                assert_eq!(install, "install 1.0.0\n", "{mode} {command}");
+            }
+        }
+    }
+}
+
+/// A version file `HEAD` does not hold that the operator marked to add
+/// (`git add -N`) or staged (`git add`) holds their own content, so `tag`
+/// refuses it before any write, naming the state, in every config mode.
+#[test]
+fn an_intent_to_add_or_newly_staged_version_file_is_refused_in_every_config_mode() {
+    assert!(
+        tool_on_path("git") && tool_on_path("cargo"),
+        "this test runs git and cargo"
+    );
+    for mode in MODES {
+        for (flag, state) in [("-N", "intent-to-add"), ("--", "newly staged")] {
+            let (_top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
+            enroll(&repo, &proj, "version_files:\n  - docs/new.md\n");
+            write(&proj.join("docs/new.md"), "operator draft 1.0.0\n");
+            let rel = proj
+                .join("docs/new.md")
+                .strip_prefix(&repo)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            run_git(&repo, &["add", flag, &rel]);
+            let head = git_out(&repo, &["rev-parse", "HEAD"]);
+            let before = tree_state(&repo);
+            let (ok, out) = anodizer(&proj, &tag_args(mode, name), None);
+            assert!(!ok, "{mode} {state}: {out}");
+            let refusal = format!(
+                "Error the version writeback would write over uncommitted changes, so nothing was written: docs/new.md ({state}); commit or stash them, then run again"
+            );
+            assert!(
+                out.lines().any(|l| l.trim_start() == refusal),
+                "{mode} {state}: {out}"
+            );
+            assert_eq!(tree_state(&repo), before, "{mode} {state}: {out}");
+            assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), head, "{mode}");
+        }
+    }
+}
+
+/// A file the writeback wrote that changes before the bump commit (here a
+/// `cargo` on `PATH` that appends to the enrolled version file while it
+/// refreshes the lockfile) stops the commit in every config mode through
+/// the one check, and the change stays in the file. Single crate and
+/// per-crate write the version file before the lock refresh, so the change
+/// comes after the run wrote it; lockstep writes it after, so the file
+/// already held the change when the writeback recorded it.
+#[cfg(unix)]
+#[test]
+fn a_file_changed_between_the_writeback_and_the_commit_is_refused_in_every_config_mode() {
+    assert!(
+        tool_on_path("git") && tool_on_path("cargo"),
+        "this test runs git and cargo"
+    );
+    let real_cargo = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("cargo"))
+        .find(|p| p.is_file())
+        .unwrap();
+    for mode in MODES {
+        let (_top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
+        enroll(&repo, &proj, "version_files:\n  - docs/install.md\n");
+        let install = proj.join("docs/install.md");
+        write(&install, "install 1.0.0\n");
+        run_git(&repo, &["add", "-A"]);
+        run_git(&repo, &["commit", "-q", "-m", "docs: install"]);
+        let bin = TempDir::new().unwrap();
+        anodizer_core::test_helpers::fake_tool::write_executable_script(
+            &bin.path().join("cargo"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = update ]; then echo 'racing operator edit' >> '{}'; exit 0; fi\nexec '{}' \"$@\"\n",
+                install.display(),
+                real_cargo.display()
+            ),
+        );
+        let path = std::env::join_paths(
+            std::iter::once(bin.path().to_path_buf())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let head = git_out(&repo, &["rev-parse", "HEAD"]);
+        let tags = git_out(&repo, &["tag"]);
+        let (ok, out) = anodizer(&proj, &tag_args(mode, name), Some(&path));
+        assert!(!ok, "{mode}: {out}");
+        let how = if mode == "lockstep" {
+            "held uncommitted changes before the version writeback"
+        } else {
+            "changed after the run wrote it"
+        };
+        let refusal = format!(
+            "Error the bump commit would carry edits the run did not make: docs/install.md {how}; commit or stash them, then run again"
+        );
+        assert!(
+            out.lines().any(|l| l.trim_start() == refusal),
+            "{mode}: {out}"
+        );
+        assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), head, "{mode}");
+        assert_eq!(git_out(&repo, &["tag"]), tags, "{mode}");
+        let kept = std::fs::read_to_string(&install).unwrap();
+        assert!(kept.ends_with("racing operator edit\n"), "{mode}: {kept}");
+        assert_eq!(
+            git_out(&repo, &["status", "--porcelain"]),
+            "M docs/install.md",
+            "{mode}: only the changed file is left modified: {out}"
+        );
+    }
 }
 
 /// A run ended by SIGTERM while git stages the bump commit (the writeback

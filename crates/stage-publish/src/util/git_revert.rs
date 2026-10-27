@@ -284,7 +284,7 @@ fn git_stdout(repo_path: &Path, args: &[&str]) -> Result<String> {
             anodizer_core::git::shown_git_args(args),
             anodizer_core::path_util::display_path(repo_path),
             anodizer_core::text::exit_text(output.status.code()),
-            anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr)),
+            anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr), args),
         );
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -360,7 +360,10 @@ fn revert_commit_in(path: &Path, commit: &str, source_root: &Path) -> Result<()>
             "git_revert: git revert {commit} failed in {} ({})\nstderr: {}",
             anodizer_core::path_util::display_path(path),
             anodizer_core::text::exit_text(output.status.code()),
-            anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr)),
+            anodizer_core::git::shown_git_text(
+                &String::from_utf8_lossy(&output.stderr),
+                &["revert", commit, "--no-edit"]
+            ),
         );
     }
     Ok(())

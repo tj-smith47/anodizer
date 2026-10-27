@@ -101,9 +101,9 @@ pub use tags::{
     tag_in_family, tag_in_family_excluding_siblings, tag_points_at_head_in, tag_position_in,
 };
 pub use tree_guard::{
-    EditState, PutBack, TreeGuard, planning, put_back_open_writebacks, record_before_write,
-    recorded_over_uncommitted_edits, uncommitted_edits_refusal, write_recorded,
-    write_recorded_with,
+    EditState, ForeignEdit, PutBack, TreeGuard, edits_the_run_did_not_make, planning,
+    put_back_open_writebacks, record_before_write, record_written, uncommitted_edits_refusal,
+    write_recorded, write_recorded_with,
 };
 pub use worktree::Worktree;
 
@@ -210,18 +210,30 @@ pub fn shown_git_args(args: &[&str]) -> String {
 }
 
 /// Text git wrote (its stderr or stdout) as a message shows it: git
-/// quotes a pathspec it could not match as it was handed, so the
-/// `:(literal)` prefix [`literal_pathspec`] puts on a path is taken out.
+/// quotes a pathspec it could not match as it was handed, so each literal
+/// pathspec among `args`, the arguments the run handed git, is shown as the
+/// path [`literal_pathspec`] made it from. Any other `:(literal)` in the
+/// text, a hook's own words say, is kept.
 ///
 /// ```
+/// let spec = anodizer_core::git::literal_pathspec("crates/[a]");
 /// let err = "fatal: pathspec ':(literal)crates/[a]' did not match any files";
 /// assert_eq!(
-///     anodizer_core::git::shown_git_text(err),
+///     anodizer_core::git::shown_git_text(err, &["add", "--", &spec]),
 ///     "fatal: pathspec 'crates/[a]' did not match any files"
 /// );
+/// let hook = "hook :(literal)x on stderr";
+/// assert_eq!(anodizer_core::git::shown_git_text(hook, &["add", "--", &spec]), hook);
 /// ```
-pub fn shown_git_text(text: &str) -> String {
-    text.replace(LITERAL_MAGIC, "")
+pub fn shown_git_text<A: AsRef<str>>(text: &str, args: &[A]) -> String {
+    let mut shown = text.to_string();
+    for arg in args {
+        let arg = arg.as_ref();
+        if let Some(path) = arg.strip_prefix(LITERAL_MAGIC).filter(|p| !p.is_empty()) {
+            shown = shown.replace(arg, path);
+        }
+    }
+    shown
 }
 
 /// The pathspec magic that makes git read a path as written.
@@ -319,14 +331,14 @@ fn git_capture_limited(
 pub(crate) fn git_output_in(cwd: &Path, args: &[&str]) -> Result<String> {
     let output = git_capture_in(cwd, args)?;
     if !output.status.success() {
-        let stderr_raw = shown_git_text(&String::from_utf8_lossy(&output.stderr));
+        let stderr_raw = shown_git_text(&String::from_utf8_lossy(&output.stderr), args);
         let stderr_trim = stderr_raw.trim();
         // Some git failure paths print only on stdout (notably `git commit`
         // with "nothing to commit, working tree clean"). When stderr is
         // empty, fall back to stdout so the bail message is diagnostic
         // instead of `failed: ` with no further detail.
         let detail = if stderr_trim.is_empty() {
-            shown_git_text(String::from_utf8_lossy(&output.stdout).trim())
+            shown_git_text(String::from_utf8_lossy(&output.stdout).trim(), args)
         } else {
             stderr_trim.to_string()
         };
