@@ -76,7 +76,17 @@ Each crate's artifacts are hashed into the file its `name_template` renders to u
 
 ## Republish / update behavior
 
-Not applicable — this is a local packaging stage and publishes nothing.
+The stage itself publishes nothing. When a release run attaches the combined
+file to a release that already holds a copy (a re-run, or a second `--crate`
+run onto a shared tag), the release stage merges the live copy's lines with
+this run's and replaces the file last, so the uploaded file lists every
+asset on the release. This holds on GitHub, GitLab and Gitea releases; see
+[GitHub Releases](@/docs/publish/github.md#re-uploads-onto-an-existing-release).
+
+Crates whose artifacts share one release share one combined file, so they
+must hash with the same `algorithm`. `anodizer check config` and the release
+refuse crates that share a release with different algorithms, naming both
+crates and both algorithms.
 
 ## Checksum config fields
 

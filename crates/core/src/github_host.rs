@@ -46,8 +46,22 @@ fn configured(value: Option<&str>) -> Option<String> {
 /// test hook, else [`GITHUB_API`], with any trailing `/` taken off.
 pub fn api_base<E: crate::EnvSource + ?Sized>(urls: Option<&GitHubUrlsConfig>, env: &E) -> String {
     configured(urls.and_then(|u| u.api.as_deref()))
-        .or_else(|| configured(env.var("ANODIZER_GITHUB_API_BASE").as_deref()))
+        .or_else(|| test_hook(env))
         .unwrap_or_else(|| GITHUB_API.to_string())
+}
+
+/// The `ANODIZER_GITHUB_API_BASE` test hook, which points every GitHub call
+/// of a test at a loopback server. It is read only in a build with the
+/// `test-helpers` feature, so an exported variable cannot send a production
+/// run's API calls and uploads to another host.
+#[cfg(feature = "test-helpers")]
+fn test_hook<E: crate::EnvSource + ?Sized>(env: &E) -> Option<String> {
+    configured(env.var("ANODIZER_GITHUB_API_BASE").as_deref())
+}
+
+#[cfg(not(feature = "test-helpers"))]
+fn test_hook<E: crate::EnvSource + ?Sized>(_env: &E) -> Option<String> {
+    None
 }
 
 /// The REST API base of the public indexes anodizer opens pull requests
@@ -66,7 +80,7 @@ pub fn upload_base<E: crate::EnvSource + ?Sized>(
     env: &E,
 ) -> String {
     configured(urls.and_then(|u| u.upload.as_deref()))
-        .or_else(|| configured(env.var("ANODIZER_GITHUB_API_BASE").as_deref()))
+        .or_else(|| test_hook(env))
         .unwrap_or_else(|| GITHUB_UPLOADS.to_string())
 }
 

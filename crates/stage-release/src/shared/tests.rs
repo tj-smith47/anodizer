@@ -52,7 +52,9 @@ fn crates_sharing_a_release_whose_blocks_disagree_are_refused_in_every_config_mo
                 assert_eq!(
                     err,
                     "release: crates 'core' and 'app' share the release v1.0.0, but their \
-                     release blocks set release.draft, release.name_template differently; one \
+                     release blocks set release.draft, release.name_template differently \
+                     (release.draft: core leaves it unset, app renders 'true'; \
+                     release.name_template: core leaves it unset, app renders 'v1.0.0 app'); one \
                      release takes one value for each, so write the same in both (each crate \
                      keeps its own ids, exclude, extra_files, templated_extra_files, \
                      include_meta, skip_upload, skip)"
@@ -106,12 +108,55 @@ fn crates_sharing_a_release_are_compared_by_what_their_blocks_render_in_every_co
             if template.is_some() && mode == "lockstep" {
                 let err = format!("{:#}", result.expect_err(mode));
                 assert!(
-                    err.contains("release blocks set release.name_template differently"),
+                    err.contains(
+                        "release blocks set release.name_template differently \
+                         (release.name_template: core renders 'core', app renders 'app')"
+                    ),
                     "{mode}: {err}"
                 );
             } else {
                 result.unwrap_or_else(|e| panic!("{mode} {case}: {e:#}"));
             }
+        }
+    }
+}
+
+/// Two crates of one release whose checksum algorithms differ are refused
+/// before any release, naming both crates and both algorithms: the release
+/// holds one combined checksums file for both. A crate on its own release
+/// keeps its own algorithm.
+#[test]
+fn crates_sharing_a_release_with_different_checksum_algorithms_are_refused_in_every_config_mode() {
+    for mode in SCOPE_MODES {
+        let repo_dir = two_family_repo();
+        let config = scope_mode_config(mode, |c| {
+            c.release = Some(ReleaseConfig {
+                github: repo(),
+                ..Default::default()
+            });
+            if c.name == "app" {
+                c.checksum = Some(anodizer_core::config::ChecksumConfig {
+                    algorithm: Some("sha512".to_string()),
+                    ..Default::default()
+                });
+            }
+        });
+        let options = ContextOptions {
+            dry_run: true,
+            ..Default::default()
+        };
+        let mut ctx = scope_mode_ctx(repo_dir.path(), config, options);
+        let result = crate::ReleaseStage.run(&mut ctx);
+        if mode == "lockstep" {
+            assert_eq!(
+                format!("{:#}", result.expect_err(mode)),
+                "release: crates 'core' and 'app' share the release v1.0.0, but \
+                 checksum.algorithm is 'sha256' for core and 'sha512' for app; the release \
+                 holds one combined checksums file for both, so set the same algorithm for \
+                 both crates"
+            );
+        } else {
+            result.unwrap_or_else(|e| panic!("{mode}: {e:#}"));
         }
     }
 }

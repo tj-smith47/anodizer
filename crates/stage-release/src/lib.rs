@@ -29,6 +29,7 @@ mod github;
 pub use forge_rollback::in_crate_scope_at;
 pub use github::{PublishedAsset, fetch_published_assets};
 mod gitlab;
+mod live;
 mod promote;
 pub use promote::{GithubReleasePromoter, preflight as github_promote_preflight};
 mod dry_run;

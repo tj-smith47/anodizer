@@ -41,6 +41,9 @@ enum Uploads {
     StallApp,
     /// Every upload is attached.
     AcceptAll,
+    /// An upload of an asset whose name starts `app_` answers 500; every
+    /// other one is attached.
+    RefuseAppAssets,
 }
 
 /// The loopback GitHub: each created release is a draft listed by the
@@ -203,6 +206,7 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<Github>) {
             Uploads::RefuseAll => true,
             Uploads::RefuseApp | Uploads::StallApp => tag.starts_with("app-"),
             Uploads::AcceptAll => false,
+            Uploads::RefuseAppAssets => path.contains("name=app_"),
         };
         if refused && github.uploads == Uploads::StallApp {
             drop(github);
@@ -266,6 +270,31 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<Github>) {
                 );
                 let _ = stream.write_all(&bytes);
                 return;
+            }
+            ("PATCH", Some(((id, name), bytes))) => {
+                let renamed = serde_json::from_slice::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v["name"].as_str().map(String::from))
+                    .unwrap_or_default();
+                let size_digest = github.bytes.remove(&(id, name.clone())).unwrap_or_default();
+                github.contents.remove(&(id, name.clone()));
+                github
+                    .bytes
+                    .insert((id, renamed.clone()), size_digest.clone());
+                github
+                    .contents
+                    .insert((id, renamed.clone()), (asset, bytes.clone()));
+                if let Some(names) = github.attached.get_mut(&id) {
+                    for n in names.iter_mut() {
+                        if *n == name {
+                            n.clone_from(&renamed);
+                        }
+                    }
+                }
+                (
+                    "200 OK",
+                    asset_json(asset, &renamed, size_digest.0, &size_digest.1).to_string(),
+                )
             }
             ("DELETE", Some(((id, name), _))) => {
                 github.contents.remove(&(id, name.clone()));
@@ -601,6 +630,36 @@ fn preserved_dist(dir: &Path, mode: &Mode) {
         "commit": head.trim(),
     });
     std::fs::write(dist.join("context.json"), context.to_string()).unwrap();
+}
+
+/// Run the determinism harness over `dir` for the host target and keep
+/// its dist at `dest`, as the release workflow's determinism job does.
+fn preserve_dist(dir: &Path, dest: &Path, envs: &[(&str, &Path)]) {
+    let host = common::host_triple();
+    let mut cmd =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .github_api_refused();
+    cmd.current_dir(dir)
+        .args([
+            "check",
+            "determinism",
+            "--runs",
+            "2",
+            "--stages",
+            "build,archive",
+        ])
+        .args(["--targets", host.as_str(), "--preserve-dist"])
+        .arg(dest);
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "check determinism --preserve-dist: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn run(dir: &Path, bin: &Path, args: &[&str], token: Option<&str>) -> (bool, String) {
@@ -1246,25 +1305,7 @@ fn a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path();
     let (api, github) = spawn_github(Uploads::AcceptAll);
-    repository(dir, &MODES[2], api);
-    let yaml = std::fs::read_to_string(dir.join(".anodizer.yaml"))
-        .unwrap()
-        .replace("core-v{{ Version }}", "v{{ Version }}")
-        .replace("app-v{{ Version }}", "v{{ Version }}")
-        .replace(
-            "      - name: app",
-            "  - name: ws2\n    crates:\n      - name: app",
-        );
-    std::fs::write(dir.join(".anodizer.yaml"), &yaml).unwrap();
-    for args in [
-        &["add", "-A"][..],
-        &["commit", "-qm", "chore: two workspaces"],
-        &["tag", "-d", "core-v1.0.0"],
-        &["tag", "-d", "app-v1.0.0"],
-        &["tag", "-a", "v1.0.0", "-m", "v1.0.0"],
-    ] {
-        anodizer_core::test_helpers::git_test_ok(dir, args);
-    }
+    two_workspaces_on_one_tag(dir, api);
     outputs += &check_rerun(
         "workspace ws2 after workspace ws",
         dir,
@@ -1353,6 +1394,137 @@ fn a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_
         "the page quotes {}\n{outputs}",
         refused[0]
     );
+}
+
+/// A repository of two workspaces, `ws` holding `core` and `ws2` holding
+/// `app`, whose crates both tag `v{{ Version }}` at 1.0.0, so they share
+/// the one release of `v1.0.0`.
+fn two_workspaces_on_one_tag(dir: &Path, api: SocketAddr) {
+    repository(dir, &MODES[2], api);
+    let yaml = std::fs::read_to_string(dir.join(".anodizer.yaml"))
+        .unwrap()
+        .replace("core-v{{ Version }}", "v{{ Version }}")
+        .replace("app-v{{ Version }}", "v{{ Version }}")
+        .replace(
+            "      - name: app",
+            "  - name: ws2\n    crates:\n      - name: app",
+        );
+    std::fs::write(dir.join(".anodizer.yaml"), &yaml).unwrap();
+    for args in [
+        &["add", "-A"][..],
+        &["commit", "-qm", "chore: two workspaces"],
+        &["tag", "-d", "core-v1.0.0"],
+        &["tag", "-d", "app-v1.0.0"],
+        &["tag", "-a", "v1.0.0", "-m", "v1.0.0"],
+    ] {
+        anodizer_core::test_helpers::git_test_ok(dir, args);
+    }
+}
+
+/// A second crate's run whose archive upload fails after its checksums file
+/// was merged leaves the release's checksums file as it was: the merged file
+/// replaces the live one only after every other asset is uploaded. The run
+/// fails, no temporary upload is left on the release, and the same run again
+/// converges on the checksums one run over both crates writes. A lockstep
+/// pair under `--crate`, and two workspaces sharing one tag.
+#[test]
+fn a_failed_upload_after_the_checksums_merge_leaves_the_live_checksums_unchanged() {
+    for shape in ["lockstep", "workspaces"] {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let (api, github) = spawn_github(Uploads::AcceptAll);
+        let (first, second): (Vec<&str>, Vec<&str>) = if shape == "lockstep" {
+            repository(dir, &MODES[1], api);
+            (
+                vec![
+                    "release",
+                    "--crate",
+                    "core",
+                    "--single-target",
+                    RELEASE_SKIP,
+                ],
+                vec![
+                    "release",
+                    "--crate",
+                    "app",
+                    "--single-target",
+                    "--clean",
+                    RELEASE_SKIP,
+                ],
+            )
+        } else {
+            two_workspaces_on_one_tag(dir, api);
+            (
+                vec![
+                    "release",
+                    "--workspace",
+                    "ws",
+                    "--single-target",
+                    RELEASE_SKIP,
+                ],
+                vec![
+                    "release",
+                    "--workspace",
+                    "ws2",
+                    "--single-target",
+                    "--clean",
+                    RELEASE_SKIP,
+                ],
+            )
+        };
+        let gh = TempDir::new().unwrap();
+        install_gh(gh.path(), &gh.path().join("state"));
+        let (ok, text) = run(dir, gh.path(), &first, Some(TOKEN));
+        assert!(ok, "{shape}: the first run releases:\n{text}");
+        let live = |github: &Github| -> (String, String) {
+            let name = github
+                .attached
+                .values()
+                .flatten()
+                .find(|n| n.ends_with("checksums.txt"))
+                .cloned()
+                .expect("a checksums file on the release");
+            let text = github.asset_text("v1.0.0", &name).unwrap();
+            (name, text)
+        };
+        let before = live(&github.lock().unwrap());
+        github.lock().unwrap().uploads = Uploads::RefuseAppAssets;
+        let (ok, text) = run(dir, gh.path(), &second, Some(TOKEN));
+        assert!(
+            !ok,
+            "{shape}: the refused archive upload fails the run:\n{text}"
+        );
+        {
+            let github = github.lock().unwrap();
+            assert_eq!(
+                live(&github),
+                before,
+                "{shape}: the live checksums file is the one the first run left\n{text}"
+            );
+            let attached: Vec<&String> = github.attached.values().flatten().collect();
+            assert!(
+                !attached.iter().any(|n| n.contains("anodizer-replace")),
+                "{shape}: no temporary upload is left: {attached:?}"
+            );
+        }
+        github.lock().unwrap().uploads = Uploads::AcceptAll;
+        let (ok, text) = run(dir, gh.path(), &second, Some(TOKEN));
+        assert!(ok, "{shape}: the same run again succeeds:\n{text}");
+        let github = github.lock().unwrap();
+        let listed = assert_checksums_list_the_release(shape, &github);
+        let names: Vec<&String> = listed.values().flatten().collect();
+        for name in ["core_1.0.0_", "app_1.0.0_"] {
+            assert!(
+                names.iter().any(|n| n.starts_with(name)),
+                "{shape}: the merged checksums list {name}: {names:?}"
+            );
+        }
+        let attached: Vec<&String> = github.attached.values().flatten().collect();
+        assert!(
+            !attached.iter().any(|n| n.contains("anodizer-replace")),
+            "{shape}: no temporary upload is left: {attached:?}"
+        );
+    }
 }
 
 /// The `curl | sh` installer names the archive the release holds: crate
@@ -1555,6 +1727,161 @@ fn a_release_that_signs_its_checksums_converges_on_a_rerun_and_a_second_merge() 
             assert!(ok, "{label}: {args:?}\n{text}");
         }
         assert_checksums_list_the_release(&label, &github.lock().unwrap());
+    }
+}
+
+/// A `cosign` that writes a new signature and certificate on every run, as a
+/// keyless signer does, to the files its `--output-signature=` and
+/// `--output-certificate=` options name.
+fn install_cosign(bin: &Path) -> PathBuf {
+    std::fs::create_dir_all(bin).unwrap();
+    let path = bin.join("cosign");
+    anodizer_core::test_helpers::fake_tool::write_executable_script(
+        &path,
+        r#"#!/bin/sh
+stamp="$(date +%s%N)-$$"
+for arg in "$@"; do
+  case "$arg" in
+    --output-signature=*) printf 'sig %s\n' "$stamp" > "${arg#--output-signature=}" ;;
+    --output-certificate=*) printf 'cert %s\n' "$stamp" > "${arg#--output-certificate=}" ;;
+  esac
+done
+"#,
+    );
+    path
+}
+
+/// The requests a run made that write an asset: an upload, a delete or a
+/// rename.
+fn asset_writes(requests: &[String]) -> Vec<&String> {
+    requests
+        .iter()
+        .filter(|r| {
+            r.starts_with("POST /upload/")
+                || r.starts_with("DELETE ")
+                || r.starts_with("PATCH /repos/acme/widget/releases/assets/")
+        })
+        .collect()
+}
+
+/// A release whose `binary_signs:` sign the bare binary, which is not
+/// uploaded, run again over the live release uploads nothing, deletes
+/// nothing and renames nothing: each signature and certificate is decided by
+/// the archive that ships its binary, and the archive is the one the release
+/// holds. The same holds for a `--publish-only` run whose dist moved with
+/// its checkout, as a CI job that downloads the preserved dist leaves it.
+/// gpg and a cosign that writes a certificate, in a single crate, a lockstep
+/// pair and per-crate tags.
+#[test]
+fn a_release_that_signs_its_binaries_converges_on_a_rerun_and_a_moved_publish_only_in_every_config_mode()
+ {
+    const SIGN_SKIP: &str = "--skip=sbom,announce,verify-release,preflight,publish";
+    let gpg = GpgHome::new();
+    let tools = TempDir::new().unwrap();
+    let cosign = install_cosign(tools.path());
+    let envs = [("GNUPGHOME", gpg.0.path())];
+    for signer in ["gpg", "cosign"] {
+        let block = if signer == "gpg" {
+            "binary_signs:\n  - cmd: gpg\n    args: [\"--batch\", \"--yes\", \"--detach-sig\", \"--output\", \"${signature}\", \"${artifact}\"]\n".to_string()
+        } else {
+            format!(
+                "binary_signs:\n  - cmd: {}\n    args: [\"sign-blob\", \"--yes\", \"--output-signature=${{signature}}\", \"--output-certificate=${{certificate}}\", \"${{artifact}}\"]\n    certificate: \"{{{{ .Artifact }}}}.pem\"\n    verify:\n      enabled: false\n",
+                cosign.display()
+            )
+        };
+        for mode in &MODES {
+            for shape in ["release", "publish-only"] {
+                let label = format!("{signer} {shape} {}", mode.name);
+                let outer = TempDir::new().unwrap();
+                let first = outer.path().join("a");
+                std::fs::create_dir_all(&first).unwrap();
+                let (api, github) = spawn_github(Uploads::AcceptAll);
+                repository(&first, mode, api);
+                amend_config(&first, mode, |yaml| format!("{yaml}{block}"));
+                let gh = TempDir::new().unwrap();
+                install_gh(gh.path(), &gh.path().join("state"));
+                let scoped = |rest: &[&'static str]| {
+                    let mut args = vec!["release"];
+                    args.extend(mode.scope());
+                    args.extend(rest);
+                    args
+                };
+                let publish = scoped(&[
+                    "--publish-only",
+                    "--skip=preflight,sbom,announce,verify-release,publish",
+                ]);
+                let (ok, text) = run_with(
+                    &first,
+                    gh.path(),
+                    &scoped(&["--single-target", SIGN_SKIP]),
+                    Some(TOKEN),
+                    &envs,
+                );
+                assert!(ok, "{label}: the first run succeeds:\n{text}");
+                let (dir, again) = if shape == "release" {
+                    (
+                        first.clone(),
+                        scoped(&["--single-target", "--clean", SIGN_SKIP]),
+                    )
+                } else {
+                    // The determinism harness preserves the dist a CI
+                    // publish job downloads into a checkout elsewhere: its
+                    // binaries under `_preserved-bin`, recorded under
+                    // another path than the run that signed them.
+                    let preserved = outer.path().join("preserved");
+                    preserve_dist(&first, &preserved, &envs);
+                    std::fs::remove_dir_all(first.join("dist")).unwrap();
+                    let moved = outer.path().join("b");
+                    std::fs::rename(&first, &moved).unwrap();
+                    std::fs::rename(&preserved, moved.join("dist")).unwrap();
+                    (moved, publish)
+                };
+                let before = github.lock().unwrap().requests.len();
+                let (ok, text) = run_with(&dir, gh.path(), &again, Some(TOKEN), &envs);
+                assert!(ok, "{label}: the second run succeeds:\n{text}");
+                let github = github.lock().unwrap();
+                let writes = asset_writes(&github.requests[before..]);
+                assert!(
+                    writes.is_empty(),
+                    "{label}: the second run writes no asset: {writes:#?}\n{text}"
+                );
+                // The second run signs again, so its signatures differ from the
+                // live ones; only the subject read through the registry keeps
+                // them off the upload list.
+                assert!(
+                    text.contains("signing "),
+                    "{label}: the second run re-signs its binaries:\n{text}"
+                );
+                assert!(
+                    text.contains(
+                        "skipped artifact uploads — release already live with assets attached"
+                    ),
+                    "{label}:\n{text}"
+                );
+                let attached: Vec<&String> = github.attached.values().flatten().collect();
+                for (name, ..) in mode.crates {
+                    let prefix = if mode.crates.len() == 1 {
+                        "demo_".to_string()
+                    } else {
+                        format!("{name}_")
+                    };
+                    assert!(
+                        attached
+                            .iter()
+                            .any(|a| a.starts_with(&prefix) && a.ends_with(".sig")),
+                        "{label}: {name}'s binary signature is on the release: {attached:?}"
+                    );
+                    if signer == "cosign" {
+                        assert!(
+                            attached
+                                .iter()
+                                .any(|a| a.starts_with(&prefix) && a.ends_with(".pem")),
+                            "{label}: {name}'s certificate is on the release: {attached:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 

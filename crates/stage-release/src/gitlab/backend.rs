@@ -164,10 +164,10 @@ pub(crate) fn run_gitlab_backend(
             release_name, tag, project_id
         ));
 
-        // Upload artifacts through the shared forge upload loop (probe /
-        // idempotent-skip / delete-then-upload policy lives in
-        // `forge::run_upload_loop`; this backend contributes only the
-        // GitLab API calls).
+        // The release may already hold assets (a re-run, another crate
+        // sharing the tag): `live::attach_to_release` reads them once and
+        // uploads only what the release lacks, the combined checksums file
+        // last.
         if skip_upload {
             log.status("skipped artifact uploads — skip_upload is set");
         } else {
@@ -188,10 +188,20 @@ pub(crate) fn run_gitlab_backend(
                 pkg: use_pkg_registry
                     .then(|| (project_name_for_pkg.clone(), version_for_pkg.clone())),
                 replace_existing_artifacts,
+                token: token_str.clone(),
+                use_job_token,
                 log: log.clone(),
                 legacy_path_probe: tokio::sync::OnceCell::new(),
             });
-            crate::forge::run_upload_loop(forge_client, &plan, artifact_entries, log).await?;
+            crate::live::attach_to_release(
+                forge_client,
+                &plan,
+                ctx,
+                log,
+                artifact_entries,
+                ("GitLab", tag),
+            )
+            .await?;
         }
 
         // GitLab does not support draft releases — publish is a no-op.
@@ -206,4 +216,60 @@ pub(crate) fn run_gitlab_backend(
         repo_cfg.owner.clone(),
         repo_cfg.name.clone(),
     )))
+}
+
+/// Where each asset of the GitLab release for `tag` on `owner/name` is
+/// read, by name; `None` when the release does not exist.
+pub(crate) async fn live_sources(
+    ctx: &anodizer_core::context::Context,
+    log: &anodizer_core::log::StageLogger,
+    token: &str,
+    owner: &str,
+    name: &str,
+    tag: &str,
+) -> Result<Option<std::collections::HashMap<String, crate::live::LiveAssetSource>>> {
+    let gitlab_urls = ctx.config.gitlab_urls.clone().unwrap_or_default();
+    let api_url = gitlab_urls
+        .api
+        .unwrap_or_else(|| DEFAULT_GITLAB_API.to_string());
+    let download_url = gitlab_urls
+        .download
+        .unwrap_or_else(|| DEFAULT_GITLAB_DOWNLOAD.to_string());
+    let use_job_token = resolve_use_job_token_with_env(
+        gitlab_urls.use_job_token.unwrap_or(false),
+        token,
+        ctx.env_source(),
+    );
+    let client = build_gitlab_client(
+        token,
+        gitlab_urls.skip_tls_verify.unwrap_or(false),
+        use_job_token,
+    )?;
+    let policy = ctx.retry_policy();
+    let project_id = gitlab_project_id(owner, name);
+    let gitlab_ctx = GitlabCtx {
+        client: &client,
+        api_url: &api_url,
+        project_id: &project_id,
+        policy: &policy,
+        deadline: ctx.retry_deadline(),
+        log,
+    };
+    let links = match gitlab_list_asset_links(&gitlab_ctx, tag).await {
+        Ok(links) => links,
+        Err(e) if anodizer_core::retry::http_status(&e) == 404 => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let bases = [api_url.as_str(), download_url.as_str()];
+    Ok(Some(
+        links
+            .into_iter()
+            .map(|link| {
+                (
+                    link.name,
+                    link_source(link.url, token, use_job_token, &bases),
+                )
+            })
+            .collect(),
+    ))
 }

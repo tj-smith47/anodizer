@@ -159,7 +159,17 @@ pub fn generate_binstall_metadata(
         }
     }
 
-    std::fs::write(&cargo_toml_path, doc.to_string()).with_context(|| {
+    let updated = doc.to_string();
+    // Rewriting identical bytes still moves the manifest's mtime, which a tool
+    // comparing mtimes reads as an edit.
+    if updated == content {
+        log.verbose(&format!(
+            "[package.metadata.binstall] in {} is already current",
+            crate::path_util::display_path(&cargo_toml_path)
+        ));
+        return Ok(());
+    }
+    std::fs::write(&cargo_toml_path, updated).with_context(|| {
         format!(
             "failed to write {}",
             crate::path_util::display_path(&cargo_toml_path)
@@ -713,6 +723,49 @@ mod tests {
     ) -> Result<()> {
         crate_cfg.path = path.to_string();
         generate_binstall_metadata(&crate_cfg, cfg, default_targets, ctx, false)
+    }
+
+    #[test]
+    fn a_table_that_is_already_current_leaves_the_manifest_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = tmp.path().join("Cargo.toml");
+        std::fs::write(
+            &manifest,
+            "[package]\nname = \"myapp\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        let binstall_cfg = BinstallConfig {
+            enabled: Some(true),
+            pkg_url: Some("https://example.com/{ version }.tar.gz".to_string()),
+            bin_dir: None,
+            pkg_fmt: None,
+            overrides: None,
+        };
+        let path = tmp.path().to_str().unwrap();
+        gen_meta(path, &binstall_cfg, &mut make_ctx(), false).unwrap();
+        let written = std::fs::read(&manifest).unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&manifest)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let mut ctx = make_ctx();
+        gen_meta(path, &binstall_cfg, &mut ctx, false).unwrap();
+
+        assert_eq!(std::fs::read(&manifest).unwrap(), written);
+        assert_eq!(
+            std::fs::metadata(&manifest).unwrap().modified().unwrap(),
+            old,
+            "an unchanged table must not touch the manifest, or cargo rebuilds the crate"
+        );
+        assert!(
+            ctx.tree_mutations().is_empty(),
+            "{:?}",
+            ctx.tree_mutations()
+        );
     }
 
     #[test]

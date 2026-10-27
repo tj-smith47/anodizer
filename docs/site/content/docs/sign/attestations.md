@@ -54,7 +54,7 @@ To narrow the set, list one or more kinds. A kind names a class of artifact; a f
 |---|---|
 | `archive` | packaged archives (`.tar.gz`, `.zip`), self-extracting archives and AppImages |
 | `binary` | raw uploadable binaries |
-| `checksum` | checksum files (`checksums.txt` + split sidecars) |
+| `checksum` | the split checksum sidecars; the combined checksums file is never a subject (see below) |
 | `package` | Linux packages (`.deb` / `.rpm` / `.apk`) + source RPMs |
 | `source` | source archive tarball |
 | `sbom` | generated SBOM documents |
@@ -91,11 +91,18 @@ the Action's OIDC identity does. This is the path used by fd, biome, and gping.
     "digest": { "sha256": "9f86d0818..." }
   },
   {
-    "name": "myapp_1.0.0_checksums.txt",
+    "name": "myapp-1.0.0-darwin-arm64.tar.gz",
     "digest": { "sha256": "2c26b46b6..." }
   }
 ]
 ```
+
+The combined checksums file is not a subject. Crates that share a release
+share one checksums file, and a second run onto a live release merges that
+file with the copy the release holds, so its digest depends on which crates
+a run selected. A subject must name the bytes the release serves, so the
+manifest lists the archives, packages and other files it names instead,
+whichever `artifacts:` kinds are selected.
 
 ### Manifest consumers
 

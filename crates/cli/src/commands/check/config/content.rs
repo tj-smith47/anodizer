@@ -897,25 +897,32 @@ pub(super) fn check_shared_release_fields(
             firsts.push((key, c));
             continue;
         };
-        let differing = first
-            .release
-            .as_ref()
-            .map(|r| {
-                anodizer_core::config::ReleaseConfig::differing_release_levels(
-                    &values(first, r),
-                    &values(c, release),
-                )
-            })
-            .unwrap_or_default();
-        if !differing.is_empty() {
-            errors.push(
-                anodizer_core::config::ReleaseConfig::shared_release_conflict(
-                    &first.name,
-                    &c.name,
-                    &format!("release of tag '{}'", key.1),
-                    &differing,
-                ),
-            );
+        let release_name = format!("release of tag '{}'", key.1);
+        if let Some(first_release) = first.release.as_ref() {
+            let a = values(first, first_release);
+            let b = values(c, release);
+            let differing = anodizer_core::config::ReleaseConfig::differing_release_levels(&a, &b);
+            if !differing.is_empty() {
+                errors.push(
+                    anodizer_core::config::ReleaseConfig::shared_release_conflict(
+                        &first.name,
+                        &a,
+                        &c.name,
+                        &b,
+                        &release_name,
+                        &differing,
+                    ),
+                );
+            }
         }
+        errors.extend(
+            anodizer_core::config::ReleaseConfig::shared_release_checksum_conflict(
+                &first.name,
+                config.checksum_algorithm_of(first),
+                &c.name,
+                config.checksum_algorithm_of(c),
+                &release_name,
+            ),
+        );
     }
 }

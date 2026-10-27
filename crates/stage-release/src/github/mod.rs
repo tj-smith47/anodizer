@@ -18,7 +18,7 @@
 mod assets;
 mod backend;
 mod client;
-mod live_checksums;
+mod live_release;
 mod lookup;
 mod rate_limit;
 mod retry_call;
@@ -30,7 +30,7 @@ mod upload_outcome;
 
 pub(crate) use assets::{delete_release_asset_by_name, find_release_asset_probe};
 pub(crate) use client::{build_octocrab_client, delete_checked};
-pub(crate) use live_checksums::merge_live_checksums;
+pub(crate) use live_release::live_sources;
 pub(crate) use rate_limit::{check_github_rate_limit_with_env, rate_limit_client};
 pub(crate) use retry_call::{
     is_octocrab_404, is_octocrab_transport_error, octocrab_retry_cause, retry_octocrab_call,

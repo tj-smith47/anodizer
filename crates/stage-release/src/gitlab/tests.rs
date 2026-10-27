@@ -3180,8 +3180,9 @@ fn run_backend_rerun_with_identical_remote_asset_skips_upload() {
     assert!(
         messages
             .iter()
-            .any(|(_, m)| m == "skipped byte-identical asset demo.tar.gz — already uploaded"),
-        "the drain must report the idempotent skip: {messages:?}"
+            .any(|(_, m)| m
+                == "skipped artifact uploads — release already live with assets attached"),
+        "the run must report that the release already holds every asset: {messages:?}"
     );
     assert!(
         !messages
@@ -3217,8 +3218,8 @@ fn run_backend_rerun_with_identical_remote_asset_skips_upload() {
     );
 }
 
-/// Size mismatch + `replace_existing_artifacts: true`: the shared loop
-/// deletes the stale link first, then re-uploads and re-links.
+/// Size mismatch + `replace_existing_artifacts: true`: the new bytes are
+/// uploaded first, then the stale link is deleted and the new one made.
 #[test]
 fn run_backend_rerun_with_differing_remote_asset_replaces_when_opted_in() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -3288,6 +3289,17 @@ fn run_backend_rerun_with_differing_remote_asset_replaces_when_opted_in() {
             ),
             times: None,
         },
+        // GitLab refuses a second link of one name, so the new link is
+        // made once the stale one is gone.
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/projects/o%2Fr/releases/v1.0.0/assets/links",
+            response: http_json(
+                "400 Bad Request",
+                serde_json::json!({"message": {"name": ["has already been taken"]}}).to_string(),
+            ),
+            times: Some(1),
+        },
         ScriptedRoute {
             method: "POST",
             path_pattern: "/projects/o%2Fr/releases/v1.0.0/assets/links",
@@ -3319,11 +3331,17 @@ fn run_backend_rerun_with_differing_remote_asset_replaces_when_opted_in() {
         .expect("returns Some on success");
 
     let entries = log.lock().unwrap();
+    let put_at = entries
+        .iter()
+        .position(|e| e.method == "PUT" && e.path.contains("/packages/generic/"))
+        .expect("the new bytes are uploaded");
+    let delete_at = entries
+        .iter()
+        .position(|e| e.method == "DELETE" && e.path.ends_with("/assets/links/9"))
+        .expect("the stale link is deleted");
     assert!(
-        entries
-            .iter()
-            .any(|e| e.method == "DELETE" && e.path.ends_with("/assets/links/9")),
-        "the stale link must be deleted before re-upload"
+        put_at < delete_at,
+        "the new bytes are uploaded before the stale link goes"
     );
     let put = entries
         .iter()
@@ -3714,4 +3732,101 @@ async fn an_asset_upload_outlasts_the_api_request_limit_on_both_paths() {
             "{method} {path}: {entries:?}"
         );
     }
+}
+
+/// A run onto a GitLab release that already holds a combined checksums link
+/// keeps the lines this run does not list, so a second crate's run on the
+/// tag leaves one file naming both crates' assets. The link on the
+/// configured host is read with the token and nothing is written.
+#[test]
+fn a_live_gitlab_checksums_link_is_merged_into_the_runs_own() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let links = serde_json::json!([{
+        "name": "demo_1.0.0_checksums.txt",
+        "id": 9,
+        "url": format!("http://{addr}/files/demo_1.0.0_checksums.txt"),
+    }])
+    .to_string();
+    let live = format!("{}  app_1.0.0_linux_amd64.tar.gz\n", "b".repeat(64));
+    let download: &'static str = Box::leak(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{live}",
+            live.len()
+        )
+        .into_boxed_str(),
+    );
+    let routes = vec![
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/projects/o%2Fr/releases/v1.0.0/assets/links?page=1&per_page=100",
+            response: http_json("200 OK", links),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/files/demo_1.0.0_checksums.txt",
+            response: download,
+            times: None,
+        },
+    ];
+    let (_addr, log) = spawn_scripted_responder_on(listener, |_| routes);
+
+    let mut ctx = build_gitlab_ctx(&format!("http://{addr}"), true);
+    let own = format!("{}  demo_1.0.0_linux_amd64.tar.gz\n", "a".repeat(64));
+    let path = dir.path().join("demo_1.0.0_checksums.txt");
+    std::fs::write(&path, &own).expect("write checksums");
+    ctx.artifacts.add(anodizer_core::artifact::Artifact {
+        kind: anodizer_core::artifact::ArtifactKind::Checksum,
+        name: "demo_1.0.0_checksums.txt".to_string(),
+        path: path.clone(),
+        target: None,
+        crate_name: "demo".to_string(),
+        metadata: std::collections::HashMap::from([(
+            anodizer_core::artifact::COMBINED_CHECKSUM_META.to_string(),
+            anodizer_core::artifact::COMBINED_CHECKSUM_VALUE.to_string(),
+        )]),
+        size: None,
+    });
+    let crate_cfg = build_gitlab_crate_cfg();
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let (stage_log, cap) = StageLogger::with_capture("release", Verbosity::Normal);
+
+    crate::live::merge_live_checksums(
+        &ctx,
+        &stage_log,
+        &rt,
+        Some("glpat-test"),
+        crate_cfg.release.as_ref().expect("release cfg"),
+        None,
+        "v1.0.0",
+        &["demo"],
+    )
+    .expect("merge");
+
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("{}  app_1.0.0_linux_amd64.tar.gz\n{own}", "b".repeat(64))
+    );
+    assert!(
+        cap.all_messages()
+            .iter()
+            .any(|(_, m)| m == "merged demo_1.0.0_checksums.txt with the copy on release v1.0.0"),
+        "{:?}",
+        cap.all_messages()
+    );
+    let entries = log.lock().unwrap();
+    let read = entries
+        .iter()
+        .find(|e| e.path == "/files/demo_1.0.0_checksums.txt")
+        .expect("the live copy is read");
+    assert!(
+        read.headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("private-token") && v == "glpat-test"),
+        "{:?}",
+        read.headers
+    );
+    assert!(entries.iter().all(|e| e.method == "GET"), "no write");
 }

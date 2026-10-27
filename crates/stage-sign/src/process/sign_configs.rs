@@ -406,10 +406,8 @@ pub(crate) fn process_sign_configs(
                 anodizer_core::artifact::subject_verdict_record(*artifact_kind, artifact_metadata);
             let mut sig_metadata = std::collections::HashMap::new();
             sig_metadata.insert("type".to_string(), "Signature".to_string());
-            sig_metadata.insert(
-                anodizer_core::artifact::SUBJECT_PATH_META.to_string(),
-                artifact_path.to_string_lossy().into_owned(),
-            );
+            let subject_meta = subject_identity(signed_binary, &sub_label);
+            sig_metadata.extend(subject_meta.clone());
             if let Some(ref subject_kind) = subject_kind_value {
                 sig_metadata.insert(
                     anodizer_core::artifact::SUBJECT_KIND_META.to_string(),
@@ -501,10 +499,7 @@ pub(crate) fn process_sign_configs(
                 };
                 let mut cert_metadata = std::collections::HashMap::new();
                 cert_metadata.insert("type".to_string(), "Certificate".to_string());
-                cert_metadata.insert(
-                    anodizer_core::artifact::SUBJECT_PATH_META.to_string(),
-                    artifact_path.to_string_lossy().into_owned(),
-                );
+                cert_metadata.extend(subject_meta.clone());
                 if let Some(ref subject_kind) = subject_kind_value {
                     cert_metadata.insert(
                         anodizer_core::artifact::SUBJECT_KIND_META.to_string(),
@@ -886,4 +881,35 @@ pub(crate) fn inject_gpg_faked_system_time(cmd: &str, args: &mut Vec<String>, en
     let injection = format!("--faked-system-time={}!", sde);
     let insert_at = if args.is_empty() { 0 } else { 1 };
     args.insert(insert_at, injection);
+}
+
+/// The metadata a signature and its certificate carry to name what they
+/// sign: the subject's registered name and target, and the sign job the two
+/// share (`anodizer_core::artifact::sidecar_subject`, `sidecar_family`).
+fn subject_identity(
+    subject: &anodizer_core::artifact::Artifact,
+    sub_label: &str,
+) -> Vec<(String, String)> {
+    let mut meta = vec![
+        (
+            anodizer_core::artifact::SUBJECT_NAME_META.to_string(),
+            subject.name.clone(),
+        ),
+        (
+            anodizer_core::artifact::SIGN_JOB_META.to_string(),
+            format!(
+                "{sub_label} {} {} {}",
+                subject.crate_name,
+                subject.target.as_deref().unwrap_or("-"),
+                subject.name
+            ),
+        ),
+    ];
+    if let Some(target) = &subject.target {
+        meta.push((
+            anodizer_core::artifact::SUBJECT_TARGET_META.to_string(),
+            target.clone(),
+        ));
+    }
+    meta
 }

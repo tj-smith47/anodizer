@@ -1,6 +1,23 @@
 use super::*;
 
 impl Config {
+    /// The checksum algorithm `crate_cfg`'s checksums are made with: its
+    /// own `checksum.algorithm`, else `defaults.checksum.algorithm`, else
+    /// [`super::ChecksumConfig::DEFAULT_ALGORITHM`].
+    pub fn checksum_algorithm_of<'a>(&'a self, crate_cfg: &'a super::CrateConfig) -> &'a str {
+        crate_cfg
+            .checksum
+            .as_ref()
+            .and_then(|c| c.algorithm.as_deref())
+            .or_else(|| {
+                self.defaults
+                    .as_ref()
+                    .and_then(|d| d.checksum.as_ref())
+                    .and_then(|c| c.algorithm.as_deref())
+            })
+            .unwrap_or(super::ChecksumConfig::DEFAULT_ALGORITHM)
+    }
+
     /// The full crate universe: top-level `crates` plus every
     /// `workspaces[].crates` entry, deduplicated by name (first-seen wins,
     /// so a top-level entry shadows a same-named workspace entry).

@@ -87,6 +87,7 @@ release:
 - GitLab does not support draft releases
 - Existing release detection: checks by tag; creates new on 403/404, updates on 200
 - Release links: each uploaded file gets a release link. Creating the link retries on a 5xx or a 429 per the top-level `retry:` policy, and a 429 waits the `Retry-After` or `RateLimit-Reset` GitLab sent (see [Retry](@/docs/general/retry.md))
+- A run onto a release that already exists (a re-run, a second crate or a `--crate` run on the same tag) lists its links once and uploads only what the release does not hold with the same size, read with a `HEAD` of the link. A link whose size the `HEAD` does not report counts as other bytes, so it stops the run unless `replace_existing_artifacts` is set. The combined checksums file the release links is read and merged into this run's, and the merged file is attached last, as on [GitHub](@/docs/publish/github.md#re-uploads-onto-an-existing-release). GitLab cannot rename a link, so a replaced checksums link is deleted and created again in one attempt, and a run that stops between the two leaves the release without it until the same command is run again
 - `replace_existing_artifacts`: on conflict (400/422), deletes the link of the same name and creates the new one in the same attempt; a 400 that no existing link explains is reported as the create failure. When the cleanup itself fails, the error prints once, the create failure first and the cleanup failure after it:
 
   ```text

@@ -410,7 +410,7 @@ crate 'app' shares the release v1.0.0 of crate 'core'
 Each crate keeps its own upload settings on the shared release: `ids`, `exclude`, `extra_files`, `templated_extra_files`, `include_meta`, `skip_upload` (which keeps only that crate's assets off) and `skip`. Every other `release:` field describes the one release, so the crates that share it set it the same. A pair that does not is refused before the release is created, and `anodizer check config` reports the same pair:
 
 ```text
-Error release: crates 'core' and 'app' share the release v1.0.0, but their release blocks set release.draft differently; one release takes one value for each, so write the same in both (each crate keeps its own ids, exclude, extra_files, templated_extra_files, include_meta, skip_upload, skip)
+Error release: crates 'core' and 'app' share the release v1.0.0, but their release blocks set release.draft differently (release.draft: core leaves it unset, app renders 'true'); one release takes one value for each, so write the same in both (each crate keeps its own ids, exclude, extra_files, templated_extra_files, include_meta, skip_upload, skip)
 ```
 
 An asset name that two of the crates both produce is uploaded once when both hold the same bytes. When the bytes differ the run is refused, since a release holds one asset per name:
@@ -428,17 +428,19 @@ skipped artifact uploads — release already live with assets attached
 
 A crate's asset names do not depend on `--crate` or `--workspace`: its archive, installers and attestation are named as a run of every crate releasing into that repository and tag names them, so a `--crate app` run after `--crate core` puts `app_1.0.0_linux_amd64.tar.gz` beside `core_1.0.0_linux_amd64.tar.gz`.
 
-The combined checksums file lists every asset of the release. A run that finds the release holding a checksums file of the same name reads it and merges its own lines in: a file this run lists takes this run's line, every other line is kept, and the lines are sorted by file name. The merged file is signed when a `signs:` entry covers checksums, and it replaces the copy on the release:
+The combined checksums file lists every asset of the release. A run that finds the release holding a checksums file of the same name reads it and merges its own lines in: a file this run lists takes this run's line, every other line is kept, and the lines are sorted by file name. The merged file is signed when a `signs:` entry covers checksums, and it replaces the copy on the release after every other asset is attached, so a run that fails part way leaves the release's checksums file as it was:
 
 ```text
 merged demo_1.0.0_checksums.txt with the copy on release v1.0.0
 ```
 
-A `--crate app` run after `--crate core` therefore ends with the file a run of both crates writes, with no `checksum.name_template` to set.
+A `--crate app` run after `--crate core` therefore ends with the file a run of both crates writes, with no `checksum.name_template` to set. Crates that share a release must write their checksums with the same `algorithm`; `anodizer check config` and the release refuse a pair that does not, since one file cannot list two kinds of hash.
 
-A signer such as gpg stamps the time into every signature, so a second signature of the same file never has the same bytes. A signature or certificate whose subject the release already holds with the same bytes is left on the release, so a re-run of a release that signs its checksums uploads nothing; one whose subject this run uploads is replaced with it.
+The replacement is uploaded as `<name>.anodizer-replace`, the old copy is deleted and the new one renamed, so the release never lacks the file. Just before that the run reads the release's copy again, and after the last asset it lists the release once more; a line or an asset another run added in the meantime stops the run, which says to run the same command again once the other run has finished. Run one release per tag at a time: anodizer does not lock a release against a second run, it only refuses to overwrite what the other run attached.
 
-The checksums merge and the signature rule apply to GitHub releases. Any other asset the release holds with other bytes stops the run before any upload:
+A signer such as gpg stamps the time into every signature, so a second signature of the same file never has the same bytes. A signature or certificate whose subject the release already holds with the same bytes is left on the release, so a re-run of a release that signs its checksums uploads nothing; one whose subject this run uploads is replaced with it, together with the other files of the same sign job (a `.sig` and its `.pem`). A `binary_signs:` signature signs a binary the release does not hold, so the archives that ship that binary decide it. The subject is found by name, so a `--publish-only` run over a dist moved to another checkout decides the same way.
+
+The checksums merge, the swap and the signature rule apply to GitHub, GitLab and Gitea releases alike. Any other asset the release holds with other bytes stops the run before any upload:
 
 ```text
 Error release: GitHub release for tag 'v1.0.0' already holds 1 asset (demo_1.0.0_linux_amd64.tar.gz) with other bytes than this build, left there by a prior attempt or by another crate sharing the release. To recover, pass one of:
@@ -451,7 +453,7 @@ A re-run that meets an asset already attached to the release under the same file
 | same bytes (digest, or size when GitHub reports no digest) | skipped as already uploaded | skipped as already uploaded |
 | a partial upload left by an interrupted run | deleted and uploaded again | deleted and uploaded again |
 | different bytes | the run stops, naming the asset and the flags that overwrite it | deleted and uploaded again |
-| the combined checksums file, different bytes | merged with this run's lines, then deleted and uploaded again | deleted and uploaded again |
+| the combined checksums file, different bytes | merged with this run's lines, then swapped in last | merged with this run's lines, then swapped in last |
 | a signature or certificate, different bytes | left as it is when its subject is held with the same bytes; deleted and uploaded again when its subject is uploaded | deleted and uploaded again |
 
 ```yaml

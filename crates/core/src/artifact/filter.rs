@@ -54,12 +54,21 @@ pub fn upload_rename(artifact: &Artifact) -> Option<String> {
 /// inherits its subject's id-filter verdict.
 pub const SUBJECT_KIND_META: &str = "subject_kind";
 
-/// Metadata key recording the path of the file a signature or certificate
-/// was made over. Written by the sign stage; read by the release when it
-/// reconciles a live release, so a signature whose subject the release
-/// already holds is left in place and one whose subject is uploaded again is
-/// replaced with it.
-pub const SUBJECT_PATH_META: &str = "subject_path";
+/// Metadata key recording the registered name of the artifact a signature or
+/// certificate was made over. Written by the sign stage beside
+/// [`SUBJECT_TARGET_META`]; read through [`sidecar_subject`](super::sidecar_subject),
+/// which finds the subject by name, crate and target, so the answer does not
+/// depend on where the dist sits (`--publish-only` moves it).
+pub const SUBJECT_NAME_META: &str = "subject_name";
+
+/// Metadata key recording the target of the artifact a signature or
+/// certificate was made over, absent when the subject has none.
+pub const SUBJECT_TARGET_META: &str = "subject_target";
+
+/// Metadata key shared by the signature and the certificate one sign job
+/// writes, so a live release decides the two as one unit: a certificate
+/// left from an earlier attempt never stays beside a new signature.
+pub const SIGN_JOB_META: &str = "sign_job";
 
 /// Metadata key marking a [`ArtifactKind::Checksum`] artifact as the COMBINED
 /// `checksums.txt` (value [`COMBINED_CHECKSUM_VALUE`], i.e. `"true"`), as

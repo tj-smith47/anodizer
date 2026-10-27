@@ -177,14 +177,33 @@ fn gitlab_links_api(api_url: &str, project_id: &str, tag: &str) -> String {
 
 /// Look up the release link named `file_name` on the release for `tag`.
 ///
-/// Returns `(link_id, url)` when a link with that exact name exists. The
-/// list GET goes through `retry_http_async_deadline` so a transient 5xx doesn't
-/// mis-report an existing link as absent.
+/// Returns `(link_id, url)` when a link with that exact name exists.
 pub(crate) async fn gitlab_find_asset_link(
     ctx: &GitlabCtx<'_>,
     tag: &str,
     file_name: &str,
 ) -> Result<Option<(u64, String)>> {
+    Ok(gitlab_list_asset_links(ctx, tag)
+        .await?
+        .into_iter()
+        .find(|link| link.name == file_name)
+        .map(|link| (link.id, link.url)))
+}
+
+/// One release link of a GitLab release.
+pub(crate) struct GitlabLink {
+    pub id: u64,
+    pub name: String,
+    pub url: String,
+}
+
+/// Every release link of the release for `tag`. Each GET goes through
+/// `retry_http_async_deadline` so a transient 5xx doesn't mis-report an
+/// existing link as absent.
+pub(crate) async fn gitlab_list_asset_links(
+    ctx: &GitlabCtx<'_>,
+    tag: &str,
+) -> Result<Vec<GitlabLink>> {
     let GitlabCtx {
         client,
         api_url,
@@ -197,6 +216,7 @@ pub(crate) async fn gitlab_find_asset_link(
     // The listing is paged (20 per page by default); a release with more
     // links than one page holds keeps its duplicate on a later page.
     let mut previous_key: Option<crate::forge::ListingPageKey> = None;
+    let mut listed = Vec::new();
     // The range ends at `u32::MAX` so the overflow bail after the loop is
     // reachable in principle; no real listing has that many pages.
     for page in 1u32..=u32::MAX {
@@ -232,15 +252,16 @@ pub(crate) async fn gitlab_find_asset_link(
         let links: Vec<serde_json::Value> =
             serde_json::from_str(&page_text).context("gitlab: parse release links JSON")?;
         for link in &links {
-            if link["name"].as_str() == Some(file_name)
-                && let Some(link_id) = link["id"].as_u64()
-            {
-                let url = link["url"].as_str().unwrap_or_default().to_string();
-                return Ok(Some((link_id, url)));
+            if let (Some(name), Some(id)) = (link["name"].as_str(), link["id"].as_u64()) {
+                listed.push(GitlabLink {
+                    id,
+                    name: name.to_string(),
+                    url: link["url"].as_str().unwrap_or_default().to_string(),
+                });
             }
         }
         if links.len() < LINKS_PAGE_SIZE as usize {
-            return Ok(None);
+            return Ok(listed);
         }
         let key = crate::forge::ListingPageKey::of(&links, page_text);
         if previous_key.as_ref() == Some(&key) {
@@ -556,6 +577,10 @@ pub(crate) struct GitlabAssetClient {
     /// Package Registry; `None` = Project Markdown Uploads.
     pub pkg: Option<(String, String)>,
     pub replace_existing_artifacts: bool,
+    /// The token and whether it is sent as `JOB-TOKEN`, for a read of a
+    /// linked asset's bytes on the configured host.
+    pub token: String,
+    pub use_job_token: bool,
     pub log: anodizer_core::log::StageLogger,
     /// The server-version probe's answer, taken once for every asset; empty
     /// until a probe answers, so a failed probe is asked again.
@@ -650,4 +675,95 @@ impl crate::forge::ForgeAssetClient for GitlabAssetClient {
         })?;
         Ok(crate::forge::UploadOutcome::Uploaded(file_name.to_string()))
     }
+}
+
+impl crate::live::LiveRelease for GitlabAssetClient {
+    async fn list_live(&self) -> Result<std::collections::HashMap<String, crate::live::LiveAsset>> {
+        let mut live = std::collections::HashMap::new();
+        for link in gitlab_list_asset_links(&self.api_ctx(), &self.tag).await? {
+            let size = gitlab_head_asset_size(
+                &self.probe_client,
+                &link.url,
+                &[self.api_url.as_str(), self.download_url.as_str()],
+            )
+            .await;
+            live.insert(
+                link.name,
+                crate::live::LiveAsset {
+                    size,
+                    ..Default::default()
+                },
+            );
+        }
+        Ok(live)
+    }
+
+    async fn live_source(&self, name: &str) -> Result<Option<crate::live::LiveAssetSource>> {
+        Ok(gitlab_find_asset_link(&self.api_ctx(), &self.tag, name)
+            .await?
+            .map(|(_, url)| {
+                link_source(
+                    url,
+                    &self.token,
+                    self.use_job_token,
+                    &[self.api_url.as_str(), self.download_url.as_str()],
+                )
+            }))
+    }
+
+    /// GitLab has no rename for a release link, so the new bytes are
+    /// uploaded first and the link is then pointed at them: the release
+    /// lacks the link only between its delete and its create.
+    async fn swap_asset(&self, path: &Path, name: &str) -> Result<()> {
+        let asset = GitlabAssetSpec {
+            file_path: path,
+            file_name: name,
+        };
+        let pkg_spec = self
+            .pkg
+            .as_ref()
+            .map(|(project_name, version)| GitlabPackageRegistrySpec {
+                project_name,
+                version,
+            });
+        let api_ctx = self.api_ctx();
+        crate::retry_upload(
+            &format!("gitlab: replace '{name}'"),
+            self.deadline,
+            &self.log,
+            || {
+                gitlab_upload_asset(
+                    &api_ctx,
+                    &self.tag,
+                    &asset,
+                    pkg_spec.as_ref(),
+                    &self.download_url,
+                    true,
+                    &self.legacy_path_probe,
+                )
+            },
+        )
+        .await
+        .with_context(|| {
+            format!(
+                "release: replace artifact '{name}' on GitLab release '{}'",
+                self.tag
+            )
+        })
+    }
+}
+
+/// Where the bytes a release link points at are read: with the token when
+/// the link is on one of `allowed_bases` (the configured API and download
+/// hosts), with none elsewhere, since a link's URL is whatever the release's
+/// writer set.
+pub(crate) fn link_source(
+    url: String,
+    token: &str,
+    use_job_token: bool,
+    allowed_bases: &[&str],
+) -> crate::live::LiveAssetSource {
+    let auth = link_url_on_configured_host(&url, allowed_bases)
+        .then(|| (auth_header(use_job_token), token.to_string()));
+    crate::live::LiveAssetSource { url, auth }
 }

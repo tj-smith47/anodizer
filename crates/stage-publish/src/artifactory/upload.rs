@@ -293,9 +293,9 @@ pub(crate) fn upload_single_artifact_prepared(
     })?;
 
     log.verbose(&format!(
-        "uploading {} ({} bytes) to {}",
+        "uploading {} ({}) to {}",
         artifact.name(),
-        body.len(),
+        anodizer_core::text::count_noun(body.len(), "byte", "bytes"),
         shown
     ));
 

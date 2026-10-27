@@ -1602,12 +1602,11 @@ fn a_retouched_live_release_holding_other_bytes_under_the_name_fails_the_upload(
 }
 
 /// The same live-release retouch WITH `replace_existing_artifacts=true`
-/// (operator asked for a real overwrite) keeps the full upload loop: each
-/// asset is re-uploaded (the 422 already_exists size-mismatch path deletes
-/// the stale asset and retries). Proves the fix suppresses uploads ONLY on
-/// the no-replace path.
+/// (operator asked for a real overwrite) replaces the differing asset: the
+/// new copy is uploaded under a temporary name, the stale one deleted and
+/// the new one renamed, so the release never lacks the asset.
 #[test]
-fn publish_only_retouch_live_with_replace_reuploads() {
+fn publish_only_retouch_live_with_replace_swaps_the_asset() {
     let tmp = TempDir::new().expect("tempdir");
     let bytes = b"fresh bytes";
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", bytes);
@@ -1639,6 +1638,12 @@ fn publish_only_retouch_live_with_replace_reuploads() {
     })
     .to_string();
     let stale_list = format!("[{}]", asset_json(9, "demo.tar.gz", 9999));
+    let both_list = format!(
+        "[{},{}]",
+        asset_json(9, "demo.tar.gz", 9999),
+        asset_json(11, "demo.tar.gz.anodizer-replace", artifact_len)
+    );
+    let swapped_list = format!("[{}]", asset_json(11, "demo.tar.gz", artifact_len));
 
     let routes = vec![
         ScriptedRoute {
@@ -1660,19 +1665,24 @@ fn publish_only_retouch_live_with_replace_reuploads() {
             response: http_ok(live_with_asset.clone()),
             times: None,
         },
-        // First upload 422s (asset already present, size mismatch).
-        ScriptedRoute {
-            method: "POST",
-            path_pattern: "/upload/77?name=demo.tar.gz",
-            response: http_422_already_exists(),
-            times: Some(1),
-        },
-        // Size-probe lists the stale asset; DELETE clears it.
+        // what the release holds, then the check for a leftover temporary copy
         ScriptedRoute {
             method: "GET",
             path_pattern: "/repos/o/r/releases/77/assets?per_page=100&page=1",
             response: http_ok(stale_list),
-            times: None,
+            times: Some(2),
+        },
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/upload/77?name=demo.tar.gz.anodizer-replace",
+            response: http_201(asset_json(11, "demo.tar.gz.anodizer-replace", artifact_len)),
+            times: Some(1),
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/77/assets?per_page=100&page=1",
+            response: http_ok(both_list),
+            times: Some(2),
         },
         ScriptedRoute {
             method: "DELETE",
@@ -1680,12 +1690,17 @@ fn publish_only_retouch_live_with_replace_reuploads() {
             response: HTTP_204,
             times: None,
         },
-        // Retry upload succeeds.
         ScriptedRoute {
-            method: "POST",
-            path_pattern: "/upload/77?name=demo.tar.gz",
-            response: http_201(asset_json(11, "demo.tar.gz", artifact_len)),
+            method: "PATCH",
+            path_pattern: "/repos/o/r/releases/assets/11",
+            response: http_ok(asset_json(11, "demo.tar.gz", artifact_len)),
             times: Some(1),
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/77/assets?per_page=100&page=1",
+            response: http_ok(swapped_list),
+            times: None,
         },
     ];
     let (_addr2, log) = spawn_scripted_responder_on(listener, |_| routes);
@@ -1716,21 +1731,20 @@ fn publish_only_retouch_live_with_replace_reuploads() {
         .expect("returns Some");
 
     let entries = log.lock().expect("log mutex");
-    let uploads = entries
-        .iter()
-        .filter(|e| e.method == "POST" && e.path == "/upload/77?name=demo.tar.gz")
-        .count();
-    assert!(
-        uploads >= 1,
-        "with --replace the upload loop must run and re-POST the asset; \
-             calls: {entries:?}",
-    );
-    assert!(
+    let at = |method: &str, path: &str| {
         entries
             .iter()
-            .any(|e| e.method == "DELETE" && e.path == "/repos/o/r/releases/assets/9"),
-        "with --replace the stale asset must be DELETEd before re-upload; \
-             calls: {entries:?}",
+            .position(|e| e.method == method && e.path == path)
+            .unwrap_or_else(|| panic!("no {method} {path}; calls: {entries:?}"))
+    };
+    let upload = at("POST", "/upload/77?name=demo.tar.gz.anodizer-replace");
+    let delete = at("DELETE", "/repos/o/r/releases/assets/9");
+    let rename = at("PATCH", "/repos/o/r/releases/assets/11");
+    assert!(upload < delete && delete < rename, "calls: {entries:?}");
+    assert!(
+        entries[rename].body.contains("\"name\":\"demo.tar.gz\""),
+        "{}",
+        entries[rename].body
     );
 }
 

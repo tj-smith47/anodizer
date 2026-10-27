@@ -166,8 +166,8 @@ pub(crate) fn fetch_gitea_commits(
     }
 
     log.status(&format!(
-        "fetched {} commits from Gitea API",
-        all_commit_infos.len()
+        "fetched {} from Gitea API",
+        anodizer_core::text::count_noun(all_commit_infos.len(), "commit", "commits")
     ));
 
     let logins_str = logins.into_iter().collect::<Vec<_>>().join(",");

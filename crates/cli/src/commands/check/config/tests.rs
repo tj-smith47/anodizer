@@ -4884,8 +4884,8 @@ fn crates_sharing_a_release_that_set_a_release_level_field_differently_are_refus
         ]),
         vec![
             "crates 'core' and 'app' share the release of tag 'v{{ Version }}', but their \
-             release blocks set release.draft differently; one release takes one value for \
-             each, so write the same in both (each crate keeps its own ids, exclude, \
+             release blocks set release.draft differently (release.draft: core leaves it \
+             unset, app renders 'true'); one release takes one value for each, so write the same in both (each crate keeps its own ids, exclude, \
              extra_files, templated_extra_files, include_meta, skip_upload, skip)"
                 .to_string()
         ]
@@ -4957,7 +4957,72 @@ fn crates_sharing_a_release_that_set_a_release_level_field_differently_are_refus
     ]);
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert!(
-        refused[0].contains("set release.name_template differently"),
+        refused[0].contains(
+            "set release.name_template differently (release.name_template: core renders \
+             'core', app renders 'app')"
+        ),
         "{refused:?}"
     );
+}
+
+/// Crates sharing one release whose checksum algorithms differ (one crate's
+/// own `checksum.algorithm` against another's default) are an error naming
+/// both crates and both algorithms; the same algorithm reached through
+/// `defaults.checksum` and a crate's own block is not, and neither is a
+/// crate on a release of its own.
+#[test]
+fn crates_sharing_a_release_with_different_checksum_algorithms_are_refused() {
+    use anodizer_core::config::{ChecksumConfig, Defaults, ReleaseConfig, ScmRepoConfig};
+    let sha512 = || {
+        Some(ChecksumConfig {
+            algorithm: Some("sha512".to_string()),
+            ..Default::default()
+        })
+    };
+    let errors = |app_template: &str, default_sha512: bool| {
+        let crates = ["core", "app"]
+            .into_iter()
+            .map(|name| CrateConfig {
+                release: Some(ReleaseConfig {
+                    github: Some(ScmRepoConfig {
+                        owner: "acme".to_string(),
+                        name: "widget".to_string(),
+                        token: None,
+                    }),
+                    ..Default::default()
+                }),
+                checksum: if name == "app" { sha512() } else { None },
+                ..make_crate(
+                    name,
+                    if name == "app" {
+                        app_template
+                    } else {
+                        "v{{ Version }}"
+                    },
+                    None,
+                )
+            })
+            .collect();
+        let mut config = make_config(crates);
+        if default_sha512 {
+            config.defaults = Some(Defaults {
+                checksum: sha512(),
+                ..Default::default()
+            });
+        }
+        let mut errors = Vec::new();
+        check_shared_release_fields(&config, Path::new("."), &mut errors);
+        errors
+    };
+    assert_eq!(
+        errors("v{{ Version }}", false),
+        vec![
+            "crates 'core' and 'app' share the release of tag 'v{{ Version }}', but \
+             checksum.algorithm is 'sha256' for core and 'sha512' for app; the release holds \
+             one combined checksums file for both, so set the same algorithm for both crates"
+                .to_string()
+        ]
+    );
+    assert!(errors("v{{ Version }}", true).is_empty());
+    assert!(errors("app-v{{ Version }}", false).is_empty());
 }

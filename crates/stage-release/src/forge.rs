@@ -161,6 +161,23 @@ fn upload_pace_delay(idx: usize, pace: Duration) -> Option<Duration> {
     (idx > 0 && !pace.is_zero()).then_some(pace)
 }
 
+/// Refuse a run whose artifact files are not all on disk, before anything
+/// reaches the release.
+pub(crate) fn require_on_disk(artifact_entries: &[(PathBuf, Option<String>)]) -> Result<()> {
+    let missing_files: Vec<String> = artifact_entries
+        .iter()
+        .filter(|(path, _)| !path.exists())
+        .map(|(path, _)| anodizer_core::path_util::display_path(path))
+        .collect();
+    if !missing_files.is_empty() {
+        anyhow::bail!(
+            "the following artifact files are missing:\n  {}",
+            missing_files.join("\n  ")
+        );
+    }
+    Ok(())
+}
+
 /// Drive the bounded-parallel upload of `artifact_entries` through `client`.
 ///
 /// 1. Prepare the entry list: resolve each entry's upload name (custom name
@@ -184,24 +201,11 @@ pub(crate) async fn run_upload_loop<C: ForgeAssetClient>(
     artifact_entries: &[(PathBuf, Option<String>)],
     log: &StageLogger,
 ) -> Result<()> {
-    let mut missing_files = Vec::new();
+    require_on_disk(artifact_entries)?;
     let prepared_entries: Vec<(PathBuf, String)> = artifact_entries
         .iter()
-        .filter_map(|(path, custom_name)| {
-            if !path.exists() {
-                missing_files.push(anodizer_core::path_util::display_path(path));
-                return None;
-            }
-            Some((path.clone(), asset_file_name(path, custom_name.as_deref())))
-        })
+        .map(|(path, custom_name)| (path.clone(), asset_file_name(path, custom_name.as_deref())))
         .collect();
-
-    if !missing_files.is_empty() {
-        anyhow::bail!(
-            "the following artifact files are missing:\n  {}",
-            missing_files.join("\n  ")
-        );
-    }
 
     if !prepared_entries.is_empty() {
         client.before_uploads(prepared_entries.len()).await?;

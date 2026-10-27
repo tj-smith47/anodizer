@@ -2373,20 +2373,24 @@ fn run_backend_idempotent_skip_when_size_matches() {
 }
 
 /// With `replace_existing_artifacts` and a DIFFERENT-size remote asset, the
-/// orchestrator deletes the conflicting asset (GET list + DELETE) and then
-/// re-uploads it (upload POST).
+/// new copy is attached under a temporary name, the old one deleted and the
+/// new one renamed, so the release never lacks the asset.
 #[test]
-fn run_backend_replace_existing_deletes_then_uploads() {
+fn run_backend_replace_existing_swaps_in_a_temporary_copy_then_renames_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let artifact = dir.path().join("demo.tar.gz");
     std::fs::write(&artifact, b"PAYLOAD-NEW-LONGER").expect("write artifact");
 
-    // Remote reports a different size => DeleteThenUpload.
-    let existing_assets =
-        serde_json::json!([{"id": 5, "name": "demo.tar.gz", "size": 3}]).to_string();
-    let list_again = serde_json::json!([{"id": 5, "name": "demo.tar.gz", "size": 3}]).to_string();
+    let old = serde_json::json!([{"id": 5, "name": "demo.tar.gz", "size": 3}]).to_string();
+    let both = serde_json::json!([
+        {"id": 5, "name": "demo.tar.gz", "size": 3},
+        {"id": 9, "name": "demo.tar.gz.anodizer-replace", "size": 18}
+    ])
+    .to_string();
+    let after = serde_json::json!([{"id": 9, "name": "demo.tar.gz", "size": 18}]).to_string();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
+    let assets = "/api/v1/repos/o/r/releases/7/assets";
     let routes = vec![
         ScriptedRoute {
             method: "GET",
@@ -2400,32 +2404,41 @@ fn run_backend_replace_existing_deletes_then_uploads() {
             response: http_json("201 Created", serde_json::json!({"id": 7}).to_string()),
             times: None,
         },
-        // size probe (find differing size).
+        // what the release holds, then the check for a leftover temporary copy
         ScriptedRoute {
             method: "GET",
-            path_pattern: "/api/v1/repos/o/r/releases/7/assets",
-            response: http_json("200 OK", existing_assets),
-            times: Some(1),
+            path_pattern: assets,
+            response: http_json("200 OK", old),
+            times: Some(2),
         },
-        // delete-by-name list (matches the same asset id) ...
         ScriptedRoute {
-            method: "GET",
-            path_pattern: "/api/v1/repos/o/r/releases/7/assets",
-            response: http_json("200 OK", list_again),
+            method: "POST",
+            path_pattern: "/api/v1/repos/o/r/releases/7/assets?name=demo.tar.gz.anodizer-replace",
+            response: http_json("201 Created", serde_json::json!({"id": 9}).to_string()),
             times: None,
         },
-        // ... then the DELETE.
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: assets,
+            response: http_json("200 OK", both),
+            times: Some(1),
+        },
         ScriptedRoute {
             method: "DELETE",
             path_pattern: "/api/v1/repos/o/r/releases/7/assets/5",
             response: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
             times: None,
         },
-        // ... then the re-upload.
         ScriptedRoute {
-            method: "POST",
-            path_pattern: "/api/v1/repos/o/r/releases/7/assets?name=demo.tar.gz",
+            method: "PATCH",
+            path_pattern: "/api/v1/repos/o/r/releases/7/assets/9",
             response: http_json("201 Created", serde_json::json!({"id": 9}).to_string()),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: assets,
+            response: http_json("200 OK", after),
             times: None,
         },
     ];
@@ -2453,21 +2466,27 @@ fn run_backend_replace_existing_deletes_then_uploads() {
         .expect("returns Some");
 
     let entries = log.lock().unwrap();
-    assert_eq!(
-        entries
-            .iter()
-            .filter(|e| e.method == "DELETE" && e.path == "/api/v1/repos/o/r/releases/7/assets/5")
-            .count(),
-        1,
-        "the differing remote asset must be DELETEd before re-upload"
-    );
-    assert_eq!(
-        entries
-            .iter()
-            .filter(|e| e.method == "POST" && e.path.contains("/assets?name=demo.tar.gz"))
-            .count(),
-        1,
-        "the asset is re-uploaded after the delete"
+    let writes: Vec<(String, String)> = entries
+        .iter()
+        .filter(|e| e.method != "GET")
+        .map(|e| (e.method.to_string(), e.path.clone()))
+        .collect();
+    let at = |m: &str, p: &str| writes.iter().position(|w| w.0 == m && w.1 == p);
+    let upload = at(
+        "POST",
+        "/api/v1/repos/o/r/releases/7/assets?name=demo.tar.gz.anodizer-replace",
+    )
+    .expect("the new copy is uploaded under the temporary name");
+    let delete =
+        at("DELETE", "/api/v1/repos/o/r/releases/7/assets/5").expect("the old copy is deleted");
+    let rename =
+        at("PATCH", "/api/v1/repos/o/r/releases/7/assets/9").expect("the new copy is renamed");
+    assert!(upload < delete && delete < rename, "{writes:?}");
+    let patch = entries.iter().find(|e| e.method == "PATCH").expect("patch");
+    assert!(
+        patch.body.contains("\"name\":\"demo.tar.gz\""),
+        "{}",
+        patch.body
     );
 }
 
@@ -2704,4 +2723,120 @@ async fn an_asset_upload_outlasts_the_api_request_limit() {
         .await
         .expect("the upload keeps its own deadline, longer than the request limit");
     assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+/// Register `body` as the run's combined checksums file `name` for crate
+/// `demo` and return its path.
+fn register_combined_checksums(
+    ctx: &mut Context,
+    dir: &std::path::Path,
+    name: &str,
+    body: &str,
+) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, body).expect("write checksums");
+    ctx.artifacts.add(anodizer_core::artifact::Artifact {
+        kind: anodizer_core::artifact::ArtifactKind::Checksum,
+        name: name.to_string(),
+        path: path.clone(),
+        target: None,
+        crate_name: "demo".to_string(),
+        metadata: std::collections::HashMap::from([(
+            anodizer_core::artifact::COMBINED_CHECKSUM_META.to_string(),
+            anodizer_core::artifact::COMBINED_CHECKSUM_VALUE.to_string(),
+        )]),
+        size: None,
+    });
+    path
+}
+
+/// A run onto a Gitea release that already holds a combined checksums file
+/// keeps the lines this run does not list, so a second crate's run on the
+/// tag leaves one file naming both crates' assets. The copy is read with the
+/// instance token and nothing is written to the release.
+#[test]
+fn a_live_gitea_checksums_file_is_merged_into_the_runs_own() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let assets = serde_json::json!([{
+        "id": 5,
+        "name": "demo_1.0.0_checksums.txt",
+        "size": 80,
+        "browser_download_url": format!("http://{addr}/o/r/releases/download/v1.0.0/demo_1.0.0_checksums.txt"),
+    }])
+    .to_string();
+    let live = format!("{}  app_1.0.0_linux_amd64.tar.gz\n", "b".repeat(64));
+    let download: &'static str = Box::leak(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{live}",
+            live.len()
+        )
+        .into_boxed_str(),
+    );
+    let routes = vec![
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/api/v1/repos/o/r/releases/tags/v1.0.0",
+            response: http_json("200 OK", serde_json::json!({"id": 7}).to_string()),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/api/v1/repos/o/r/releases/7/assets",
+            response: http_json("200 OK", assets),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/o/r/releases/download/v1.0.0/demo_1.0.0_checksums.txt",
+            response: download,
+            times: None,
+        },
+    ];
+    let (_addr, log) = spawn_scripted_responder_on(listener, |_| routes);
+
+    let mut ctx = build_gitea_ctx(&format!("http://{addr}"));
+    let own = format!("{}  demo_1.0.0_linux_amd64.tar.gz\n", "a".repeat(64));
+    let path = register_combined_checksums(&mut ctx, dir.path(), "demo_1.0.0_checksums.txt", &own);
+    let crate_cfg = build_gitea_crate_cfg();
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let (stage_log, cap) = StageLogger::with_capture("release", Verbosity::Normal);
+
+    crate::live::merge_live_checksums(
+        &ctx,
+        &stage_log,
+        &rt,
+        Some("gitea-test"),
+        crate_cfg.release.as_ref().expect("release cfg"),
+        None,
+        "v1.0.0",
+        &["demo"],
+    )
+    .expect("merge");
+
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("{}  app_1.0.0_linux_amd64.tar.gz\n{own}", "b".repeat(64))
+    );
+    assert!(
+        cap.all_messages()
+            .iter()
+            .any(|(_, m)| m == "merged demo_1.0.0_checksums.txt with the copy on release v1.0.0"),
+        "{:?}",
+        cap.all_messages()
+    );
+    let entries = log.lock().unwrap();
+    let read = entries
+        .iter()
+        .find(|e| e.path.ends_with("/demo_1.0.0_checksums.txt"))
+        .expect("the live copy is read");
+    assert!(
+        read.headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("authorization") && v == "token gitea-test"),
+        "{:?}",
+        read.headers
+    );
+    assert!(entries.iter().all(|e| e.method == "GET"), "no write");
 }

@@ -75,7 +75,9 @@ pub enum AttestationArtifactKind {
     Archive,
     /// Raw uploadable binaries (uploaded as bare release assets).
     Binary,
-    /// Checksum files (`checksums.txt` and split sidecars).
+    /// Split checksum sidecars. The combined checksums file is never a
+    /// subject: crates sharing a release share it and a later run merges it,
+    /// so its digest depends on which crates a run selected.
     Checksum,
     /// Linux packages (`.deb` / `.rpm` / `.apk`) and source RPMs.
     Package,

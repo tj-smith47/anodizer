@@ -392,8 +392,29 @@ mod tests {
                 ["(s)", "(es)", "(y|ies)", "(ies)"]
                     .iter()
                     .any(|form| line.contains(form))
+                    || (!is_doc && counted_plural().is_match(line))
             })
             .collect()
+    }
+
+    /// A placeholder printed before a fixed plural noun in parentheses,
+    /// `({} subjects)` or `({n} bytes)`, which reads `(1 subjects)` for one.
+    fn counted_plural() -> &'static regex::Regex {
+        crate::test_helpers::test_sources::cached_regex(
+            r"\(\{[A-Za-z0-9_.:]*\} [a-z]+s\)".to_string(),
+        )
+    }
+
+    #[test]
+    fn a_count_placeholder_before_a_fixed_plural_is_reported() {
+        assert_eq!(plural_lines("wrote {name} ({} subjects)", false).len(), 1);
+        assert_eq!(plural_lines("read ({n} bytes)", false).len(), 1);
+        assert!(plural_lines("wrote {name} ({})", false).is_empty());
+        assert!(plural_lines("{present}/{} assets present", false).is_empty());
+        assert!(
+            plural_lines("prints ({} subjects)", true).is_empty(),
+            "a doc line names no runtime count"
+        );
     }
 
     /// `line` with each Markdown code span removed: a run of backticks up

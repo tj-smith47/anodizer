@@ -379,21 +379,65 @@ impl ReleaseConfig {
     }
 
     /// The message for two crates sharing `release` (`release v1.2.0`, or a
-    /// tag template) whose release blocks set `fields` differently.
+    /// tag template) whose release blocks set `fields` differently, each
+    /// field followed by the value each crate's block renders to (`a` for
+    /// `first`, `b` for `second`, from [`Self::release_level_values`]).
     pub fn shared_release_conflict(
         first: &str,
+        a: &serde_json::Map<String, serde_json::Value>,
         second: &str,
+        b: &serde_json::Map<String, serde_json::Value>,
         release: &str,
         fields: &[String],
     ) -> String {
+        fn shown(v: Option<&serde_json::Value>) -> String {
+            match v {
+                None | Some(serde_json::Value::Null) => "leaves it unset".to_string(),
+                Some(serde_json::Value::String(s)) => format!("renders '{s}'"),
+                Some(other) => format!("renders '{other}'"),
+            }
+        }
         let named: Vec<String> = fields.iter().map(|f| format!("release.{f}")).collect();
+        let values: Vec<String> = fields
+            .iter()
+            .map(|f| {
+                format!(
+                    "release.{f}: {first} {}, {second} {}",
+                    shown(a.get(f)),
+                    shown(b.get(f))
+                )
+            })
+            .collect();
         format!(
             "crates '{first}' and '{second}' share the {release}, but their release blocks set \
-             {} differently; one release takes one value for each, so write the same in both \
-             (each crate keeps its own {})",
+             {} differently ({}); one release takes one value for each, so write the same in \
+             both (each crate keeps its own {})",
             named.join(", "),
+            values.join("; "),
             Self::PER_CRATE_FIELDS.join(", "),
         )
+    }
+
+    /// The message for two crates sharing `release` whose checksum
+    /// algorithms differ, or `None` when they agree. The combined checksums
+    /// file of a release holds the lines of every crate on it, and a
+    /// re-run merges the copy the release holds, so the release takes one
+    /// algorithm.
+    pub fn shared_release_checksum_conflict(
+        first: &str,
+        first_algorithm: &str,
+        second: &str,
+        second_algorithm: &str,
+        release: &str,
+    ) -> Option<String> {
+        (first_algorithm != second_algorithm).then(|| {
+            format!(
+                "crates '{first}' and '{second}' share the {release}, but checksum.algorithm is \
+                 '{first_algorithm}' for {first} and '{second_algorithm}' for {second}; the \
+                 release holds one combined checksums file for both, so set the same algorithm \
+                 for both crates"
+            )
+        })
     }
 
     /// Default release-name template (`"{{Tag}}"`).

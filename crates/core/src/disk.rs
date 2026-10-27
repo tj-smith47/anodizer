@@ -175,7 +175,11 @@ pub fn format_gib(bytes: u64) -> String {
 /// near-miss (`required 12.04 / available 11.96`) never renders as
 /// `12.0 vs 12.0`; the exact bytes make the decision auditable.
 pub fn format_gib_exact(bytes: u64) -> String {
-    format!("{:.2} GiB ({bytes} bytes)", bytes as f64 / GIB as f64)
+    format!(
+        "{:.2} GiB ({})",
+        bytes as f64 / GIB as f64,
+        crate::text::count_noun(bytes, "byte", "bytes")
+    )
 }
 
 /// Free (available-to-this-user) bytes on the filesystem backing `path`.

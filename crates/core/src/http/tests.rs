@@ -2074,7 +2074,7 @@ fn every_whole_file_download_takes_its_deadline_from_the_upload_policy() {
     hold_transfers(
         download_transfer,
         API_READERS,
-        4,
+        5,
         "a whole-file download goes through `TransferClient::download`, or is listed in \
          API_READERS with its reason",
     );

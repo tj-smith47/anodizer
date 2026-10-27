@@ -150,6 +150,9 @@ request_limits! {
     MILESTONES = 60;
     /// PyPI.
     PYPI = 60;
+    /// A release asset the release stage reads back from a live release
+    /// (the combined checksums file it merges with its own).
+    RELEASE_LIVE_ASSET = 120;
     /// The download behind [`sha256_url`](super::sha256_url).
     SHA256_URL = 300;
     /// The release assets `verify-release` reads back.

@@ -221,10 +221,10 @@ fn release_one_crate(
         .chain(siblings.iter().map(|c| c.name.as_str()))
         .collect();
     refresh_release_checksums(ctx, dry_run, |ctx| {
-        if ctx.token_type != ScmTokenType::GitHub || flags.skip_upload {
+        if flags.skip_upload {
             return Ok(());
         }
-        github::merge_live_checksums(
+        crate::live::merge_live_checksums(
             ctx,
             log,
             rt,

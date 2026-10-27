@@ -163,8 +163,8 @@ pub(crate) fn fetch_gitlab_commits(
     }
 
     log.status(&format!(
-        "fetched {} commits from GitLab API",
-        all_commit_infos.len()
+        "fetched {} from GitLab API",
+        anodizer_core::text::count_noun(all_commit_infos.len(), "commit", "commits")
     ));
 
     // Aggregate co-author names into logins (GitLab has no username API).

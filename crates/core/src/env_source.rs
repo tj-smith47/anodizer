@@ -113,8 +113,8 @@ pub const NETWORK_ROUTE_VARS: &[&str] = &[
 ];
 
 /// The base hooks a test points at a loopback server (`ANODIZER_GITHUB_API_BASE`
-/// is read by every run; the registry bases only under
-/// `ANODIZE_TEST_HARNESS=1`). An anodizer child the determinism harness
+/// is read only by a build with the `test-helpers` feature; the registry
+/// bases only under `ANODIZE_TEST_HARNESS=1`). An anodizer child the determinism harness
 /// spawns is given these from the parent, so a guarded test's inner run
 /// reaches the same servers.
 pub const TEST_HOOK_VARS: &[&str] = &[

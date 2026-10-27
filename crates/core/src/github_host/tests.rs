@@ -456,3 +456,41 @@ fn the_github_host_section_is_read_up_to_the_next_heading() {
         Some("## GitHub host\n\nlast")
     );
 }
+
+#[test]
+fn the_api_base_test_hook_is_read_only_in_a_test_helpers_build() {
+    use crate::test_helpers::test_sources::{production_corpus, without_comments};
+    let mut readers = Vec::new();
+    for source in production_corpus() {
+        let path = source.path.display().to_string().replace('\\', "/");
+        // The test helpers set the variable on a child they spawn; they ship
+        // only under the test-helpers feature and read nothing from it.
+        if path.contains("/src/test_helpers/") {
+            continue;
+        }
+        for body in &source.bodies {
+            if without_comments(body).contains("\"ANODIZER_GITHUB_API_BASE\"") {
+                let name = body.lines().next().unwrap_or_default().trim().to_string();
+                readers.push(format!("{path}: {name}"));
+            }
+        }
+    }
+    assert_eq!(
+        readers.len(),
+        1,
+        "only github_host's test_hook may read ANODIZER_GITHUB_API_BASE: {readers:#?}"
+    );
+    assert!(
+        readers[0].contains("crates/core/src/github_host.rs")
+            && readers[0].contains("fn test_hook"),
+        "{readers:#?}"
+    );
+    let text = include_str!("../github_host.rs");
+    let reader = text
+        .find("configured(env.var(\"ANODIZER_GITHUB_API_BASE\")")
+        .expect("the hook reader");
+    let gate = text[..reader]
+        .rfind("#[cfg(")
+        .map(|i| &text[i..text[i..].find('\n').map_or(text.len(), |e| i + e)]);
+    assert_eq!(gate, Some("#[cfg(feature = \"test-helpers\")]"));
+}

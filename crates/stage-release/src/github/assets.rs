@@ -151,8 +151,8 @@ pub(crate) async fn find_release_asset_probe(
     Ok(None)
 }
 
-/// Every asset of release `release_id`, by name, read page by page up to
-/// the same page limit as [`find_release_asset_probe`].
+/// Every asset of release `release_id`, by name, with its id, read page by
+/// page up to the same page limit as [`find_release_asset_probe`].
 pub(crate) async fn list_release_assets(
     octo: &Arc<octocrab::Octocrab>,
     owner: &str,
@@ -160,13 +160,23 @@ pub(crate) async fn list_release_assets(
     release_id: u64,
     policy: &RetryPolicy,
     retry_after: Option<&RetryAfterCapture>,
-) -> Result<std::collections::HashMap<String, RemoteAssetProbe>> {
+) -> Result<std::collections::HashMap<String, (u64, crate::live::LiveAsset)>> {
     let mut listed = std::collections::HashMap::new();
     for page in 1..=MAX_ASSET_PAGES {
         let assets =
             release_assets_page(octo, owner, repo, release_id, page, policy, retry_after).await?;
         for asset in &assets {
-            listed.insert(asset.name.clone(), RemoteAssetProbe::of(asset));
+            listed.insert(
+                asset.name.clone(),
+                (
+                    asset.id.into_inner(),
+                    crate::live::LiveAsset {
+                        size: Some(asset.size as u64),
+                        digest: asset.digest.clone(),
+                        partial: asset.state != "uploaded",
+                    },
+                ),
+            );
         }
         if assets.len() < ASSETS_PER_PAGE {
             break;

@@ -154,10 +154,10 @@ pub(crate) fn run_gitea_backend(
             release_name, release_id, tag, repo_cfg.owner, repo_cfg.name
         ));
 
-        // Upload artifacts through the shared forge upload loop (probe /
-        // idempotent-skip / delete-then-upload policy lives in
-        // `forge::run_upload_loop`; this backend contributes only the
-        // Gitea API calls).
+        // The release may already hold assets (a re-run, another crate
+        // sharing the tag): `live::attach_to_release` reads them once and
+        // uploads only what the release lacks, the combined checksums file
+        // last.
         if skip_upload {
             log.status("skipped artifact uploads — skip_upload is set");
         } else {
@@ -175,9 +175,18 @@ pub(crate) fn run_gitea_backend(
                 deadline,
                 release_id,
                 tag: tag.to_string(),
+                token: token_str.clone(),
                 log: log.clone(),
             });
-            crate::forge::run_upload_loop(forge_client, &plan, artifact_entries, log).await?;
+            crate::live::attach_to_release(
+                forge_client,
+                &plan,
+                ctx,
+                log,
+                artifact_entries,
+                ("Gitea", tag),
+            )
+            .await?;
         }
 
         // Gitea PublishRelease is a no-op.
@@ -192,4 +201,45 @@ pub(crate) fn run_gitea_backend(
         repo_cfg.owner.clone(),
         repo_cfg.name.clone(),
     )))
+}
+
+/// Where each asset of the Gitea release for `tag` on `owner/name` is read,
+/// by name; `None` when the release does not exist.
+pub(crate) async fn live_sources(
+    ctx: &anodizer_core::context::Context,
+    log: &anodizer_core::log::StageLogger,
+    token: &str,
+    owner: &str,
+    name: &str,
+    tag: &str,
+) -> Result<Option<std::collections::HashMap<String, crate::live::LiveAssetSource>>> {
+    let gitea_urls = ctx.config.gitea_urls.clone().unwrap_or_default();
+    let configured_api = gitea_urls
+        .api
+        .unwrap_or_else(|| crate::gitea::url::DEFAULT_GITEA_INSTANCE.to_string());
+    let api_url = crate::gitea::url::gitea_instance_url(&configured_api).to_string();
+    let client = build_gitea_client(token, gitea_urls.skip_tls_verify.unwrap_or(false))?;
+    let policy = ctx.retry_policy();
+    let gitea_ctx = GiteaCtx {
+        client: &client,
+        api_url: &api_url,
+        owner,
+        repo: name,
+        policy: &policy,
+        deadline: ctx.retry_deadline(),
+        log,
+    };
+    let Some((release_id, _)) = find_release_by_tag(&gitea_ctx, tag).await? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        gitea_list_assets(&gitea_ctx, release_id)
+            .await?
+            .into_iter()
+            .filter_map(|a| {
+                let url = a.download_url?;
+                Some((a.name, asset_source(url, token, &api_url)))
+            })
+            .collect(),
+    ))
 }

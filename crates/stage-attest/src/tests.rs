@@ -110,13 +110,14 @@ fn subjects_manifest_digest_equals_checksum_sidecar() {
         "manifest digest must be the reused checksum-stage sha256, not a divergent value"
     );
 
-    // The combined checksums.txt is selected by the default `checksum` kind, so
-    // it appears as a subject too (reuse path, not duplication).
+    // The combined checksums file is merged with the copy a live release
+    // holds, so its bytes depend on which crates ran first; the archive it
+    // lists is the subject.
     assert!(
-        subjects
+        !subjects
             .iter()
             .any(|s| s.name == "myapp_1.0.0_checksums.txt"),
-        "checksum file should be a subject under the default artifacts filter"
+        "the combined checksums file is no subject: {subjects:?}"
     );
 }
 
@@ -1211,5 +1212,86 @@ fn a_templated_attestation_skip_reads_each_crates_version_in_every_config_mode()
             Vec::new()
         };
         assert_eq!(crate_lines, want_lines, "{mode}");
+    }
+}
+
+/// A crate's subjects are the same whether the run selected it alone or with
+/// the crates that share its release: the combined checksums file, whose
+/// bytes change with the selection, is never one of them.
+#[test]
+fn a_crates_subjects_do_not_depend_on_the_crates_the_run_selected_in_every_config_mode() {
+    let modes: [(&str, Vec<CrateConfig>); 3] = [
+        ("single crate", vec![crate_cfg("core")]),
+        ("lockstep", vec![crate_cfg("core"), crate_cfg("app")]),
+        (
+            "per-crate",
+            vec![
+                CrateConfig {
+                    tag_template: Some("core-v{{ .Version }}".to_string()),
+                    ..crate_cfg("core")
+                },
+                CrateConfig {
+                    tag_template: Some("app-v{{ .Version }}".to_string()),
+                    ..crate_cfg("app")
+                },
+            ],
+        ),
+    ];
+    let selected = [
+        AttestationArtifactKind::Archive,
+        AttestationArtifactKind::Checksum,
+    ];
+    for (mode, crates) in modes {
+        let subjects_for = |names: &[&str]| {
+            let tmp = TempDir::new().unwrap();
+            let dist = tmp.path().join("dist");
+            fs::create_dir_all(&dist).unwrap();
+            let mut ctx = TestContextBuilder::new()
+                .project_name("demo")
+                .tag("v1.0.0")
+                .dist(dist.clone())
+                .crates(crates.clone())
+                .build();
+            for name in names {
+                add_artifact(
+                    &mut ctx,
+                    &dist,
+                    ArtifactKind::Archive,
+                    &format!("{name}_1.0.0_linux_amd64.tar.gz"),
+                    name,
+                    format!("{name} archive").as_bytes(),
+                );
+            }
+            anodizer_stage_checksum::ChecksumStage
+                .run(&mut ctx)
+                .unwrap();
+            assert!(
+                ctx.artifacts
+                    .all()
+                    .iter()
+                    .any(anodizer_core::artifact::is_combined_checksum_artifact),
+                "{mode}: the checksum stage wrote a combined checksums file"
+            );
+            collect_subjects(&ctx, "core", Some(&selected), false)
+                .unwrap()
+                .into_iter()
+                .map(|s| (s.name, s.digest.sha256))
+                .collect::<Vec<_>>()
+        };
+        let partial = subjects_for(&["core"]);
+        let full = if crates.len() > 1 {
+            subjects_for(&["core", "app"])
+        } else {
+            subjects_for(&["core"])
+        };
+        assert_eq!(
+            partial, full,
+            "{mode}: core's subjects follow the selection"
+        );
+        assert_eq!(
+            partial.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["core_1.0.0_linux_amd64.tar.gz"],
+            "{mode}"
+        );
     }
 }

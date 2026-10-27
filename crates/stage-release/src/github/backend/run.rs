@@ -301,24 +301,27 @@ pub(crate) fn run_github_backend(
         // with other bytes stops the run, since overwriting published bytes
         // needs the operator's word (`--resume-release`, `--replace-existing`
         // or `replace_existing_artifacts`).
-        let mut live_pending: Option<super::reconcile::Reconciled> = None;
+        if !skip_upload {
+            crate::forge::require_on_disk(artifact_entries)?;
+        }
+        let mut live_pending: Option<(
+            crate::live::Reconciled,
+            std::collections::HashMap<String, crate::live::LiveAsset>,
+        )> = None;
         if let Some(ref existing) = existing_by_tag
             && !skip_upload
             && !artifact_entries.is_empty()
             && !resume_release
             && !replace_existing_artifacts
         {
-            let attached = super::super::assets::list_release_assets(
-                &octo,
-                &github.owner,
-                &github.name,
-                existing.id.into_inner(),
-                &policy,
-                Some(&retry_after_capture),
-            )
-            .await
-            .with_context(|| format!("release: read the assets of release '{tag}'"))?;
-            let reconciled = super::reconcile::reconcile(ctx, log, artifact_entries, &attached)?;
+            let before = list_live_assets(&octo, &github, existing.id.into_inner(), &policy, &retry_after_capture, tag).await?;
+            let reconciled = crate::live::reconcile(
+                ctx,
+                log,
+                artifact_entries,
+                &before,
+                crate::live::Overwrite::Refuse,
+            )?;
             let differing: Vec<&str> = reconciled.differing.iter().map(String::as_str).collect();
             if let Some(conflicting) = check_existing_assets_block_upload(
                 skip_upload,
@@ -326,21 +329,10 @@ pub(crate) fn run_github_backend(
                 replace_existing_artifacts,
                 &differing,
             ) {
-                anyhow::bail!(
-                    "release: GitHub release for tag '{}' already holds {} ({}) with other bytes \
-                     than this build, left there by a prior attempt or by another crate sharing the \
-                     release. To recover, pass one of:\n\
-                     \x20 • --resume-release  (continue into the existing release; assumes its \
-                     assets are correct), or\n\
-                     \x20 • --replace-existing  (overwrite the assets with the current build), or\n\
-                     \x20 • set release.replace_existing_artifacts: true in config, or\n\
-                     \x20 • delete the existing release manually and retry.",
-                    tag,
-                    anodizer_core::text::count_noun(conflicting.len(), "asset", "assets"),
-                    conflicting.join(", ")
-                );
+                let conflicting: Vec<String> = conflicting.iter().map(|n| n.to_string()).collect();
+                return Err(crate::live::differing_refusal("GitHub", tag, &conflicting));
             }
-            live_pending = Some(reconciled);
+            live_pending = Some((reconciled, before));
         }
 
         // Create or update the release. Raw API calls are used for all paths
@@ -357,8 +349,8 @@ pub(crate) fn run_github_backend(
         // create as well, so no request that writes it leaves the field out.
         if final_body.len() > GITHUB_RELEASE_BODY_MAX_CHARS {
             log.warn(&format!(
-                "release body ({} chars) exceeds GitHub limit ({}); truncating",
-                final_body.len(),
+                "release body ({}) exceeds GitHub limit ({}); truncating",
+                anodizer_core::text::count_noun(final_body.len(), "char", "chars"),
                 GITHUB_RELEASE_BODY_MAX_CHARS,
             ));
         }
@@ -545,99 +537,47 @@ pub(crate) fn run_github_backend(
         });
         flush(written);
 
-        // A live release found by its tag (a re-run, or another run's
-        // release) is reconciled asset by asset: re-POSTing every asset would
-        // come back 422 already_exists for each, and the burst trips GitHub's
-        // secondary rate limit. The assets are listed once, an attached one
-        // with the same bytes is left alone, and the rest are uploaded, where
-        // a same-named asset with other bytes fails the upload unless the
-        // operator asked for the overwrite (`replace_existing_artifacts`).
-        let reconciled = match live_pending {
-            Some(reconciled) if retouch_live => reconciled,
-            _ if retouch_live
-                && !skip_upload
-                && !replace_existing_artifacts
-                && !artifact_entries.is_empty() =>
-            {
-                let attached = super::super::assets::list_release_assets(
-                    &octo,
-                    &github.owner,
-                    &github.name,
-                    release_id_raw,
-                    &policy,
-                    Some(&retry_after_capture),
-                )
-                .await
-                .with_context(|| {
-                    format!("release: read the assets of live release '{tag}'")
-                })?;
-                let mut reconciled =
-                    super::reconcile::reconcile(ctx, log, artifact_entries, &attached)?;
-                // `--resume-release` takes the release's assets as correct, so
-                // one held with other bytes is uploaded and meets the upload's
-                // own already-exists handling.
-                let differing = std::mem::take(&mut reconciled.differing);
-                reconciled.pending.extend(
-                    artifact_entries
-                        .iter()
-                        .filter(|(p, n)| {
-                            differing.contains(&crate::forge::asset_file_name(p, n.as_deref()))
-                        })
-                        .cloned(),
-                );
-                reconciled
-            }
-            _ => super::reconcile::Reconciled {
-                pending: artifact_entries.to_vec(),
-                ..Default::default()
-            },
+        // A release found by its tag (a re-run, another run's release, or a
+        // stale draft) is read once, so the run uploads only what it lacks
+        // and replaces the combined checksums file last; a release created
+        // just now holds nothing.
+        let overwrite = if replace_existing_artifacts {
+            crate::live::Overwrite::Replace
+        } else if resume_release {
+            crate::live::Overwrite::Resume
+        } else {
+            crate::live::Overwrite::Refuse
         };
-        for name in &reconciled.replace {
-            super::super::assets::delete_release_asset_by_name(
-                &octo,
-                &github.owner,
-                &github.name,
-                release_id_raw,
-                name,
-                &policy,
-                Some(&retry_after_capture),
-            )
-            .await
-            .with_context(|| format!("release: replace '{name}' on release '{tag}'"))?;
-            log.verbose(&format!("deleted {name} from release '{tag}' to upload this run's copy"));
-        }
-        let replacing = reconciled.replace.len();
-        let pending = reconciled.pending;
-        let artifact_entries = pending.as_slice();
+        let read_live = existing_by_tag.is_some() && !skip_upload && !artifact_entries.is_empty();
+        let (reconciled, before) = match live_pending {
+            Some(pending) if retouch_live => pending,
+            _ if read_live => {
+                let before = list_live_assets(&octo, &github, release_id_raw, &policy, &retry_after_capture, tag).await?;
+                let reconciled = if retouch_live {
+                    crate::live::reconcile(ctx, log, artifact_entries, &before, overwrite)?
+                } else {
+                    crate::live::Reconciled::fresh(ctx, log, artifact_entries)?
+                };
+                if !reconciled.differing.is_empty() {
+                    return Err(crate::live::differing_refusal("GitHub", tag, &reconciled.differing));
+                }
+                (reconciled, before)
+            }
+            _ => (
+                crate::live::Reconciled::fresh(ctx, log, artifact_entries)?,
+                std::collections::HashMap::new(),
+            ),
+        };
 
-        // Upload artifacts (unless skip_upload is set), with bounded
-        // parallelism using a semaphore (context's parallelism setting,
-        // minimum 1).
         if skip_upload {
             log.status("skipped artifact uploads — skip_upload is set");
-        } else if retouch_live && artifact_entries.is_empty() {
-            log.status("skipped artifact uploads — release already live with assets attached");
         } else {
-            if retouch_live && !replace_existing_artifacts {
-                let adding = artifact_entries.len() - replacing;
-                log.status(&if replacing == 0 {
-                    format!(
-                        "uploading {} the live release does not hold yet",
-                        anodizer_core::text::count_noun(adding, "asset", "assets")
-                    )
-                } else {
-                    format!(
-                        "uploading {} the live release does not hold yet and replacing {replacing} it holds",
-                        anodizer_core::text::count_noun(adding, "asset", "assets")
-                    )
-                });
+            if retouch_live {
+                log.status(&reconciled.status_line());
             }
-            // Shared upload loop: concurrency-cap + pace resolution, the
-            // missing-file bail, the bounded-parallel spawn, and the drain
-            // all live in `forge::run_upload_loop`. GitHub's client probes
-            // as `Reactive`, so the request sequence is exactly the
-            // historical one (readiness guard, then upload POSTs with the
-            // 422 `already_exists` recovery inside `upload_release_asset`).
+            // GitHub's client probes as `Reactive`, so each upload is the
+            // readiness guard, then the POST with the 422 `already_exists`
+            // recovery inside `upload_release_asset`.
             let plan = crate::forge::UploadPlan::resolve(
                 release_cfg,
                 env_source,
@@ -659,7 +599,7 @@ pub(crate) fn run_github_backend(
                 env_source: Arc::clone(&env_source_arc),
                 log: log.clone(),
             });
-            crate::forge::run_upload_loop(forge_client, &plan, artifact_entries, log).await?;
+            crate::live::place(forge_client, &plan, reconciled, &before, tag, log).await?;
         }
         if let Some(w) = written.as_mut() {
             w.assets_attached = true;
@@ -860,4 +800,28 @@ pub(crate) fn run_github_backend(
     })?;
 
     Ok(written.take())
+}
+
+/// Every asset release `release_id` holds, by name.
+async fn list_live_assets(
+    octo: &Arc<octocrab::Octocrab>,
+    github: &anodizer_core::config::ScmRepoConfig,
+    release_id: u64,
+    policy: &anodizer_core::retry::RetryPolicy,
+    retry_after: &super::super::RetryAfterCapture,
+    tag: &str,
+) -> Result<std::collections::HashMap<String, crate::live::LiveAsset>> {
+    Ok(super::super::assets::list_release_assets(
+        octo,
+        &github.owner,
+        &github.name,
+        release_id,
+        policy,
+        Some(retry_after),
+    )
+    .await
+    .with_context(|| format!("release: read the assets of release '{tag}'"))?
+    .into_iter()
+    .map(|(name, (_, asset))| (name, asset))
+    .collect())
 }

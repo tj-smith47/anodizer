@@ -262,6 +262,12 @@ fn collect_subjects(
             if anodizer_core::artifact::is_directory_bundle_artifact(artifact) {
                 continue;
             }
+            // The combined checksums file is merged with the copy a live
+            // release holds, so its bytes depend on which crates ran before;
+            // the archives it lists are attested on their own.
+            if anodizer_core::artifact::is_combined_checksum_artifact(artifact) {
+                continue;
+            }
             if !seen.insert(artifact.name.clone()) {
                 continue;
             }
@@ -430,8 +436,8 @@ impl Stage for AttestStage {
                         "(dry-run) would write"
                     };
                     log.status(&format!(
-                        "{action} attestation subjects manifest {name} ({} subjects)",
-                        subjects.len()
+                        "{action} attestation subjects manifest {name} ({})",
+                        anodizer_core::text::count_noun(subjects.len(), "subject", "subjects")
                     ));
                     // Metadata kind: the manifest is consumed by
                     // anodizer-action, not uploaded as a release asset (the
@@ -451,8 +457,8 @@ impl Stage for AttestStage {
                         "(dry-run) would write"
                     };
                     log.status(&format!(
-                        "{action} in-toto SLSA provenance statement {name} ({} subjects)",
-                        subjects.len()
+                        "{action} in-toto SLSA provenance statement {name} ({})",
+                        anodizer_core::text::count_noun(subjects.len(), "subject", "subjects")
                     ));
                     // UploadableFile so the existing `signs:` loop signs it and
                     // stage-release uploads it as a release asset — no new

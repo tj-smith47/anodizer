@@ -78,16 +78,30 @@ pub(crate) fn plan_releases(
                     &group.values,
                     &values,
                 );
+                let release = format!("release {tag}");
                 if !differing.is_empty() {
                     anyhow::bail!(
                         "release: {}",
                         anodizer_core::config::ReleaseConfig::shared_release_conflict(
                             &group.owner.name,
+                            &group.values,
                             &crate_cfg.name,
-                            &format!("release {tag}"),
+                            &values,
+                            &release,
                             &differing,
                         )
                     );
+                }
+                if let Some(conflict) =
+                    anodizer_core::config::ReleaseConfig::shared_release_checksum_conflict(
+                        &group.owner.name,
+                        ctx.config.checksum_algorithm_of(&group.owner),
+                        &crate_cfg.name,
+                        ctx.config.checksum_algorithm_of(crate_cfg),
+                        &release,
+                    )
+                {
+                    anyhow::bail!("release: {conflict}");
                 }
                 group.siblings.push(crate_cfg.clone());
             }

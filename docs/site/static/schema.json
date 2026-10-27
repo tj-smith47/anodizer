@@ -1755,7 +1755,7 @@
           "const": "binary"
         },
         {
-          "description": "Checksum files (`checksums.txt` and split sidecars).",
+          "description": "Split checksum sidecars. The combined checksums file is never a subject: crates sharing a release share it and a later run merges it, so its digest depends on which crates a run selected.",
           "type": "string",
           "const": "checksum"
         },

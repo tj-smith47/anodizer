@@ -67,7 +67,8 @@ Control how release notes are handled when a release already exists:
   ```text
   gitea: could not enumerate releases for tag 'v1.2.3': the listing served the same page twice (page 2 repeats page 1), so the server is not honoring the page parameter
   ```
-- `replace_existing_artifacts`: lists attachments, finds by name, deletes, then re-uploads
+- A run onto a release that already exists (a re-run, a second crate or a `--crate` run on the same tag) lists its attachments once and uploads only what the release does not hold with the same size. The combined checksums file the release holds is read and merged into this run's, and the merged file is attached last, as on [GitHub](@/docs/publish/github.md#re-uploads-onto-an-existing-release)
+- Replacing an attachment (`replace_existing_artifacts`, or the merged checksums file) uploads the new copy as `<name>.anodizer-replace`, deletes the old one and renames the new one, so the release never lacks the file
 - Asset upload via multipart POST with the file as the `attachment` form field
 - URL segments are percent-encoded for special characters
 - Time limits: {{ transfer_limits(api="300 seconds", what="An asset upload") }}
