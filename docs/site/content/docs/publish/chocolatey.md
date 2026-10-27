@@ -25,7 +25,7 @@ package keep the tag's text.
 |---|---|---|---|
 | Submitter | false | none: the gallery never deletes a pushed version, so the row is `left-in-place-by-design` (withdraw it by hand through the community gallery) | n/a |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
 ## The `required:` field
 
@@ -143,7 +143,7 @@ Anodizer reads `api_key` first; when it is unset or renders blank (such as an un
 
 ## Republish / update behavior
 
-When `republish_in_moderation: true`, anodizer re-pushes a queued nupkg if the feed reports the version is in moderation. See [Recovery flags: chocolatey.republish_in_moderation](../advanced/recovery-flags.md#chocolatey-republish-in-moderation) for the full mechanism.
+When `republish_in_moderation: true`, anodizer re-pushes a queued nupkg if the feed reports the version is in moderation. See [Recovery flags: chocolatey.republish_in_moderation](@/docs/advanced/recovery-flags.md#chocolatey-republish-in-moderation) for the full mechanism.
 
 ## Chocolatey config fields
 
@@ -177,7 +177,7 @@ When `republish_in_moderation: true`, anodizer re-pushes a queued nupkg if the f
 | `skip` | bool or string | `false` | Skip this publisher entirely: no nuspec, no `choco pack`, no push. Accepts a bool or a template string that renders `true` or `1`, in any letter case. `skip_publish:` is accepted as an older spelling. |
 | `use` | string | `archive` | Artifact type to package, which also routes the install cmdlet: `archive` → `Install-ChocolateyZipPackage` (unpacked into `tools/`); `msi` → `Install-ChocolateyPackage -FileType 'msi'` with `-SilentArgs '/qn /norestart'` and MSI `-ValidExitCodes @(0, 1641, 3010)`; `nsis` → `Install-ChocolateyPackage -FileType 'exe'` with `-SilentArgs '/S'`. |
 | `amd64_variant` | enum | `v1` | amd64 microarchitecture variant filter — exactly one of `v1`, `v2`, `v3`, `v4` (any other value is rejected when the config is parsed) |
-| `republish_in_moderation` | bool or string | `false` | Re-push the nupkg when a version is already in the community moderation queue. See [Recovery flags](../advanced/recovery-flags.md#chocolatey-republish-in-moderation). |
+| `republish_in_moderation` | bool or string | `false` | Re-push the nupkg when a version is already in the community moderation queue. See [Recovery flags](@/docs/advanced/recovery-flags.md#chocolatey-republish-in-moderation). |
 
 ### Dependencies
 

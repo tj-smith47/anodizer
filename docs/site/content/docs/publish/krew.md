@@ -17,7 +17,7 @@ Anodizer generates [Krew](https://krew.sigs.k8s.io/) plugin manifest YAML files 
 |---|---|---|---|
 | Manager | false | close PR (list open PRs by head=`<fork>:<branch>`, PATCH `state=closed` per match); a PR already closed counts as closed, a merged one is `left-in-place-by-design` | `GITHUB_TOKEN pull_request:write` |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
 ## The `required:` field
 
@@ -77,7 +77,7 @@ explicitly only to override, or if the crate has no `description`.
 | `skip_upload` | bool or string | `false` | Generate the manifest but skip the upload step; `true` or `1` always skips, `auto` skips for prereleases, `false`, `0` or empty publishes; a template is rendered and read the same way, in any letter case (see [bool-or-template values](@/docs/general/templates.md#bool-or-template-values)); a template that does not render fails the publisher, on a strict run and a non-strict one alike |
 | `amd64_variant` | enum | `"v1"` | amd64 microarchitecture variant filter — exactly one of `"v1"`, `"v2"`, `"v3"`, `"v4"` (any other value is rejected when the config is parsed) |
 | `arm_variant` | string | `"6"` | ARM version filter (`"6"`, `"7"`) |
-| `update_existing_pr` | bool or string | `false` | Force-push to an existing open PR branch. When `false`, an existing PR is skipped. See [Existing PR behavior](#existing-pr-behavior) and [Recovery flags](../advanced/recovery-flags.md#update-existing-pr-winget-krew-homebrew-cask). |
+| `update_existing_pr` | bool or string | `false` | Force-push to an existing open PR branch. When `false`, an existing PR is skipped. See [Existing PR behavior](#existing-pr-behavior) and [Recovery flags](@/docs/advanced/recovery-flags.md#update-existing-pr-winget-krew-homebrew-cask). |
 
 All string fields support Tera template rendering (e.g. `{{ ProjectName }}`, `{{ Version }}`).
 
@@ -423,5 +423,5 @@ anodizer packages only the archives krew can install: genuine macOS targets
 they never appear in the generated plugin manifest. If the build produces **no**
 eligible archive, the krew publisher fails with an error and writes no
 manifest. See
-[Artifact eligibility](./selecting-publishers.md#artifact-eligibility) for the
+[Artifact eligibility](@/docs/publish/selecting-publishers.md#artifact-eligibility) for the
 full rule.

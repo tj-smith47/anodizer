@@ -249,7 +249,7 @@ crates:
 
 A single `docker buildx build --platform=linux/amd64,linux/arm64 --push ...`
 emits one multi-arch OCI image index — no separate
-[`docker_manifests[]`](./docker-manifests.md) entry is required.
+[`docker_manifests[]`](@/docs/packages/docker-manifests.md) entry is required.
 `docker_manifests[]` is retained only for the niche case of stitching together
 manifest lists from images that were not built by `dockers_v2` in the same run.
 
@@ -422,7 +422,7 @@ CMD ["mcp"]
 
 Consumers then run `docker run --rm -i ghcr.io/myorg/myapp:<ver>` and the
 container speaks MCP over stdio out of the box. See
-[MCP registry](../publish/mcp-registry.md) for the manifest that points at
+[MCP registry](@/docs/publish/mcp-registry.md) for the manifest that points at
 this image.
 
 ## Build flags

@@ -9,66 +9,6 @@ use anodizer_core::log::StageLogger;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
-/// Which per-crate lifecycle hook block to run.
-#[derive(Clone, Copy)]
-pub(super) enum HookKind {
-    Before,
-    After,
-}
-
-impl HookKind {
-    /// Label used in hook output (`ran <label> hook`) and in the `--skip`
-    /// gate. Matches the top-level hook labels so per-crate and global hooks
-    /// read identically in logs.
-    fn label(self) -> &'static str {
-        match self {
-            HookKind::Before => "before",
-            HookKind::After => "after",
-        }
-    }
-}
-
-/// Fire a crate's per-crate `before:` / `after:` lifecycle hooks (resolved
-/// from the crate's RESOLVED `CrateConfig` after the workspace overlay is
-/// applied) scoped to the crate's already-anchored template vars.
-///
-/// Honors `--skip=before` / `--skip=after` — the same tokens the root lanes
-/// honor, so one flag suppresses a lane across both levels. A crate with no
-/// matching hook block is a no-op. The top-level `before:` / `after:` hooks
-/// fire separately (once per release in the outer dispatcher) — this only
-/// adds the per-crate hooks.
-pub(super) fn run_per_crate_lifecycle_hooks(
-    ctx: &Context,
-    crate_name: &str,
-    kind: HookKind,
-    dry_run: bool,
-    log: &StageLogger,
-) -> Result<()> {
-    let label = kind.label();
-    if ctx.should_skip(label) {
-        return Ok(());
-    }
-    let Some(crate_cfg) = ctx.config.find_crate(crate_name) else {
-        return Ok(());
-    };
-    let block = match kind {
-        HookKind::Before => crate_cfg.before.as_ref(),
-        HookKind::After => crate_cfg.after.as_ref(),
-    };
-    let Some(block) = block else {
-        return Ok(());
-    };
-    let Some(hooks) = block.hooks.as_ref().filter(|h| !h.is_empty()) else {
-        return Ok(());
-    };
-    pipeline::run_hooks(
-        hooks,
-        label,
-        &ctx.config.crate_block_hook_key(crate_name, label, block),
-        anodizer_core::hooks::HookRunContext::new(dry_run, log, Some(ctx.template_vars())),
-    )
-}
-
 /// RAII guard that snapshots the `ctx` fields mutated by
 /// `run_per_crate`'s overlay loop (`config.dist`,
 /// `options.selected_crates`, `options.skip_stages`, and every

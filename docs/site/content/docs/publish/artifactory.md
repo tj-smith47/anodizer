@@ -17,7 +17,7 @@ Anodizer can upload release artifacts to JFrog Artifactory repositories.
 |---|---|---|---|
 | Assets | false | parallel HTTP DELETE per uploaded URL (a 404/410 counts as already absent only for an anonymous upload deleted anonymously, or for a basic-auth upload whose DELETE authenticates as the user the record names and also sends every `custom_headers` name the upload sent and the same client certificate. An upload that authenticated by a custom header (an `Authorization` bearer header included) or a client certificate alone records no user a 404 can be checked against, so its DELETE sends the same headers and certificate and a 404 leaves the row `rollback-failed` (absence unproven), as does any other mismatch) | `ARTIFACTORY_{NAME}_SECRET` delete |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
 ## The `required:` field
 
@@ -161,7 +161,7 @@ A target that reads an environment or custom variable (`{{ .Env.TOKEN }}`) is pr
      Warning DELETE https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted> returned HTTP 500 Internal Server Error (manual cleanup may be required)
 ```
 
-`anodizer tag rollback` renders the recorded target again, so the variable must be set for the rollback too. When it is unset or blank, that URL is not sent; the rollback names it and counts it as a failure, and `tag rollback` keeps the tags until a run with the variable set deletes it ([A rollback that leaves work in place](../advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)):
+`anodizer tag rollback` renders the recorded target again, so the variable must be set for the rollback too. When it is unset or blank, that URL is not sent; the rollback names it and counts it as a failure, and `tag rollback` keeps the tags until a run with the variable set deletes it ([A rollback that leaves work in place](@/docs/advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)):
 
 ```text
      Warning artifactory rollback could not delete https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted>: render the recorded URL https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted>: TOKEN not set in this run (manual cleanup may be required)

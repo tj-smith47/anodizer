@@ -184,28 +184,36 @@ impl Stage for super::DockerStage {
             }
         }
 
-        if !build_jobs.is_empty() {
+        let built = if build_jobs.is_empty() {
+            Ok(())
+        } else {
             execute_jobs_and_register(
                 &log,
                 &build_jobs,
                 parallelism,
                 &mut new_artifacts,
                 &mut config_first_digest,
-            )?;
+            )
+            .and_then(|()| {
+                run_docker_post_hooks(ctx, &log, &config_post_hooks, &config_first_digest)
+            })
+        };
 
-            run_docker_post_hooks(ctx, &log, &config_post_hooks, &config_first_digest)?;
-        }
-
-        // The pre-hook errors are reported after the other configs built.
-        // Each prints its cause once: the first through the stage error, the
-        // rest here, since the inline skip line names only the hook.
+        // The pre-hook errors are reported after the other configs built,
+        // and a failed build does not hide them. Each prints its cause once:
+        // the first through the stage error, the rest (and the build's) here,
+        // since the inline skip line names only the hook.
         let mut pre_hook_errors = pre_hook_errors.into_iter();
         if let Some(first) = pre_hook_errors.next() {
             for e in pre_hook_errors {
                 log.warn(&format!("{e:#}"));
             }
+            if let Err(e) = built {
+                log.warn(&format!("{e:#}"));
+            }
             return Err(first);
         }
+        built?;
 
         // Docker manifests must run after all builds complete, since they
         // reference the built image digests.

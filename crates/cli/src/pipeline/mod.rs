@@ -21,8 +21,6 @@ mod builders;
 mod config_loader;
 mod monorepo;
 
-pub use anodizer_core::hooks::run_hooks;
-
 pub(crate) use builders::build_publish_only_pipeline;
 pub use builders::{
     build_announce_pipeline, build_merge_pipeline, build_publish_pipeline, build_release_pipeline,

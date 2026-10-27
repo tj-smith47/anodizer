@@ -76,7 +76,7 @@ fn run_checked_failure_embeds_child_stderr() {
         "error must embed the child's stderr; got: {chain}"
     );
     assert!(
-        chain.contains("exit code: 3"),
+        chain.contains("(exit 3)"),
         "error must name the exit code; got: {chain}"
     );
 }

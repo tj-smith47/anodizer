@@ -581,9 +581,9 @@ fn flat_preserved_dist(dir: &Path) {
 }
 
 /// A `--publish-only` run over a flat dist fires the selected crate's own
-/// `before` and `after` hooks, and a workspace crate sharing its name with
-/// a top-level crate is named under the workspace when `--workspace` makes
-/// its list the run's.
+/// `after` hooks (a publish run runs no `before` lane), and a workspace
+/// crate sharing its name with a top-level crate is named under the
+/// workspace when `--workspace` makes its list the run's.
 #[test]
 fn a_publish_only_crate_hook_is_killed_under_the_key_the_user_wrote() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -616,25 +616,11 @@ workspaces:
         dir,
         &[
             Case {
-                list: "crates[1].before.hooks",
-                quick: true,
-                key: "crates[1].before.hooks[1].timeout",
-                extra: &[],
-                args: CRATE_B,
-            },
-            Case {
                 list: "crates[1].after.hooks",
                 quick: true,
                 key: "crates[1].after.hooks[1].timeout",
                 extra: &[],
                 args: CRATE_B,
-            },
-            Case {
-                list: "workspaces[0].crates[0].before.hooks",
-                quick: true,
-                key: "workspaces[0].crates[0].before.hooks[1].timeout",
-                extra: &[],
-                args: IN_W,
             },
             Case {
                 list: "workspaces[0].crates[0].after.hooks",

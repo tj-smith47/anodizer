@@ -305,7 +305,7 @@ exchange is unavailable, and npm rejects a publish that requests it.
 This github-hosted requirement comes from **npm's provenance policy**. GitHub Actions
 OIDC in general has no such limit. GitHub creates a valid OIDC id-token on self-hosted
 runners too; npm's provenance verifier is what rejects the `self-hosted` runner-environment
-claim. Anodizer's other OIDC-authenticated publisher — the [MCP registry](./mcp-registry.md)
+claim. Anodizer's other OIDC-authenticated publisher — the [MCP registry](@/docs/publish/mcp-registry.md)
 (`auth.type: github-oidc`) — runs on a self-hosted runner without issue, because that
 registry verifies repository ownership (issuer, audience, and `repository_owner`) and
 does not check the runner environment. So only npm needs the separate github-hosted job.
@@ -317,8 +317,8 @@ goes on. The package still ships; only the provenance attestation is absent.
 To keep provenance, run npm on a separate GitHub-hosted job. Anodizer's own release does
 exactly this, and moves **every** publisher that authenticates from a GitHub Actions
 OIDC identity onto one hosted workflow: npm (provenance), pypi ([Trusted
-Publishing](./pypi.md#trusted-publishing-oidc)), and cargo ([crates.io Trusted
-Publishing](./crates-io.md#trusted-publishing-oidc)). The main publish runs on a
+Publishing](@/docs/publish/pypi.md#trusted-publishing-oidc)), and cargo ([crates.io Trusted
+Publishing](@/docs/publish/crates-io.md#trusted-publishing-oidc)). The main publish runs on a
 self-hosted runner with `--skip=npm,pypi,cargo`; the complementary
 `--publishers npm,pypi,cargo` runs in a **standalone `publish-oidc.yml`**.
 
@@ -364,7 +364,7 @@ jobs:
 ```
 
 The `--publishers`/`--skip` selectors that make this split possible are described in
-[Selecting publishers](./selecting-publishers.md).
+[Selecting publishers](@/docs/publish/selecting-publishers.md).
 
 ### `NPM_TOKEN` fallback
 
@@ -378,7 +378,7 @@ Three things change on a job that carries no token at all:
 
 - **No fallback.** The `auto`-mode OIDC→token retry needs a token to retry with, so a failed Trusted Publishing exchange fails the publish outright — the same behaviour `auth: oidc` has by design.
 - **Every package name needs its own Trusted Publisher.** In `optional-deps` mode one entry publishes the metapackage *and* one package per platform; a name without a Trusted Publisher configured has nothing to exchange the OIDC token for.
-- **Rollback degrades to manual.** `npm unpublish` authenticates with the token named in the recorded evidence (`NPM_TOKEN` by default). With that variable unset, `anodizer tag rollback` warns per package, tells the operator to run `npm unpublish <pkg>@<version>` themselves inside npm's 72h window, and fails the row, so the tags are kept until a run with the token set unpublishes it ([A rollback that leaves work in place](../advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)).
+- **Rollback degrades to manual.** `npm unpublish` authenticates with the token named in the recorded evidence (`NPM_TOKEN` by default). With that variable unset, `anodizer tag rollback` warns per package, tells the operator to run `npm unpublish <pkg>@<version>` themselves inside npm's 72h window, and fails the row, so the tags are kept until a run with the token set unpublishes it ([A rollback that leaves work in place](@/docs/advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)).
 
 For a private registry (e.g. GitHub Packages):
 
@@ -455,7 +455,7 @@ same reason, and `tag rollback --force` deletes its tags.
 When that read fails another way, the row fails with `cannot tell an absent
 target from one this credential cannot see` and the tags are kept.
 See [Release resilience — Recovering a poisoned
-tag](../advanced/release-resilience.md#poisoned-tag-recovery-with-tag-rollback).
+tag](@/docs/advanced/release-resilience.md#poisoned-tag-recovery-with-tag-rollback).
 
 ## Common gotchas
 
@@ -518,5 +518,5 @@ optional-dependency set.
 If the build produces **no** eligible archive at all, the npm publisher fails
 with an error ending `nothing to publish`, and no package is emitted. While
 npm is `required` (the default), that fails the release. See
-[Artifact eligibility](./selecting-publishers.md#artifact-eligibility) for how
+[Artifact eligibility](@/docs/publish/selecting-publishers.md#artifact-eligibility) for how
 npm's coverage compares to the other install aggregators.

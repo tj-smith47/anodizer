@@ -66,9 +66,9 @@ Before each upload, anodizer probes the target path with a HEAD and compares the
 
 - **Recommended posture for production releases:** all of these flags should be `true` unless you have a specific reason to leave a conflict in place (note `republish_in_moderation`'s 409 caveat above). They are no-ops when there's no conflict, so setting them `true` carries no downside outside the conflict path.
 - **Leaving them off:** the failure mode is a stuck release pipeline — anodizer skips the publisher and emits a warning, but the publisher target is unchanged. Operators have to clean up manually.
-- **Rollback interaction:** these flags only affect the *publish* path. The rollback path (see [Release resilience](release-resilience.md)) operates independently and always force-cleans publisher state regardless of how these flags are set.
+- **Rollback interaction:** these flags only affect the *publish* path. The rollback path (see [Release resilience](@/docs/advanced/release-resilience.md)) operates independently and always force-cleans publisher state regardless of how these flags are set.
 
 ## See also
 
-- [Release resilience](release-resilience.md) — classification (Submitter / Manager / Publisher) and rollback semantics
-- Individual publisher docs (linked from the [publish index](../publish/_index.md)) for the rest of each publisher's config
+- [Release resilience](@/docs/advanced/release-resilience.md) — classification (Submitter / Manager / Publisher) and rollback semantics
+- Individual publisher docs (linked from the [publish index](@/docs/publish/_index.md)) for the rest of each publisher's config

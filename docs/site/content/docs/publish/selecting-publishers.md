@@ -162,7 +162,7 @@ an npm package, because those installers would target the wrong OS.
 
 If a configured install aggregator finds **no** archive it can install, it
 fails with an error naming the crate and its filters, and emits no empty or
-wrong-OS artifact. The [pre-publish validation](./validation.md) renders the
+wrong-OS artifact. The [pre-publish validation](@/docs/publish/validation.md) renders the
 aur, homebrew, nix, krew, scoop, winget and chocolatey outputs after the build,
 so for those the error stops the release before any publisher runs. npm fails
 at its own publish step, which fails the release while npm is `required` (the
@@ -184,8 +184,8 @@ This closes a failure-hiding gap where a misconfigured build (say, an `aur`
 block with only macOS targets configured) would otherwise ship an installable
 file that installs nothing or points at the wrong platform. Fix the target list
 or remove the publisher, then re-run. (On a sharded determinism build the check
-is per-shard — see [Artifact validation](./validation.md) and
-[Determinism](../advanced/determinism.md#emission-validate-on-sharded-builds).)
+is per-shard — see [Artifact validation](@/docs/publish/validation.md) and
+[Determinism](@/docs/advanced/determinism.md#emission-validate-on-sharded-builds).)
 
 ## Worked examples
 
@@ -302,6 +302,6 @@ registry — you fix the name and re-run.
 
 ## See also
 
-- [`required:`](./_index.md) — control which publisher failures fail the release.
-- [NPM](./npm.md) — npm provenance requires a GitHub-hosted runner, so CI moves npm
+- [`required:`](@/docs/publish/_index.md) — control which publisher failures fail the release.
+- [NPM](@/docs/publish/npm.md) — npm provenance requires a GitHub-hosted runner, so CI moves npm
   onto a separate github-hosted job while the rest of the release runs elsewhere.

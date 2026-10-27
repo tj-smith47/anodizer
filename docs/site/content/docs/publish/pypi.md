@@ -271,4 +271,4 @@ Wheel bytes are **deterministic**: entries are written in sorted order, deflate-
 
 ## Nightlies
 
-The PyPI publisher skips nightly runs: every nightly upload would permanently consume a version/filename on an index users resolve against. See [Nightlies](./nightlies.md).
+The PyPI publisher skips nightly runs: every nightly upload would permanently consume a version/filename on an index users resolve against. See [Nightlies](@/docs/publish/nightlies.md).

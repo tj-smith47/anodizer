@@ -616,7 +616,8 @@ impl Stage for DockerSignStage {
                             format!("docker_signs[{sign_index}].timeout"),
                             docker_sign_cfg.timeout.as_ref(),
                             anodizer_core::config::DockerSignConfig::DEFAULT_TIMEOUT,
-                        );
+                        )
+                        .at_a_terminal_prompt();
                         // Capped so the signer's streams print only through
                         // `output:` below, after the scrub.
                         let quiet = log.capped_at(anodizer_core::log::Verbosity::Normal);

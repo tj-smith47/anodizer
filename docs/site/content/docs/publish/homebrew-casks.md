@@ -19,7 +19,7 @@ Generated casks pass `brew style`: stanzas come in Homebrew's order and grouping
 |---|---|---|---|
 | Manager | false | re-clone tap, `git revert HEAD --no-edit`, push | `GITHUB_TOKEN contents:write` |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
 ## The `required:` field
 
@@ -143,11 +143,11 @@ homebrew_casks:
 
 - **macOS artifact required**: a cask is generated only when the release has a macOS artifact (`disk_image`, `archive` or uploadable binary). Linux artifacts of the same release join it as an `on_linux` block; Windows and other targets are ignored.
 - **SHA256 required**: cask files require a checksum on every artifact. Ensure the checksum stage runs before the cask publisher.
-- **`update_existing_pr`**: if your tap uses a PR-based workflow, set `update_existing_pr: true` to force-push to an existing open branch, so no duplicate PR is opened. See [Cask existing PR behavior in the Homebrew doc](./homebrew.md#cask-existing-pr-behavior).
+- **`update_existing_pr`**: if your tap uses a PR-based workflow, set `update_existing_pr: true` to force-push to an existing open branch, so no duplicate PR is opened. See [Cask existing PR behavior in the Homebrew doc](@/docs/publish/homebrew.md#cask-existing-pr-behavior).
 
 ## Republish / update behavior
 
-Cask files are updated in-place on each release; no recovery flag is required for re-cuts. When a PR-based workflow is configured and a prior run left an open PR, set `update_existing_pr: true` to force-push the updated cask file, so no duplicate PR is opened. See [Cask existing PR behavior in the Homebrew doc](./homebrew.md#cask-existing-pr-behavior) and [Recovery flags](../advanced/recovery-flags.md#update-existing-pr-winget-krew-homebrew-cask) for the full mechanism.
+Cask files are updated in-place on each release; no recovery flag is required for re-cuts. When a PR-based workflow is configured and a prior run left an open PR, set `update_existing_pr: true` to force-push the updated cask file, so no duplicate PR is opened. See [Cask existing PR behavior in the Homebrew doc](@/docs/publish/homebrew.md#cask-existing-pr-behavior) and [Recovery flags](@/docs/advanced/recovery-flags.md#update-existing-pr-winget-krew-homebrew-cask) for the full mechanism.
 
 ## Homebrew cask config fields
 
@@ -837,5 +837,5 @@ skipped cask 'myapp' — no macOS artifact in scope (not applicable)
 
 The cask fails only when its `ids:` filter matches no macOS artifact while
 other macOS artifacts exist, since that is almost always a typo in `ids:`. See
-[Artifact eligibility](./selecting-publishers.md#artifact-eligibility) for the
+[Artifact eligibility](@/docs/publish/selecting-publishers.md#artifact-eligibility) for the
 full rule.

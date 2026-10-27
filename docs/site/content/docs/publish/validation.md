@@ -56,7 +56,7 @@ since it would otherwise generate an installable reference that 404s. The
 build-time packagers `nfpm`/`snapcraft` and the image-reference publisher `mcp`
 aren't covered by this gate — with no eligible input they simply produce
 nothing (or a config-driven skip, for `mcp`) and report no error. See
-[Emission-validate on sharded builds](../advanced/determinism.md#emission-validate-on-sharded-builds).
+[Emission-validate on sharded builds](@/docs/advanced/determinism.md#emission-validate-on-sharded-builds).
 
 ## Two layers
 

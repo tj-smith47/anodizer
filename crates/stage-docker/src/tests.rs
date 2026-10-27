@@ -5789,6 +5789,131 @@ fn every_failed_pre_hook_prints_its_cause_once() {
     }
 }
 
+/// A failed pre-hook is still reported when another config's build fails:
+/// the build's error does not return before the hook report.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(path_env)]
+fn a_failed_pre_hook_is_reported_when_another_configs_build_fails() {
+    use anodizer_core::config::{BuildHooksConfig, Config, CrateConfig, DockerV2Config, HookEntry};
+    use anodizer_core::context::{Context, ContextOptions};
+    use anodizer_core::log::{LogCapture, LogLevel};
+    use anodizer_core::test_helpers::fake_tool::FakeToolDir;
+
+    let tools = FakeToolDir::new();
+    tools
+        .tool("docker")
+        .script(
+            "case \"$*\" in\n\
+               *--help*) exit 0 ;;\n\
+               buildx\\ build*) echo 'ERROR: failed to solve: dockerfile parse error' >&2; exit 1 ;;\n\
+             esac\n\
+             exit 0\n",
+        )
+        .install();
+    let _path = tools.activate();
+
+    let tmp = TempDir::new().unwrap();
+    let dockerfile = tmp.path().join("Dockerfile");
+    fs::write(&dockerfile, b"FROM alpine:3.20\n").unwrap();
+    let v2 = |id: &str, pre: Option<&str>| DockerV2Config {
+        id: Some(id.to_string()),
+        images: vec![format!("ghcr.io/o/{id}")],
+        tags: vec!["v1".to_string()],
+        dockerfile: dockerfile.to_string_lossy().into_owned(),
+        platforms: Some(vec!["linux/amd64".to_string()]),
+        hooks: pre.map(|cmd| BuildHooksConfig {
+            pre: Some(vec![HookEntry::Simple(cmd.to_string())]),
+            post: None,
+        }),
+        ..Default::default()
+    };
+    let config = Config {
+        project_name: "p".to_string(),
+        dist: tmp.path().join("dist"),
+        crates: vec![CrateConfig {
+            name: "app".to_string(),
+            path: ".".to_string(),
+            tag_template: Some("v1.0.0".to_string()),
+            dockers_v2: Some(vec![v2("one", Some("exit 7")), v2("two", None)]),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut ctx = Context::new(
+        config,
+        ContextOptions {
+            dry_run: false,
+            ..Default::default()
+        },
+    );
+    let capture = LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    ctx.template_vars_mut().set("Tag", "v1.0.0");
+    ctx.template_vars_mut().set("Version", "1.0.0");
+
+    let err = DockerStage::new()
+        .run(&mut ctx)
+        .expect_err("a failed pre-hook and a failed build fail the stage");
+    let err = format!("{err:#}");
+    assert!(
+        err.contains("pre-dockers_v2[0] hook"),
+        "the stage error is the pre-hook's: {err}"
+    );
+    let warned = capture.printed_messages(LogLevel::Warn);
+    assert!(
+        warned
+            .iter()
+            .any(|m| m.contains("non-retriable failure after 1 attempt for crate app index 1")),
+        "the other config's build failure is reported too: {warned:#?}"
+    );
+}
+
+/// A failure the retry loop does not retry names the attempt it stopped on,
+/// and one it retried until it gave up names the attempts it made; neither
+/// reads as the other.
+#[cfg(unix)]
+#[test]
+fn a_docker_build_failure_names_the_attempts_it_made() {
+    use anodizer_core::test_helpers::fake_tool::FakeToolDir;
+
+    for (stderr, max_attempts, expected, absent) in [
+        (
+            "ERROR: failed to solve: dockerfile parse error",
+            3,
+            "docker: non-retriable failure after 1 attempt for crate app index 0",
+            "attempts failed",
+        ),
+        (
+            "ERROR: connection reset by peer",
+            2,
+            "docker: 2 of 2 attempts failed for crate app index 0",
+            "non-retriable",
+        ),
+    ] {
+        let tools = FakeToolDir::new();
+        tools.tool("podman").stderr(stderr).exit(1).install();
+        let tmp = TempDir::new().unwrap();
+        let mut job = echo_probe_job(&tools.tool_path("podman"), tmp.path());
+        job.max_attempts = max_attempts;
+        let (log, _capture) = anodizer_core::log::StageLogger::with_capture(
+            "docker",
+            anodizer_core::log::Verbosity::Normal,
+        );
+        let Err(err) = super::build::execute_docker_build(&job, &log) else {
+            panic!("{stderr}: the build passed");
+        };
+        let err = format!("{err:#}");
+        assert!(err.contains(expected), "{stderr}: {err}");
+        assert!(!err.contains(absent), "{stderr}: {err}");
+        assert_eq!(
+            tools.calls("podman").len(),
+            if absent == "attempts failed" { 1 } else { 2 },
+            "{stderr}: attempts spawned"
+        );
+    }
+}
+
 /// A post-hook block that fails must be reported as the stage's error.
 #[test]
 fn docker_v2_post_hook_template_failure_aborts_stage() {

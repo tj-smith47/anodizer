@@ -23,7 +23,7 @@ The version inside a source URL is written through `pkgver`, so a later pkgver m
 | our-AUR-repos (binary / source) | Manager | false | git revert + push | `AUR_SSH_KEY write` |
 | upstream-AUR (force-push) | Submitter | false | none: the push is `left-in-place-by-design` | n/a |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
 ## The `required:` field
 
@@ -441,5 +441,5 @@ anodizer packages only the **Linux** archives for AUR; every non-Linux target is
 excluded from the generated `PKGBUILD`. If a configured AUR build produces no
 Linux archive, the AUR publisher fails with `aur: no linux archives matched`
 and writes no `PKGBUILD`. See
-[Artifact eligibility](./selecting-publishers.md#artifact-eligibility) for the
+[Artifact eligibility](@/docs/publish/selecting-publishers.md#artifact-eligibility) for the
 full rule.

@@ -150,5 +150,5 @@ the build, and is refused there the same way.
 
 ## Related
 
-- [Cross-Compilation](cross-compilation.md) — strategy selection (`auto`, `zigbuild`, `cross`, `cargo`)
+- [Cross-Compilation](@/docs/builds/cross-compilation.md) — strategy selection (`auto`, `zigbuild`, `cross`, `cargo`)
 - [Split/Merge builds](@/docs/advanced/split-merge.md) — fan-out across runners and rejoin for publish

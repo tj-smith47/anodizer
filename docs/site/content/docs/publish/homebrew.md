@@ -9,7 +9,7 @@ template = "docs.html"
 > GoReleaser deprecated its formula publisher in
 > [v2.16](https://goreleaser.com/blog/goreleaser-v2.16/), and anodizer
 > deprecates `publish.homebrew` the same way so a migrated config behaves the
-> same. The replacement is **[Homebrew Casks](./homebrew-casks.md)** —
+> same. The replacement is **[Homebrew Casks](@/docs/publish/homebrew-casks.md)** —
 > the canonical Homebrew distribution channel for pre-compiled binaries.
 >
 > The GoReleaser v2.16 notes say: _"Migrate to `homebrew_casks`, which is the
@@ -20,14 +20,14 @@ template = "docs.html"
 > Anodizer still parses `publish.homebrew` for back-compat; a `DEPRECATION:` warning
 > is emitted at config-load time. New projects should write `homebrew_casks:`
 > (top-level) or `publish.homebrew_cask:` (per-crate) directly. See the
-> [GoReleaser migration guide](../../migration/goreleaser.md#brews-homebrew_casks)
+> [GoReleaser migration guide](@/migration/goreleaser.md#brews-homebrew_casks)
 > for the side-by-side YAML diff.
 
 Anodizer generates Ruby Homebrew formulae with multi-platform support and pushes them to your tap repository.
 
 > **Tap vs. homebrew-core:** this publisher pushes a formula to **your own tap**
 > (`youruser/homebrew-tap`). To bump a formula that has already been accepted into
-> `Homebrew/homebrew-core`, use the [Homebrew Core](./homebrew-core.md) publisher
+> `Homebrew/homebrew-core`, use the [Homebrew Core](@/docs/publish/homebrew-core.md) publisher
 > (`homebrew_cores`), which opens a fork-based pull request against the core repo;
 > this publisher pushes to a tap you control.
 
@@ -41,7 +41,7 @@ Anodizer generates Ruby Homebrew formulae with multi-platform support and pushes
 |---|---|---|---|
 | Manager | false | re-clone tap, `git revert HEAD --no-edit`, push | `GITHUB_TOKEN contents:write` |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
 ## The `required:` field
 
@@ -257,7 +257,7 @@ anodizer release --show-skipped
 In a GitHub Actions job summary, a tap push reads `Updated homebrew <name>
 in <tap URL>`, or `Opened pull request to <owner/repo> (homebrew <name>):
 <url>` in pull request mode, for a formula and a cask alike. See
-[Job summary](../ci/github-actions.md#job-summary).
+[Job summary](@/docs/ci/github-actions.md#job-summary).
 
 ## GitHub host
 
@@ -485,7 +485,7 @@ their lines that begin in code move: a line inside a multi-line string,
 percent literal, regex, heredoc body or `=begin` comment, and the closing
 tag of a `<<` or `<<-` heredoc, is kept byte for byte, and trailing
 whitespace is dropped only from a line that ends in code. The
-[cask page](./homebrew-casks.md#custom-block) describes
+[cask page](@/docs/publish/homebrew-casks.md#custom-block) describes
 how anodizer reads that Ruby. Two stanzas raise a `brew style` offence that comes from the
 config itself: `post_install` renders as `def post_install`, which Homebrew
 now asks to be written as `post_install_steps`, and `plist` renders the
@@ -582,11 +582,11 @@ release with an error that names every archive it looked at, each with its
 OS and CPU (`homebrew formula 'myapp': none of its archives is for a
 platform Homebrew installs on (macOS, or Linux on x86_64 or arm64):
 myapp-freebsd-amd64.tar.gz (freebsd/amd64)`). See
-[Artifact eligibility](./selecting-publishers.md#artifact-eligibility) for how
+[Artifact eligibility](@/docs/publish/selecting-publishers.md#artifact-eligibility) for how
 this compares to the other install aggregators.
 
 **Cask:** the per-crate cask (`homebrew_cask:` / `cask:`) is
 **macOS-only** — anodizer generates it only when the build produces a genuine
 macOS artifact (`*-apple-darwin`); a Linux archive alone produces no cask (Linux
 archives of the same crate join it as an `on_linux` block), matching the
-standalone [Homebrew Casks](./homebrew-casks.md#artifact-eligibility) publisher.
+standalone [Homebrew Casks](@/docs/publish/homebrew-casks.md#artifact-eligibility) publisher.

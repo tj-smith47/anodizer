@@ -9,9 +9,17 @@ XML="${1:?Usage: publish-coverage.sh <cobertura.xml>}"
 
 # Refuse to run outside CI — this script switches branches and mutates local
 # git config, both of which surprise local users. Local dev should use
-# `task coverage:check` instead.
-if [ -z "${CI:-}${GITHUB_ACTIONS:-}" ]; then
-  echo "error: publish-coverage.sh is CI-only (CI or GITHUB_ACTIONS env var required)." >&2
+# `task coverage:check` instead. A value that is blank, false or 0 is no CI
+# run, as anodizer's env_source::is_ci_value reads it.
+ci_value() {
+  local v
+  v=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  case "$v" in
+    '' | false | 0) return 1 ;;
+  esac
+}
+if ! ci_value "${CI:-}" && ! ci_value "${GITHUB_ACTIONS:-}"; then
+  echo "error: publish-coverage.sh is CI-only (CI or GITHUB_ACTIONS set to a value that is not blank, false or 0)." >&2
   echo "       For local coverage, run \`task coverage:check\` instead." >&2
   exit 2
 fi

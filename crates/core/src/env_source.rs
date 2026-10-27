@@ -24,21 +24,27 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Whether a `CI` value marks a CI run: any value that is not empty or
-/// blank, as GitHub Actions, GitLab and most hosted runners set it (`true`)
-/// and as CI services that set it to a number or a name do.
+/// Whether a `CI` value marks a CI run: any value that is not blank,
+/// `false` or `0` (case and surrounding space ignored), as GitHub Actions,
+/// GitLab and most hosted runners set it (`true`) and as CI services that
+/// set it to a number or a name do. `CI=false` and `CI=0` are how an
+/// operator says the run is not a CI one.
 ///
 /// ```
 /// use anodizer_core::env_source::is_ci_value;
 /// assert!(is_ci_value(Some("true")));
 /// assert!(is_ci_value(Some("1")));
-/// assert!(is_ci_value(Some("false")));
+/// assert!(is_ci_value(Some("yes")));
+/// assert!(!is_ci_value(Some("false")));
+/// assert!(!is_ci_value(Some(" FALSE ")));
+/// assert!(!is_ci_value(Some("0")));
 /// assert!(!is_ci_value(Some(" ")));
 /// assert!(!is_ci_value(None));
 /// ```
 #[must_use]
 pub fn is_ci_value(ci: Option<&str>) -> bool {
-    ci.is_some_and(|v| !v.trim().is_empty())
+    ci.map(str::trim)
+        .is_some_and(|v| !v.is_empty() && !crate::config::is_false_spelling(v))
 }
 
 /// Whether this process runs under CI: [`is_ci_value`] of its `CI` variable.
@@ -287,6 +293,7 @@ mod tests {
     fn every_production_ci_read_decides_through_the_one_predicate() {
         use crate::test_helpers::test_sources::{production_corpus, without_comments};
         const PREDICATES: &[&str] = &["is_ci_value(", "runs_under_ci(", "var_is_ci("];
+        const CI_WRITES: &[&str] = &["insert(\"CI\".into(), ", ".env(\"CI\", "];
         let mut readers = 0;
         let mut offenders = Vec::new();
         for source in production_corpus() {
@@ -298,15 +305,17 @@ mod tests {
                 let body = without_comments(body);
                 let decides = PREDICATES.iter().any(|p| body.contains(p));
                 readers += usize::from(decides);
-                if body.contains("\"CI\"") && !decides {
+                // Setting the variable on a child decides nothing.
+                let read = CI_WRITES.iter().fold(body.clone(), |b, w| b.replace(w, ""));
+                if read.contains("\"CI\"") && !decides {
                     let name = body.lines().next().unwrap_or_default().trim().to_string();
                     offenders.push(format!("{path}: {name}"));
                 }
             }
         }
-        // tool_limit, the color default and the determinism harness.
+        // tool_limit and the color default.
         assert!(
-            readers >= 3,
+            readers >= 2,
             "the scan found only {readers} bodies deciding CI"
         );
         assert!(
@@ -317,11 +326,20 @@ mod tests {
     }
 
     #[test]
-    fn a_ci_value_that_is_not_blank_marks_a_ci_run() {
-        for v in ["true", "TRUE", "1", "false", "0", " true ", "woodpecker"] {
+    fn a_ci_value_that_is_not_blank_false_or_zero_marks_a_ci_run() {
+        for v in ["true", "TRUE", "1", "yes", " true ", "woodpecker"] {
             assert!(is_ci_value(Some(v)), "CI={v:?}");
         }
-        for v in [None, Some(""), Some(" "), Some("\t\n")] {
+        for v in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("\t\n"),
+            Some("false"),
+            Some("False"),
+            Some(" FALSE "),
+            Some("0"),
+        ] {
             assert!(!is_ci_value(v), "CI={v:?}");
         }
     }

@@ -164,16 +164,9 @@ pub fn build_release_pipeline() -> Pipeline {
     let mut p = Pipeline::new();
     p.expect_binaries();
 
-    // Per-crate lifecycle: before
-    // BeforeCrateStage runs each selected crate's `crates[].before` hooks at
-    // the pipeline HEAD, after version/tag anchoring (done in the dispatcher
-    // before `p.run`) and before the build. A full release runs as ONE
-    // pipeline pass with no Rust-level per-crate loop, so without this stage
-    // `crates[].before` would silently no-op on a workspace-per-crate /
-    // lockstep-multi-crate config — even though `before_publish` and the
-    // publishers DO iterate per crate. Publish-only fires before/after via its
-    // own per-crate loop (`run_per_crate_lifecycle_hooks`) and deliberately
-    // does NOT get these stages, so neither path double-fires.
+    // The crate `before` lane runs at the head of every pipeline whose run
+    // also runs the root `before:` lane: after the version and tag are
+    // anchored, before the build.
     p.add(Box::new(anodizer_core::hooks::BeforeCrateStage));
 
     // Build
@@ -186,13 +179,8 @@ pub fn build_release_pipeline() -> Pipeline {
     // Publish
     push_publish_tail(&mut p);
 
-    // Per-crate lifecycle: after
-    // AfterCrateStage runs each selected crate's `crates[].after` hooks at the
-    // pipeline TAIL — after publish + post-publish verification — mirroring the
-    // top-level `after:` (which fires once after the whole release) and the
-    // publish-only per-crate loop's `after` hooks. Tail counterpart of
-    // BeforeCrateStage; same full-release-only placement (publish-only owns its
-    // own per-crate after-hook firing).
+    // The crate `after` lane runs at the tail, before the root `after:` lane
+    // the dispatcher fires once the pipeline is through.
     p.add(Box::new(anodizer_core::hooks::AfterCrateStage));
     p
 }
@@ -202,7 +190,9 @@ pub fn build_split_pipeline() -> Pipeline {
     use anodizer_stage_build::BuildStage;
     use anodizer_stage_upx::UpxStage;
 
+    // A split shard runs the root `before:` lane, so it runs the crate one.
     let mut p = Pipeline::new();
+    p.add(Box::new(anodizer_core::hooks::BeforeCrateStage));
     p.add(Box::new(BuildStage));
     p.add(Box::new(UpxStage));
     p
@@ -330,13 +320,15 @@ pub fn build_announce_pipeline() -> Pipeline {
 
 /// Build a pipeline for --merge mode: all post-build stages.
 pub fn build_merge_pipeline() -> Pipeline {
-    // Merge pipeline: same order as build_release_pipeline minus the per-crate
-    // lifecycle hooks and Build/UPX (the merged dists already carry the built
-    // binaries); the artifact run and publish tail are shared verbatim.
+    // Merge pipeline: same order as build_release_pipeline minus Build/UPX
+    // (the merged dists already carry the built binaries). A merge runs both
+    // root lanes, so it runs both crate lanes.
     let mut p = Pipeline::new();
     p.expect_binaries();
+    p.add(Box::new(anodizer_core::hooks::BeforeCrateStage));
     push_artifact_stages(&mut p);
     push_publish_tail(&mut p);
+    p.add(Box::new(anodizer_core::hooks::AfterCrateStage));
     p
 }
 
@@ -471,13 +463,13 @@ mod tests {
     }
 
     /// The merge pipeline is exactly the release pipeline minus the
-    /// release-only head/tail stages (per-crate lifecycle hooks, build, upx).
+    /// build stages (build, upx), which ran on the split shards.
     /// Both delegate the artifact run to `push_artifact_stages` and the
     /// publish side to `push_publish_tail`; this tests the whole-sequence
     /// relationship so a stage added to one builder but not the other fails.
     #[test]
     fn merge_pipeline_is_release_pipeline_minus_build_stages() {
-        const RELEASE_ONLY: &[&str] = &["before", "build", "upx", "after"];
+        const RELEASE_ONLY: &[&str] = &["build", "upx"];
         let release = build_release_pipeline();
         let release_names: Vec<&str> = release
             .stage_names()
@@ -775,15 +767,13 @@ mod tests {
     /// `verify-release` post-publish report. `verify-release` runs AFTER
     /// announce (it needs the live release to verify against).
     ///
-    /// `verify-release` is the absolute terminal stage EXCEPT in the full
-    /// release pipeline, which appends one trailing per-crate `after`
-    /// lifecycle stage (the tail counterpart of `BeforeCrateStage`). The
-    /// `after` hooks must fire after the whole release completes — matching
-    /// the top-level `after:`, which fires last in `run_post_pipeline` — so
-    /// verify-release is the last *post-publish report* stage, with `after`
-    /// (when present) trailing it. publish-only / merge carry no `after`
-    /// stage (they fire per-crate / top-level after-hooks elsewhere), so for
-    /// them verify-release is the absolute final stage.
+    /// `verify-release` is the absolute terminal stage EXCEPT in the release
+    /// and merge pipelines, which append one trailing crate `after` stage.
+    /// The `after` hooks fire once the whole release is through, before the
+    /// root `after:` lane `run_post_pipeline` fires, so verify-release is the
+    /// last post-publish report stage with `after` (when present) trailing
+    /// it. The publish-only pipeline carries no `after` stage (its run fires
+    /// the crate lane itself), so there verify-release is the final stage.
     fn assert_announce_then_verify_release_terminal(names: &[&str], label: &str) {
         let announce_idx = names
             .iter()
@@ -1885,31 +1875,23 @@ before_publish:
         );
     }
 
-    // Per-crate lifecycle (before / after) stage placement + no-double-fire
-    //
-    // `crates[].before` / `crates[].after` must fire per crate in a full
-    // release via BeforeCrateStage / AfterCrateStage. Publish-only fires the
-    // same hooks via its own per-crate loop (`run_per_crate_lifecycle_hooks`)
-    // and must NOT also carry these stages, or a publish-only run would
-    // double-fire. These tests check that invariant structurally.
+    // The crate `before` / `after` stages sit in the pipelines whose runs
+    // also run the root lanes: `before` in every pipeline that runs before
+    // the build or the archives (release, split, merge), `after` in the ones
+    // whose dispatcher fires the root `after:` lane (release, merge). A
+    // publish-only run fires the crate `after` lane itself and no `before`.
 
     #[test]
     fn release_pipeline_has_before_crate_at_head_after_crate_at_tail() {
         let p = build_release_pipeline();
         let names = p.stage_names();
         let before = idx(&names, "before", "build_release_pipeline");
-        let after = idx(&names, "after", "build_release_pipeline");
         let build = idx(&names, "build", "build_release_pipeline");
         let publish = idx(&names, "publish", "build_release_pipeline");
-        assert!(
-            before < build,
-            "before must precede build (pipeline head); got {names:?}"
-        );
-        assert!(
-            after > publish,
-            "after must follow publish (pipeline tail); got {names:?}"
-        );
-        // after is the terminal stage.
+        assert_eq!(before, 0, "before must be the head stage; got {names:?}");
+        assert!(before < build, "before must precede build; got {names:?}");
+        let after = idx(&names, "after", "build_release_pipeline");
+        assert!(after > publish, "after must follow publish; got {names:?}");
         assert_eq!(
             names.last().copied(),
             Some("after"),
@@ -1918,33 +1900,41 @@ before_publish:
     }
 
     #[test]
-    fn publish_only_pipeline_omits_before_after_crate_stages() {
-        // Publish-only owns its per-crate before/after firing in
-        // `run_per_crate_lifecycle_hooks`; the pipeline must NOT carry the
-        // stages too, or per-crate publish-only would fire each hook twice.
-        let p = build_publish_only_pipeline();
-        let names = p.stage_names();
-        assert!(
-            !names.contains(&"before"),
-            "build_publish_only_pipeline must not contain a `before` stage \
-             (publish-only fires it via its own per-crate loop); got {names:?}"
+    fn split_and_merge_pipelines_carry_the_crate_lanes_their_root_lanes_run() {
+        let split_p = build_split_pipeline();
+        let split = split_p.stage_names();
+        assert_eq!(
+            split,
+            vec!["before", "build", "upx"],
+            "a split shard runs the crate before lane, then builds"
         );
-        assert!(
-            !names.contains(&"after"),
-            "build_publish_only_pipeline must not contain an `after` stage; got {names:?}"
+        let merge_p = build_merge_pipeline();
+        let merge = merge_p.stage_names();
+        assert_eq!(merge.first().copied(), Some("before"), "got {merge:?}");
+        assert_eq!(merge.last().copied(), Some("after"), "got {merge:?}");
+        assert_eq!(
+            merge
+                .iter()
+                .filter(|n| **n == "before" || **n == "after")
+                .count(),
+            2,
+            "merge carries each crate lane once; got {merge:?}"
         );
     }
 
     #[test]
-    fn merge_and_publish_pipelines_omit_before_after_crate_stages() {
-        // Neither legacy publish nor merge runs the per-crate Rust loop, and
-        // their top-level before/after are handled separately by the
-        // dispatcher; they must not carry the per-crate lifecycle stages.
-        let publish = build_publish_pipeline();
-        let merge = build_merge_pipeline();
+    fn publish_only_and_publish_pipelines_omit_the_crate_lane_stages() {
+        // A publish-only run fires the crate `after` lane after its pipeline
+        // and no `before` lane; a stage here would fire `after` twice.
         for (name, names) in [
-            ("build_publish_pipeline", publish.stage_names()),
-            ("build_merge_pipeline", merge.stage_names()),
+            (
+                "build_publish_only_pipeline",
+                build_publish_only_pipeline().stage_names(),
+            ),
+            (
+                "build_publish_pipeline",
+                build_publish_pipeline().stage_names(),
+            ),
         ] {
             assert!(
                 !names.contains(&"before") && !names.contains(&"after"),

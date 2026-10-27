@@ -46,12 +46,23 @@ pub struct ToolLimit {
     tool: String,
     key: String,
     limit: Duration,
+    prompt_note: bool,
 }
+
+/// The clause a terminal prompt's kill line ends with when the prompt was
+/// bounded only because `CI` is set, so the operator at that terminal learns
+/// why a prompt they could have answered was killed.
+pub const CI_PROMPT_NOTE: &str = "(CI is set, so the prompt is not waited for)";
 
 /// Whether a terminal prompt is bounded, given the `CI` variable and whether
 /// anodizer holds the terminal foreground.
 fn bounds_a_prompt_given(ci: bool, holds_foreground: bool) -> bool {
     ci || !holds_foreground
+}
+
+/// Whether a bounded prompt is bounded only because `CI` is set.
+fn bounded_only_by_ci(ci: bool, holds_foreground: bool) -> bool {
+    ci && holds_foreground
 }
 
 impl ToolLimit {
@@ -67,7 +78,29 @@ impl ToolLimit {
             tool: tool.into(),
             key: key.into(),
             limit: configured.map_or(default, HumanDuration::duration),
+            prompt_note: false,
         }
+    }
+
+    /// The same limit for a tool that can prompt on the terminal: its kill
+    /// line ends with [`CI_PROMPT_NOTE`] when the prompt is bounded only
+    /// because `CI` is set while anodizer holds the terminal foreground.
+    #[must_use]
+    pub fn at_a_terminal_prompt(self) -> Self {
+        Self {
+            prompt_note: Self::ci_bounds_a_held_prompt(),
+            ..self
+        }
+    }
+
+    /// Whether a terminal prompt is bounded only because `CI` is set: the run
+    /// holds the terminal foreground, where a prompt is otherwise waited for.
+    pub fn ci_bounds_a_held_prompt() -> bool {
+        #[cfg(unix)]
+        let holds_foreground = super::untimed::holds_terminal_foreground();
+        #[cfg(not(unix))]
+        let holds_foreground = false;
+        bounded_only_by_ci(crate::env_source::runs_under_ci(), holds_foreground)
     }
 
     /// Whether a tool that can prompt on the terminal (a signer asking for a
@@ -75,7 +108,7 @@ impl ToolLimit {
     /// terminal foreground: a timed child runs in a process group of its own,
     /// and a terminal read from outside the foreground group stops it, so the
     /// prompt would hang until the kill. A run with `CI` set to any value
-    /// that is not blank is always bounded, even when its runner was started
+    /// that is not blank, `false` or `0` is always bounded, even when its runner was started
     /// from a terminal and left anodizer in that terminal's foreground group, since nobody
     /// answers a prompt there.
     pub fn bounds_a_terminal_prompt() -> bool {
@@ -151,14 +184,19 @@ impl ToolLimit {
 
     /// The one-line error a run that outlived the limit fails with.
     pub fn timeout_message(&self, what: &str) -> String {
-        format!(
+        let line = format!(
             "{tool}: {what} did not finish within {limit} and was killed; raise {key} if it \
              needs longer (a step that holds the CPU until the job's time limit can get the \
              account's GitHub Actions disabled)",
             tool = self.tool,
             limit = crate::text::duration_text(self.limit),
             key = self.key,
-        )
+        );
+        if self.prompt_note {
+            format!("{line} {CI_PROMPT_NOTE}")
+        } else {
+            line
+        }
     }
 
     fn name_the_timeout(&self, run: Result<Output>, what: &str) -> Result<Output> {
@@ -202,15 +240,36 @@ mod tests {
 
     #[test]
     fn a_ci_run_bounds_a_prompt_even_when_it_holds_the_terminal_foreground() {
-        for ci in ["true", "TRUE", "1", " true ", "false", "0", "woodpecker"] {
+        for ci in ["true", "TRUE", "1", "yes", " true ", "woodpecker"] {
             let ci_run = crate::env_source::is_ci_value(Some(ci));
             assert!(bounds_a_prompt_given(ci_run, true), "CI={ci:?}");
         }
-        for ci in [None, Some(""), Some("  ")] {
+        for ci in [None, Some(""), Some("  "), Some("false"), Some("0")] {
             let ci_run = crate::env_source::is_ci_value(ci);
             assert!(!bounds_a_prompt_given(ci_run, true), "CI={ci:?}");
             assert!(bounds_a_prompt_given(ci_run, false), "CI={ci:?}");
         }
+    }
+
+    #[test]
+    fn a_prompt_bounded_only_by_ci_says_so_in_its_kill_line() {
+        assert!(bounded_only_by_ci(true, true));
+        for (ci, holds) in [(true, false), (false, true), (false, false)] {
+            assert!(!bounded_only_by_ci(ci, holds), "ci={ci} holds={holds}");
+        }
+        let plain = limit_of("cosign", Duration::from_secs(5));
+        let noted = ToolLimit {
+            prompt_note: true,
+            ..plain.clone()
+        };
+        assert_eq!(
+            noted.timeout_message("signing dist/app"),
+            "cosign: signing dist/app did not finish within 5s and was killed; raise \
+             upx[0].timeout if it needs longer (a step that holds the CPU until the job's \
+             time limit can get the account's GitHub Actions disabled) (CI is set, so the \
+             prompt is not waited for)"
+        );
+        assert!(!plain.timeout_message("x").contains(CI_PROMPT_NOTE));
     }
 
     #[test]
@@ -280,17 +339,14 @@ mod tests {
             .expect_err("the stub exits 3");
         assert_eq!(
             format!("{err:#}"),
-            "broken: compressing dist/app: broken failed with exit code: 3; stderr: boom"
+            "broken: compressing dist/app: broken failed (exit 3); stderr: boom"
         );
         assert!(!is_tool_timeout(&err));
         let mut cmd = std::process::Command::new(tools.tool_path("broken"));
         let err = limit
             .checked_as_is(&mut cmd, &log, "compressing dist/app")
             .expect_err("the stub exits 3");
-        assert_eq!(
-            format!("{err:#}"),
-            "broken failed with exit code: 3; stderr: boom"
-        );
+        assert_eq!(format!("{err:#}"), "broken failed (exit 3); stderr: boom");
         assert!(!is_tool_timeout(&err));
     }
 

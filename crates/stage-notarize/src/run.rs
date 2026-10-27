@@ -1211,7 +1211,7 @@ mod tests {
 
         let msg = format!("{err:#}");
         assert!(msg.contains("codesign: signing MyApp.app"), "got: {msg}");
-        assert!(msg.contains("failed with exit code"), "got: {msg}");
+        assert!(msg.contains("failed (exit "), "got: {msg}");
         // notarytool must not run after a codesign failure.
         assert!(
             !tools.was_called("xcrun"),
@@ -1274,7 +1274,7 @@ mod tests {
             msg.contains("xcrun stapler: stapling MyApp.dmg"),
             "got: {msg}"
         );
-        assert!(msg.contains("failed with exit code"), "got: {msg}");
+        assert!(msg.contains("failed (exit "), "got: {msg}");
         assert_eq!(tools.call_count("xcrun"), 2, "submit then staple both ran");
     }
 
@@ -1502,7 +1502,7 @@ mod tests {
 
         let msg = format!("{err:#}");
         assert!(msg.contains("productsign: signing"), "got: {msg}");
-        assert!(msg.contains("failed with exit code"), "got: {msg}");
+        assert!(msg.contains("failed (exit "), "got: {msg}");
         assert!(
             !tools.was_called("xcrun"),
             "notarytool must not run after sign failure"

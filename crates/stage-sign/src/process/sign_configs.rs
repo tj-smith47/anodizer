@@ -641,6 +641,7 @@ pub(crate) fn process_sign_configs(
                         sign_cfg.timeout.as_ref(),
                         anodizer_core::config::SignConfig::DEFAULT_TIMEOUT,
                     )
+                    .at_a_terminal_prompt()
                 }),
             });
         }

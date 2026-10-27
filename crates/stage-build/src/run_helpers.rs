@@ -2985,7 +2985,7 @@ mod run_exec_tests {
         let err = run_parallel(&mut ctx, &exec, &[job], &[], 1).unwrap_err();
         let msg = format!("{err:#}");
         assert!(
-            msg.contains("failed with exit code") && msg.contains("cargo"),
+            msg.contains("failed (exit ") && msg.contains("cargo"),
             "parallel failure must report the exit-code message, got: {msg}"
         );
     }

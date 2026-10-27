@@ -37,7 +37,12 @@ pub static SIDE_EFFECT_STAGES: std::sync::LazyLock<Vec<&'static str>> =
         // credential-gated (App Store Connect API key). `--prepare`
         // legitimately produces notarized artifacts, so it lives here rather
         // than in the shared upstream classification.
-        let mut stages = vec!["notarize"];
+        //
+        // The `after` lane (root and crate) closes a release: a notification,
+        // a tag push, a cleanup. A rebuild is a check, so it runs the
+        // `before` lane that stages build inputs and leaves `after` to the
+        // publish run, where it fires once per release.
+        let mut stages = vec!["notarize", "after"];
         stages.extend_from_slice(crate::stages::UPSTREAM_STAGES);
         stages
     });

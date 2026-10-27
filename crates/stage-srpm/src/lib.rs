@@ -1956,7 +1956,7 @@ crates:
         let err = SrpmStage.run(&mut ctx).unwrap_err();
         let err = format!("{err:#}");
         assert!(
-            err.contains("exit code: 1"),
+            err.contains("(exit 1)"),
             "error must carry the exit code; got: {err}"
         );
         assert!(

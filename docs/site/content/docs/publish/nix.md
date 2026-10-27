@@ -17,7 +17,7 @@ The Nix publisher generates a Nix derivation expression for your release and com
 |---|---|---|---|
 | Manager | false | git revert + push | `GITHUB_TOKEN contents:write` |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
 ## The `required:` field
 
@@ -443,5 +443,5 @@ anodizer packages only the archives nix can install: genuine macOS targets
 they never appear in the generated derivation. If the build produces **no**
 eligible archive, the nix publisher fails with an error and writes no
 derivation. See
-[Artifact eligibility](./selecting-publishers.md#artifact-eligibility) for the
+[Artifact eligibility](@/docs/publish/selecting-publishers.md#artifact-eligibility) for the
 full rule.

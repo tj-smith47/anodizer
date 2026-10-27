@@ -308,10 +308,11 @@ covered the same way.
 In a run that holds the terminal (an interactive shell), hooks run without
 the limit, so a hook can read a passphrase from the terminal; you end it
 with Ctrl+C. The release's own `--timeout` still applies on top. A run with
-`CI` set to any value that is not blank (GitHub Actions and GitLab set
-`true`; `false` and `0` count too) keeps the limit even when it holds a
+`CI` set to any value that is not blank, `false` or `0` (GitHub Actions and GitLab set
+`true`; `false` and `0` mark a run that is not a CI one) keeps the limit even when it holds a
 terminal, which is how a self-hosted runner started by hand from a shell
-runs its jobs.
+runs its jobs. A hook killed there ends its line with `(CI is set, so the
+prompt is not waited for)`.
 
 ## `always` and multi-host releases
 
@@ -358,8 +359,32 @@ release --publish-only   [core → post-core.sh] → [cli → post-cli.sh]
                          → notify.sh released → always
 ```
 
-Each selected crate's own `before` and `after` blocks fire in a publish-only
-run whichever dist layout it reads.
+A crate's own `before` and `after` blocks run where the root blocks run, so
+each lane fires once per release however the release is split across
+invocations. A publish-only run builds nothing, so it runs no `before` lane;
+a flat dist fires the `after` block of each crate whose artifacts it
+carries, and a `dist/<crate>/` tree fires each crate's at the end of that
+crate's pass.
+
+## Where each lane runs
+
+| Lane | full | `--snapshot` | `--split` | `--merge` | `--publish-only` (flat dist) | `--publish-only` (`dist/<crate>/`) | `--prepare` | `check determinism` | `--announce-only` |
+|---|---|---|---|---|---|---|---|---|---|
+| root `before` | ✅ | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | — |
+| crate `before` | ✅ | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | — |
+| crate `after` | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | — | ✅ |
+| root `after` | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | — | ✅ |
+
+The determinism harness rebuilds the release to compare its bytes and
+publishes nothing, so it leaves the `after` lanes to the publish run that
+ships its preserved dist. The CI flow (`check determinism --preserve-dist`,
+then `release --publish-only`) therefore runs each `before` lane on the
+rebuild and each `after` lane once, on the publish:
+
+```
+check determinism --preserve-dist   root before → [a before] → [b before] → build
+release --publish-only              [a after] → [b after] → root after
+```
 
 A per-crate block renders against that crate's own `{{ Version }}` /
 `{{ Tag }}`. A root block renders in the scope of one crate. With one tag

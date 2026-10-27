@@ -782,9 +782,9 @@ impl StageLogger {
                 }
             };
             anyhow::bail!(
-                "{} failed with exit code: {}; stderr: {}",
+                "{} failed ({}); stderr: {}",
                 label,
-                crate::text::exit_code_text(output.status.code()),
+                crate::text::exit_text(output.status.code()),
                 stderr_tail
             );
         }

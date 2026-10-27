@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tera::{Context, Tera};
 
+mod retired;
 mod rustdoc_links;
 mod schema_types;
 use rustdoc_links::unwrap_rustdoc_links;
@@ -328,6 +329,9 @@ struct NestedSection {
     /// Built here because `{#` opens a Tera comment, so the template cannot
     /// spell the attribute literally.
     anchor_attr: String,
+    /// `<a id>` tags of retired sections whose struct this one documents,
+    /// placed above the heading; empty for most sections.
+    retired_anchors: String,
     description: String,
     fields: Vec<ConfigField>,
     /// The link to the section that documents the same struct, for a
@@ -616,6 +620,7 @@ fn build_nested_section(
     Some(NestedSection {
         name: section_name.to_string(),
         anchor_attr: format!("{{#{}}}", section_anchor(section_name)),
+        retired_anchors: String::new(),
         description,
         fields: extract_fields(def_props, defs, anchors, Some(section_name)),
         same_as: None,
@@ -930,12 +935,22 @@ fn generate_config_reference(tera: &Tera) -> Result<String, String> {
     // other reachable struct.
     let plan = section_plan(root_props, defs);
     let earlier = documented_earlier(&plan);
+    let home_of: HashMap<String, String> = plan
+        .iter()
+        .zip(&earlier)
+        .filter(|(_, earlier)| earlier.is_none())
+        .map(|((section, def), _)| (def.clone(), section.clone()))
+        .collect();
+    let mut retired = retired::retired_anchor_lines(root_props, defs, &home_of)?;
     let nested_sections: Vec<NestedSection> = plan
         .into_iter()
         .zip(earlier)
         .filter_map(|((section_name, def_name), earlier)| {
             let mut section =
                 build_nested_section(defs, &def_name, &section_name, &section_anchors)?;
+            if earlier.is_none() {
+                section.retired_anchors = retired.remove(&section_name).unwrap_or_default();
+            }
             if let Some(earlier) = earlier {
                 section.description = String::new();
                 section.fields.clear();
@@ -944,6 +959,11 @@ fn generate_config_reference(tera: &Tera) -> Result<String, String> {
             Some(section)
         })
         .collect();
+    if let Some(home) = retired.keys().next() {
+        return Err(format!(
+            "retired anchors were placed above `{home}`, which the reference does not emit"
+        ));
+    }
 
     let mut ctx = Context::new();
     ctx.insert("top_level_fields", &top_level_fields);
@@ -2216,6 +2236,15 @@ mod tests {
     /// Every `(target, anchor)` of a markdown link carrying a `#fragment` on
     /// a page, outside its fenced blocks and inline code.
     fn anchor_links(page: &str) -> Vec<(String, String)> {
+        page_links(page)
+            .into_iter()
+            .filter_map(|(path, fragment)| Some((path, fragment?)))
+            .collect()
+    }
+
+    /// Every `(target, fragment)` of a markdown link to another place on the
+    /// site, outside its fenced blocks and inline code.
+    fn page_links(page: &str) -> Vec<(String, Option<String>)> {
         let mut links = Vec::new();
         for line in prose_lines(page) {
             let mut prose = String::new();
@@ -2231,11 +2260,12 @@ mod tests {
                     .find(|c: char| c == ')' || c.is_whitespace())
                     .unwrap_or(target.len());
                 let url = &target[..end];
-                if let Some((path, fragment)) = url.split_once('#')
-                    && !path.contains("://")
-                    && !path.starts_with("mailto:")
-                {
-                    links.push((path.to_string(), fragment.to_string()));
+                let (path, fragment) = match url.split_once('#') {
+                    Some((path, fragment)) => (path, Some(fragment.to_string())),
+                    None => (url, None),
+                };
+                if !path.contains("://") && !path.starts_with("mailto:") {
+                    links.push((path.to_string(), fragment));
                 }
                 rest = &target[end..];
             }
@@ -2244,7 +2274,7 @@ mod tests {
     }
 
     /// The content-relative page a link from `from` names: `@/docs/x.md`,
-    /// a site path `/docs/x/`, or a path relative to the linking page.
+    /// a site path `/docs/x/`, or a URL relative to the linking page.
     fn link_page(from: &str, target: &str) -> Option<String> {
         if target.is_empty() {
             return Some(from.to_string());
@@ -2253,16 +2283,10 @@ mod tests {
             content.to_string()
         } else if let Some(site) = target.strip_prefix('/') {
             site.to_string()
-        } else if target
-            .split('/')
-            .next_back()
-            .is_some_and(|f| f.ends_with(".md"))
-        {
-            let dir = from.rsplit_once('/').map_or("", |(dir, _)| dir);
-            format!("{dir}/{target}")
         } else {
-            // A link with no `.md` is a URL, read against the page's own URL,
-            // which is a directory: `docs/a/b.md` is served at `/docs/a/b/`.
+            // zola rewrites only `@/` links, so any other relative link is a
+            // URL the browser reads against the page's own URL, which is a
+            // directory: `docs/a/b.md` is served at `/docs/a/b/`.
             let base = from
                 .strip_suffix("/_index.md")
                 .unwrap_or_else(|| from.trim_end_matches(".md"));
@@ -2285,8 +2309,9 @@ mod tests {
     /// Every `#anchor` link on every page of the docs site points at a heading
     /// or an `id` of the page it names, the configuration reference's
     /// generated headings included, so a section that moves or merges cannot
-    /// leave a link pointing at nothing (`zola build` does not check a
-    /// fragment).
+    /// leave a link pointing at nothing. A link to another source page is
+    /// an `@/docs/….md` link, the one form zola resolves and checks; a
+    /// relative `.md` link is served as written and fails here.
     #[test]
     fn every_anchor_link_on_the_site_points_at_a_heading() {
         use anodizer_core::test_helpers::docs_pages;
@@ -2324,23 +2349,66 @@ mod tests {
         let mut dead = Vec::new();
         let mut names: Vec<&String> = pages.keys().collect();
         names.sort();
+        let mut relative = Vec::new();
         for name in names {
-            for (target, fragment) in anchor_links(&pages[name]) {
+            for (target, fragment) in page_links(&pages[name]) {
+                let names_a_source_file = target
+                    .split('/')
+                    .next_back()
+                    .is_some_and(|file| file.ends_with(".md"));
+                if names_a_source_file && !target.starts_with("@/") {
+                    relative.push(format!("{name}: ({target})"));
+                    continue;
+                }
+                let page = link_page(name, &target).and_then(|path| resolve(&path));
+                let Some(fragment) = fragment else {
+                    if target.starts_with("@/") && page.is_none() {
+                        dead.push(format!("{name}: ({target})"));
+                    }
+                    continue;
+                };
                 links += 1;
-                let landed = link_page(name, &target)
-                    .and_then(|path| resolve(&path))
-                    .is_some_and(|page| anchors[page].contains(&fragment));
-                if !landed {
+                if !page.is_some_and(|page| anchors[page].contains(&fragment)) {
                     dead.push(format!("{name}: ({target}#{fragment})"));
                 }
             }
         }
+        assert!(
+            relative.is_empty(),
+            "zola serves a relative `.md` link as written, so the browser reads it \
+             against the page's URL and lands on nothing; write it as `@/docs/….md`:\n{}",
+            relative.join("\n")
+        );
         assert!(links > 500, "the site's anchor links were read ({links})");
         assert!(
             dead.is_empty(),
             "these links name an anchor no heading has:\n{}",
             dead.join("\n")
         );
+    }
+
+    /// Every retired section's anchor is on the reference exactly once, and
+    /// none is also a live heading's, so a saved link to an old section opens
+    /// the section documenting its struct.
+    #[test]
+    fn every_retired_section_anchor_is_kept_once_on_the_reference() {
+        let reference =
+            anodizer_core::test_helpers::docs_pages::read_docs_page("reference/configuration.md");
+        let retired: Vec<&str> = retired::RETIRED_SECTIONS
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        assert!(retired.len() >= 98, "the retired list was read");
+        let mut wrong = Vec::new();
+        for name in retired {
+            let id = section_anchor(name);
+            let tags = reference.matches(&format!("<a id=\"{id}\"></a>")).count();
+            let headings = reference.matches(&format!("{{#{id}}}")).count();
+            if tags != 1 || headings != 0 {
+                wrong.push(format!("{name}: {tags} tag(s), {headings} heading(s)"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
@@ -2368,11 +2436,22 @@ mod tests {
         );
         assert_eq!(
             link_page("docs/a/b.md", "../c.md").as_deref(),
-            Some("docs/c.md")
+            Some("docs/a/c.md")
         );
         assert_eq!(
             link_page("docs/a/b.md", "../../c/d/").as_deref(),
             Some("docs/c/d")
+        );
+        assert_eq!(
+            link_page("docs/a/_index.md", "../c/").as_deref(),
+            Some("docs/c")
+        );
+        assert_eq!(
+            page_links("[a](../b.md) [c](@/docs/d.md#e)"),
+            [
+                ("../b.md".to_string(), None),
+                ("@/docs/d.md".to_string(), Some("e".to_string()))
+            ]
         );
         assert_eq!(
             link_page("docs/a/b.md", "@/docs/x.md").as_deref(),

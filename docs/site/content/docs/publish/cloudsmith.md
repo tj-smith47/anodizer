@@ -17,7 +17,7 @@ Anodizer can upload deb, rpm, and apk packages to [Cloudsmith](https://cloudsmit
 |---|---|---|---|
 | Assets | false | DELETE `/packages/<org>/<repo>/<slug>/` per uploaded package (404/410 count as already absent when the repository's package list, read with the same key, does not list the file and the key authenticates as the user the upload recorded); with no API key the row is `rollback-failed` with a manual-cleanup checklist and the tags are kept, and a target recorded with no package slug is `left-in-place-by-design` | `CLOUDSMITH_TOKEN package_delete` (the publish token, then `CLOUDSMITH_API_KEY`; see [Authentication](#authentication)) |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
 ## The `required:` field
 
@@ -123,7 +123,7 @@ checked by hand and `anodizer tag rollback --force` is run.
 
 ## Republish / update behavior
 
-When `republish: true`, anodizer opts into the Cloudsmith API's explicit replace-prior-version path, preventing MD5 conflicts when re-cutting a version. See [Recovery flags: cloudsmith.republish](../advanced/recovery-flags.md#cloudsmith-republish) for the full mechanism.
+When `republish: true`, anodizer opts into the Cloudsmith API's explicit replace-prior-version path, preventing MD5 conflicts when re-cutting a version. See [Recovery flags: cloudsmith.republish](@/docs/advanced/recovery-flags.md#cloudsmith-republish) for the full mechanism.
 
 ## Per-crate versions
 
@@ -163,7 +163,7 @@ The per-package summary appears at default verbosity (`pruned M old artifacts â€
 | `component` | string | none | Debian component name (e.g., `"main"`) |
 | `secret_name` | string | `CLOUDSMITH_TOKEN` | Environment variable name for the API key |
 | `skip` | string/bool | none | Skip this config |
-| `republish` | string/bool | `false` | Allow overwriting existing package versions. See [Recovery flags](../advanced/recovery-flags.md#cloudsmith-republish). |
+| `republish` | string/bool | `false` | Allow overwriting existing package versions. See [Recovery flags](@/docs/advanced/recovery-flags.md#cloudsmith-republish). |
 | `keep_versions` | integer | none | Retain only the `N` newest releases per package, pruning older ones after upload (opt-in, destructive, best-effort). See [Retention](#retention-keep_versions). |
 
 ## Format detection

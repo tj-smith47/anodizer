@@ -444,7 +444,7 @@ conditions with a hard error; the stage is not silently skipped.
 When `SOURCE_DATE_EPOCH` (or the older `ANODIZE_SOURCE_DATE_EPOCH`) is set, every time
 variable is that instant in place of the current time, so two runs of one commit render the
 same values. An empty value counts as unset; the rules are on
-[Reproducible Builds](../advanced/reproducible-builds.md#the-source-date).
+[Reproducible Builds](@/docs/advanced/reproducible-builds.md#the-source-date).
 
 ### Host runtime
 
@@ -509,7 +509,7 @@ These variables are bound **only** inside a publisher's `on_error` and
 
 `Error` carries untrusted git/API text — read it from `$ANODIZER_ERROR` with
 `--raw`; do not splice it into `cmd`. See
-[Release resilience](../advanced/release-resilience.md#on-rollback-hooks) for the
+[Release resilience](@/docs/advanced/release-resilience.md#on-rollback-hooks) for the
 full hook reference.
 
 ### Run-outcome context (root `on_error:` / `always:`)
@@ -532,11 +532,11 @@ always:
     - cmd: './teardown-staging.sh "$ANODIZER_SUCCESS" "$ANODIZER_ERROR"'
 ```
 
-See [Global Hooks](./hooks.md) for the lane ordering.
+See [Global Hooks](@/docs/general/hooks.md) for the lane ordering.
 
 ### Homebrew Cask hooks
 
-Every [Homebrew Cask](../publish/homebrew-casks.md#templated-fields) field
+Every [Homebrew Cask](@/docs/publish/homebrew-casks.md#templated-fields) field
 written into the cask (the hook bodies under `hooks.pre.*` and `hooks.post.*`,
 `caveats`, `custom_block`, `url`, `binaries`, `zap`, …) binds two more
 variables:
@@ -552,7 +552,7 @@ stanzas, a deprecated `install` / `uninstall` hook body), in a field written as
 Ruby code (`url.using`, `livecheck.strategy`, `livecheck.regex`, the
 completion `shells`) and in the prose of `description`, either variable is an
 error naming the field; see
-[Templated fields](../publish/homebrew-casks.md#templated-fields).
+[Templated fields](@/docs/publish/homebrew-casks.md#templated-fields).
 
 Homebrew writes its install steps tokens with the same `{{ }}` delimiters as
 these templates, so the two variables write the most common ones. Any other

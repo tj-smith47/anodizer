@@ -20,7 +20,7 @@ Two different Homebrew targets, two different publishers:
 | Use | Publisher | What it does |
 |---|---|---|
 | Bump a formula **already accepted into** `Homebrew/homebrew-core` | `homebrew_cores` (this page) | Rewrites the upstream formula and opens a PR against the core repo |
-| Distribute from **your own tap** (`youruser/homebrew-tap`) | [`homebrew` / `homebrew_casks`](./homebrew.md) | Generates the formula/cask and pushes it to a tap you control |
+| Distribute from **your own tap** (`youruser/homebrew-tap`) | [`homebrew` / `homebrew_casks`](@/docs/publish/homebrew.md) | Generates the formula/cask and pushes it to a tap you control |
 
 Most projects use a tap. Reach for `homebrew_cores` only once your tool is popular enough to have been merged into homebrew-core, where every release needs a bump PR. The two can coexist: ship to your tap for immediacy and open a core bump PR for the wider audience.
 
@@ -191,4 +191,4 @@ homebrew_cores:
 
 ## Nightlies
 
-The homebrew-core publisher skips nightly runs — a bump PR per night against a moderated public index is spam. It is listed with the tap `homebrew` publisher under the automatic nightly skips. See [Nightlies](./nightlies.md).
+The homebrew-core publisher skips nightly runs — a bump PR per night against a moderated public index is spam. It is listed with the tap `homebrew` publisher under the automatic nightly skips. See [Nightlies](@/docs/publish/nightlies.md).

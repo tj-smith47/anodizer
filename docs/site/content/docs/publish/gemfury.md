@@ -17,7 +17,7 @@ Anodizer can push deb, rpm, and apk packages to [Gemfury](https://fury.io/) repo
 |---|---|---|---|
 | Manager | true | per-version `DELETE` via the Fury API | `FURY_PUSH_TOKEN` push + `FURY_API_TOKEN` delete |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
 ## Minimal config
 
@@ -131,7 +131,7 @@ and only require the wider API token in the rollback flow.
   per the top-level `retry:` block; a `429` waits the `Retry-After` or
   `RateLimit-Reset` the server sent instead of the backoff step.
   Non-transient failures break out immediately.
-- Rollback: per uploaded artifact, issue `DELETE https://api.fury.io/<account>/packages/<name>/versions/<version>`. When the API token is unavailable, rollback emits a manual-cleanup warning per package and fails the row, so `tag rollback` keeps the tags until a run with the token set deletes them ([A rollback that leaves work in place](../advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)).
+- Rollback: per uploaded artifact, issue `DELETE https://api.fury.io/<account>/packages/<name>/versions/<version>`. When the API token is unavailable, rollback emits a manual-cleanup warning per package and fails the row, so `tag rollback` keeps the tags until a run with the token set deletes them ([A rollback that leaves work in place](@/docs/advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)).
 
 ## Per-crate variables
 

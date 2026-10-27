@@ -308,7 +308,8 @@ fn run_hooks_inner(
                     timeout_key,
                     timeout,
                     config::StructuredHook::DEFAULT_TIMEOUT,
-                );
+                )
+                .at_a_terminal_prompt();
                 command.run_limited(&limit, &redacting_log, "running the hook")?
             } else {
                 run_hook_at_the_terminal(&mut command, &redacting_log, &hook_label)?
@@ -463,24 +464,23 @@ fn before_publish_stage_inner(
     run_per_crate_before_publish_with_resolver(ctx, dry_run, log, resolve_tag)
 }
 
-/// Which per-crate lifecycle hook block ([`BeforeCrateStage`] /
-/// [`AfterCrateStage`]) to run.
+/// Which crate hook lane ([`BeforeCrateStage`] / [`AfterCrateStage`],
+/// or [`run_crate_lifecycle_lane`] outside a pipeline) to run.
 #[derive(Clone, Copy)]
-enum CrateLifecycleKind {
-    /// `crates[].before` — fires at the pipeline HEAD (after version/tag
-    /// anchoring, before the build) for each crate.
+pub enum CrateLifecycleKind {
+    /// `crates[].before`: fires where the root `before:` lane fires, after
+    /// the version and tag are anchored and before the build.
     Before,
-    /// `crates[].after` — fires at the pipeline TAIL (after publish) for
-    /// each crate.
+    /// `crates[].after`: fires where the root `after:` lane fires, after
+    /// the publish.
     After,
 }
 
 impl CrateLifecycleKind {
-    /// Stage name + hook label. Matches the top-level `before:` / `after:`
-    /// labels so the per-crate and top-level hooks read identically in
-    /// logs and so the pipeline's `--skip=before` / `--skip=after` gate
-    /// (keyed on `Stage::name`) suppresses both with one flag.
-    fn label(self) -> &'static str {
+    /// Stage name and hook label. The same labels as the root `before:` /
+    /// `after:` lanes, so one `--skip=before` / `--skip=after` turns off
+    /// both levels and the log lines read alike.
+    pub fn label(self) -> &'static str {
         match self {
             CrateLifecycleKind::Before => "before",
             CrateLifecycleKind::After => "after",
@@ -497,30 +497,17 @@ impl CrateLifecycleKind {
 }
 
 /// Pipeline stage that runs each selected crate's `crates[].before` hooks
-/// at the HEAD of a full release pipeline (after version/tag anchoring,
-/// before the build stage), scoped to that crate's own template vars.
+/// at the head of a pipeline that builds: a full release, `--snapshot`,
+/// `--split`, `--merge`, `--prepare` and the determinism harness's rebuild.
+/// Each crate's hooks render in its own scope (`CrateName`, and its own
+/// `Version` / `Tag` when the crates tag separately).
 ///
-/// This is the full-release counterpart of the publish-only per-crate
-/// loop's lifecycle hooks (`run_per_crate_lifecycle_hooks`). A plain
-/// `anodizer release` on a workspace-per-crate (or lockstep-with-multiple-
-/// publisher-crates) config runs as ONE pipeline pass with no Rust-level
-/// per-crate loop, so without this stage `crates[].before` would silently
-/// no-op there — even though `crates[].before_publish` and the publishers
-/// DO iterate per crate internally. This stage closes that gap by
-/// iterating the selected crates the SAME way [`BeforePublishStage`] does
-/// (`crate::crate_scope::with_crate_scope` + the `selected_crates` filter,
-/// empty = all configured crates).
+/// A `--publish-only` run builds nothing and runs no `before` lane, root or
+/// crate, so the hooks of a release fire once across the build run and the
+/// publish run.
 ///
-/// Single-crate (no `crates:` block) → no-op. Honors `--skip=before` via
-/// the pipeline's generic skip gate, keyed on this stage's `name()`.
-///
-/// Not added to `build_publish_only_pipeline`: publish-only's per-crate
-/// loop re-anchors each crate's `Version`/`Tag` from its preserved
-/// `context.json` (not a fresh git tag lookup) and fires before/after via
-/// `run_per_crate_lifecycle_hooks` against those already-anchored vars.
-/// A `with_crate_scope`-based stage would re-resolve the tag from git and
-/// could fail or stamp a divergent version, so the two paths are kept
-/// distinct by design — see that function's docs and the pipeline builder.
+/// A config with no `crates[].before` block is a no-op. Honors
+/// `--skip=before`.
 pub struct BeforeCrateStage;
 
 impl crate::stage::Stage for BeforeCrateStage {
@@ -531,16 +518,16 @@ impl crate::stage::Stage for BeforeCrateStage {
     fn run(&self, ctx: &mut crate::context::Context) -> Result<()> {
         let log = ctx.logger("before");
         let dry_run = ctx.is_dry_run();
-        run_per_crate_lifecycle(ctx, CrateLifecycleKind::Before, dry_run, &log)
+        run_crate_lifecycle_lane(ctx, CrateLifecycleKind::Before, None, dry_run, &log)
     }
 }
 
 /// Pipeline stage that runs each selected crate's `crates[].after` hooks at
-/// the TAIL of a full release pipeline (after publish), scoped to that
-/// crate's own template vars. Tail counterpart of [`BeforeCrateStage`];
-/// see that stage's docs for the full-release vs publish-only rationale.
+/// the tail of a full release and of `--merge`, the runs whose root
+/// `after:` lane fires; `--publish-only` runs the same lane through
+/// [`run_crate_lifecycle_lane`]. Tail counterpart of [`BeforeCrateStage`].
 ///
-/// Honors `--skip=after` via the pipeline's generic skip gate.
+/// Honors `--skip=after`.
 pub struct AfterCrateStage;
 
 impl crate::stage::Stage for AfterCrateStage {
@@ -551,43 +538,45 @@ impl crate::stage::Stage for AfterCrateStage {
     fn run(&self, ctx: &mut crate::context::Context) -> Result<()> {
         let log = ctx.logger("after");
         let dry_run = ctx.is_dry_run();
-        run_per_crate_lifecycle(ctx, CrateLifecycleKind::After, dry_run, &log)
+        run_crate_lifecycle_lane(ctx, CrateLifecycleKind::After, None, dry_run, &log)
     }
 }
 
-/// Run the per-crate `before` / `after` lifecycle hooks for every selected
-/// crate that declares the block, each rendered against that crate's own
-/// scoped template vars (`Version` / `Tag` / `ProjectName`) via
-/// [`crate::crate_scope::with_crate_scope`].
+/// Run `kind`'s crate hooks for every selected crate that declares the
+/// block, each in the crate's own scope through `with_hook_crate_scope`:
+/// the crate's tag scope in a real run, the run's version with `CrateName`
+/// set in a snapshot or a nightly.
 ///
-/// Crate selection mirrors [`run_per_crate_before_publish_with_resolver`]:
-/// a non-empty `ctx.options.selected_crates` (explicit `--crate` subset)
-/// restricts the set; an empty selection iterates the whole crate universe
-/// (top-level `crates:` plus every `workspaces[].crates` entry). A crate
-/// with no matching hook block contributes nothing. Single-crate / lockstep
-/// configs with no per-crate block are a no-op.
-fn run_per_crate_lifecycle(
+/// `only` narrows the selected crates to the named ones (a `--publish-only`
+/// run passes the crates its dist carries); `None` runs every selected
+/// crate. A non-empty `ctx.options.selected_crates` (`--crate`) restricts
+/// the set either way. Returns at once under `--skip=<label>`.
+pub fn run_crate_lifecycle_lane(
     ctx: &mut crate::context::Context,
     kind: CrateLifecycleKind,
+    only: Option<&[String]>,
     dry_run: bool,
     log: &StageLogger,
 ) -> Result<()> {
+    if ctx.should_skip(kind.label()) {
+        return Ok(());
+    }
     run_per_crate_lifecycle_with_resolver(
         ctx,
         kind,
+        only,
         dry_run,
         log,
         &crate::crate_scope::resolve_crate_tag,
     )
 }
 
-/// [`run_per_crate_lifecycle`] with an injectable tag resolver so tests can
-/// exercise the per-crate scoping without a git fixture (production passes
-/// [`crate::crate_scope::resolve_crate_tag`]). Mirrors
-/// [`run_per_crate_before_publish_with_resolver`].
+/// [`run_crate_lifecycle_lane`] with an injectable tag resolver, so tests
+/// exercise the per-crate scoping without a git fixture.
 fn run_per_crate_lifecycle_with_resolver(
     ctx: &mut crate::context::Context,
     kind: CrateLifecycleKind,
+    only: Option<&[String]>,
     dry_run: bool,
     log: &StageLogger,
     resolve_tag: &dyn Fn(&crate::context::Context, &crate::config::CrateConfig) -> Option<String>,
@@ -604,6 +593,7 @@ fn run_per_crate_lifecycle_with_resolver(
         .config
         .selected_crates(selected)
         .into_iter()
+        .filter(|c| only.is_none_or(|names| names.iter().any(|n| n == &c.name)))
         .filter_map(|c| {
             kind.block(c).and_then(|b| {
                 b.hooks.as_ref().filter(|h| !h.is_empty()).map(|h| {
@@ -1813,9 +1803,7 @@ mod tests {
             .shell();
         assert_eq!(
             format!("{err:#}"),
-            format!(
-                "before hook (through {shell}): {cmd} failed with exit code: 1; stderr: <no stderr>"
-            )
+            format!("before hook (through {shell}): {cmd} failed (exit 1); stderr: <no stderr>")
         );
         assert!(!crate::run::is_tool_timeout(&err));
     }
@@ -2514,6 +2502,7 @@ mod tests {
         run_per_crate_lifecycle_with_resolver(
             &mut ctx,
             CrateLifecycleKind::Before,
+            None,
             false,
             &log,
             &fixed_tag,
@@ -2564,6 +2553,7 @@ mod tests {
         run_per_crate_lifecycle_with_resolver(
             &mut ctx,
             CrateLifecycleKind::Before,
+            None,
             false,
             &log,
             &fixed_tag,
@@ -2635,6 +2625,7 @@ mod tests {
         run_per_crate_lifecycle_with_resolver(
             &mut ctx,
             CrateLifecycleKind::After,
+            None,
             false,
             &log,
             &fixed_tag,
@@ -2681,6 +2672,7 @@ mod tests {
         run_per_crate_lifecycle_with_resolver(
             &mut ctx,
             CrateLifecycleKind::Before,
+            None,
             false,
             &log,
             &fixed_lockstep,
@@ -2730,6 +2722,7 @@ mod tests {
         run_per_crate_lifecycle_with_resolver(
             &mut ctx,
             CrateLifecycleKind::Before,
+            None,
             false,
             &log,
             &fixed_tag,
@@ -2772,6 +2765,7 @@ mod tests {
         run_per_crate_lifecycle_with_resolver(
             &mut ctx,
             CrateLifecycleKind::Before,
+            None,
             false,
             &log,
             &fixed_tag,
@@ -2780,6 +2774,7 @@ mod tests {
         run_per_crate_lifecycle_with_resolver(
             &mut ctx,
             CrateLifecycleKind::After,
+            None,
             false,
             &log,
             &fixed_tag,

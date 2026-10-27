@@ -581,10 +581,10 @@ anodizer tag rollback --dry-run HEAD       # preview without mutation
 ```
 
 This never runs automatically: a failed `anodizer release` leaves the tag
-exactly where it is under [`on_failure: hold`](./release-resilience.md#release-on-failure)
+exactly where it is under [`on_failure: hold`](@/docs/advanced/release-resilience.md#release-on-failure)
 — the only accepted behavior. Recovering a step failure is
-[re-running the identical release command](./release-resilience.md#convergent-re-run). Reach for `tag rollback` only when you have decided a
+[re-running the identical release command](@/docs/advanced/release-resilience.md#convergent-re-run). Reach for `tag rollback` only when you have decided a
 release should not exist at all. See
-[Release resilience — Recovering a poisoned tag](./release-resilience.md#poisoned-tag-recovery-with-tag-rollback)
+[Release resilience — Recovering a poisoned tag](@/docs/advanced/release-resilience.md#poisoned-tag-recovery-with-tag-rollback)
 for the full flag matrix (`--scope`, `--mode`, `--branch`, `--no-push`) and
 the publisher-unwind step it also performs.

@@ -289,12 +289,14 @@ fn git_capture_limited(
         Some(limit) if crate::run::ToolLimit::bounds_a_terminal_prompt() => {
             cmd.stdin(std::process::Stdio::null());
             let quiet = crate::log::StageLogger::new("git remote", crate::log::Verbosity::Quiet);
-            crate::run::run_capture_timeout(
-                &mut cmd,
-                &quiet,
-                &format!("git {}", shown_git_args(args)),
-                limit,
-            )
+            let shown = format!("git {}", shown_git_args(args));
+            crate::run::run_capture_timeout(&mut cmd, &quiet, &shown, limit).map_err(|e| {
+                if crate::run::ToolLimit::ci_bounds_a_held_prompt() {
+                    e.context(format!("{shown} {}", crate::run::CI_PROMPT_NOTE))
+                } else {
+                    e
+                }
+            })
         }
         _ => Ok(cmd.recorded_output()?),
     }

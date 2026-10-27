@@ -19,7 +19,7 @@ For each artifact anodizer asks Iru for an upload location, sends the file there
 |---|---|---|---|
 | Manager | true | a created Custom App is deleted; an updated one is pointed back at the file it held before | `IRU_API_TOKEN` with Upload Custom App, plus Create Custom App (create) or Update Custom App (update); rollback of a create also needs permission to delete Custom Apps |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Manager rollback semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Manager rollback semantics.
 
 ## Minimal config
 
@@ -221,7 +221,7 @@ On rollback:
 
 Restoring an update depends on Iru accepting the earlier `file_key` again, which its documentation does not state. When Iru refuses it, rollback warns with the Custom App, the file key and the config fields the run set, which stay as the release set them; the Custom App keeps the release's file and needs pointing back by hand. Script and Self Service fields are never restored.
 
-A Custom App the rollback could not delete or restore, and every Custom App when neither `iru.api_token` nor `$IRU_API_TOKEN` is set, fails the row, so `anodizer tag rollback` keeps the tags until a later run removes it. Once a Custom App has been pointed back by hand, set `retain_on_rollback: true` on the `iru:` block and run `tag rollback` again to roll back the rest ([A rollback that leaves work in place](../advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)).
+A Custom App the rollback could not delete or restore, and every Custom App when neither `iru.api_token` nor `$IRU_API_TOKEN` is set, fails the row, so `anodizer tag rollback` keeps the tags until a later run removes it. Once a Custom App has been pointed back by hand, set `retain_on_rollback: true` on the `iru:` block and run `tag rollback` again to roll back the rest ([A rollback that leaves work in place](@/docs/advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)).
 
 `required` defaults to `true`, so an Iru failure fails the release. When a later artifact fails, the Custom Apps already created or updated are kept in the run report, so rollback reaches them.
 

@@ -17,7 +17,7 @@ Anodizer publishes a [Model Context Protocol](https://modelcontextprotocol.io/) 
 |---|---|---|---|
 | Manager | false | mark each published version `deleted` through the registry's status endpoint; a 404 counts as removed when the registry's public read of the version answers 404 or lists it as `deleted` (a read that fails is absence unproven, and one that still serves the version fails the row), a registry that answers `501` leaves it `left-in-place-by-design` | `MCP_GITHUB_TOKEN` or OIDC id-token (`id-token: write`) |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Manager rollback semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Manager rollback semantics.
 
 ## The `required:` field
 
@@ -99,7 +99,7 @@ permissions:
   id-token: write    # mcp.auth.type: github-oidc
 ```
 
-See [Docker (`dockers_v2:`)](../packages/docker.md) for the image build
+See [Docker (`dockers_v2:`)](@/docs/packages/docker.md) for the image build
 configuration and the Dockerfile pattern that makes the container speak MCP over
 stdio out of the box (`ENTRYPOINT ["/usr/local/bin/myapp"] / CMD ["mcp"]`).
 
@@ -203,7 +203,7 @@ jobs:
 
 Anodizer reads the OIDC request URL and token from the standard GHA env vars, requests an id-token scoped to the registry's audience, exchanges it for a short-lived registry bearer, and publishes.
 
-This works on **both GitHub-hosted and self-hosted runners**. The registry verifies repository ownership — issuer, audience, and the token's `repository_owner` claim — and does not check the runner environment. Unlike [npm provenance](./npm.md), which rejects a `self-hosted` runner-environment claim, MCP publishing needs no separate github-hosted job.
+This works on **both GitHub-hosted and self-hosted runners**. The registry verifies repository ownership — issuer, audience, and the token's `repository_owner` claim — and does not check the runner environment. Unlike [npm provenance](@/docs/publish/npm.md), which rejects a `self-hosted` runner-environment claim, MCP publishing needs no separate github-hosted job.
 
 ## Common gotchas
 

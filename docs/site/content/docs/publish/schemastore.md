@@ -19,7 +19,7 @@ SchemaStore registration is always a PR with CI + human codeowner review — aut
 |---|---|---|---|
 | Manager | false (collapsed across `schemas[]`) | close the PR (already-merged PRs need a manual revert — see [Rollback](#rollback)) | `GITHUB_TOKEN pull_request:write` (fork push + upstream PR) |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Manager rollback semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Manager rollback semantics.
 
 ## The two modes
 

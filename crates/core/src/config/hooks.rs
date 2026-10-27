@@ -173,7 +173,7 @@ pub struct StructuredHook {
     /// written as a plain string takes the default; write it as
     /// `{ cmd: …, timeout: 1h }` to raise it. In a run that holds the
     /// terminal (an interactive shell), hooks run without the limit, unless
-    /// `CI` is set to any value that is not blank.
+    /// `CI` is set to any value that is not blank, `false` or `0`.
     /// Zero is refused when the config loads.
     #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<HumanDuration>,

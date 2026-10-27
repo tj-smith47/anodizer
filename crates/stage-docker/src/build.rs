@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 
 use anodizer_core::log::StageLogger;
 use anodizer_core::run::run_capture_timeout;
@@ -40,6 +40,30 @@ fn name_a_build_timeout(
 /// Recursively list files in the staging directory for COPY/ADD failure
 /// diagnostics.  Logs each entry as a warning so users can see exactly which
 /// files are staged.
+/// The line a failure the retry loop does not retry carries: the attempt it
+/// stopped on, so it never reads as a spent retry budget.
+pub(crate) fn non_retriable_text(what: &str, attempt: u32, crate_name: &str, idx: usize) -> String {
+    let plural = if attempt == 1 { "" } else { "s" };
+    format!(
+        "{what}: non-retriable failure after {attempt} attempt{plural} for crate {crate_name} index {idx}"
+    )
+}
+
+/// The line a retriable failure carries once the loop gives up, naming the
+/// attempts actually made: the deadline can end the loop before the
+/// configured count.
+pub(crate) fn exhausted_text(
+    what: &str,
+    attempts: u32,
+    max_attempts: u32,
+    crate_name: &str,
+    idx: usize,
+) -> String {
+    format!(
+        "{what}: {attempts} of {max_attempts} attempts failed for crate {crate_name} index {idx}"
+    )
+}
+
 pub(crate) fn list_staging_dir_recursive(
     dir: &std::path::Path,
     root: &std::path::Path,
@@ -218,11 +242,14 @@ pub(crate) fn execute_docker_build(
     };
     let deadline = std::time::Instant::now().checked_add(job.retry_budget);
     let retry_desc = format!("docker {}", job.backend_label);
+    let mut last_attempt = 1;
+    let mut stopped_early = false;
     retry_sync_deadline(
         RetryLog::new(&retry_desc, log),
         &policy,
         deadline,
         |attempt| {
+            last_attempt = attempt;
             let mut cmd =
                 anodizer_core::tool_detect::command_for_env(&job.cmd_args[0], job.env_vars.iter());
             cmd.args(&job.cmd_args[1..])
@@ -256,7 +283,13 @@ pub(crate) fn execute_docker_build(
                     if anodizer_core::retry::is_retriable(e.as_ref()) {
                         return Err(ControlFlow::Continue(e));
                     }
-                    return Err(ControlFlow::Break(e));
+                    stopped_early = true;
+                    return Err(ControlFlow::Break(e.context(non_retriable_text(
+                        "docker",
+                        attempt,
+                        &job.crate_name,
+                        job.idx,
+                    ))));
                 }
             };
 
@@ -328,9 +361,12 @@ pub(crate) fn execute_docker_build(
                             "docker {} failed with non-retriable error, not retrying",
                             job.backend_label
                         ));
-                        Err(ControlFlow::Break(e.context(format!(
-                            "docker: non-retriable failure for crate {} index {}",
-                            job.crate_name, job.idx
+                        stopped_early = true;
+                        Err(ControlFlow::Break(e.context(non_retriable_text(
+                            "docker",
+                            attempt,
+                            &job.crate_name,
+                            job.idx,
                         ))))
                     } else {
                         Err(ControlFlow::Continue(e))
@@ -339,11 +375,18 @@ pub(crate) fn execute_docker_build(
             }
         },
     )
-    .with_context(|| {
-        format!(
-            "docker: all {} attempts failed for crate {} index {}",
-            job.max_attempts, job.crate_name, job.idx
-        )
+    .map_err(|e| {
+        if stopped_early {
+            e
+        } else {
+            e.context(exhausted_text(
+                "docker",
+                last_attempt,
+                job.max_attempts,
+                &job.crate_name,
+                job.idx,
+            ))
+        }
     })?;
 
     // buildx bakes `--push` into the build invocation, so for the buildx
@@ -469,11 +512,14 @@ fn push_podman_tags(
     for (tag, push_args) in job.rendered_tags.iter().zip(&push_cmds) {
         let job_log = log.with_job_env(job.env_vars.clone());
         log.verbose(&job_log.redact(&format!("running {}", push_args.join(" "))));
+        let mut last_attempt = 1;
+        let mut stopped_early = false;
         retry_sync_deadline(
             RetryLog::new("podman push", log),
             &policy,
             deadline,
             |attempt| {
+                last_attempt = attempt;
                 let mut cmd =
                     anodizer_core::tool_detect::command_for_env(&push_args[0], job.env_vars.iter());
                 cmd.args(&push_args[1..]);
@@ -495,7 +541,13 @@ fn push_podman_tags(
                             if anodizer_core::retry::is_retriable(e.as_ref()) {
                                 return Err(ControlFlow::Continue(e));
                             }
-                            return Err(ControlFlow::Break(e));
+                            stopped_early = true;
+                            return Err(ControlFlow::Break(e.context(non_retriable_text(
+                                "podman push",
+                                attempt,
+                                &job.crate_name,
+                                job.idx,
+                            ))));
                         }
                     };
 
@@ -535,23 +587,34 @@ fn push_podman_tags(
                         if is_retriable_build(&err_msg) {
                             Err(ControlFlow::Continue(e))
                         } else {
-                            Err(ControlFlow::Break(e.context(format!(
-                                "podman push: non-retriable failure for crate {} index {}",
-                                job.crate_name, job.idx
+                            stopped_early = true;
+                            Err(ControlFlow::Break(e.context(non_retriable_text(
+                                "podman push",
+                                attempt,
+                                &job.crate_name,
+                                job.idx,
                             ))))
                         }
                     }
                 }
             },
         )
-        .with_context(|| {
-            job_log.redact(&format!(
-                "podman push: all {} attempts failed for crate {} index {} ({})",
-                job.max_attempts,
-                job.crate_name,
-                job.idx,
-                push_args.last().map(String::as_str).unwrap_or(""),
-            ))
+        .map_err(|e| {
+            let image = job_log.redact(push_args.last().map(String::as_str).unwrap_or(""));
+            if stopped_early {
+                e.context(format!("podman push {image}"))
+            } else {
+                e.context(format!(
+                    "{} ({image})",
+                    exhausted_text(
+                        "podman push",
+                        last_attempt,
+                        job.max_attempts,
+                        &job.crate_name,
+                        job.idx,
+                    )
+                ))
+            }
         })?;
         log.status(&job_log.redact(&format!(
             "pushed image {}",

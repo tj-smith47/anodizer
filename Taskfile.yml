@@ -528,17 +528,19 @@ tasks:
     # on Linux and macOS and breaks only the Windows CI job. The GNU target
     # type-checks the same cfg(windows) code with mingw, which this host can
     # install, where the MSVC target needs a C compiler for ring it cannot.
-    desc: "Type-check every test target for Windows (x86_64-pc-windows-gnu); skips when the target or mingw is missing, and fails then when CI is set to any value that is not blank."
+    desc: "Type-check every test target for Windows (x86_64-pc-windows-gnu); skips when the target or mingw is missing, and fails then when CI is set to a value that is not blank, false or 0."
     cmds:
       - |
         set -eu
         if ! rustup target list --installed 2>/dev/null | grep -qx x86_64-pc-windows-gnu \
           || ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
           # CI installs both, so a missing one there is a broken setup that a
-          # skip would turn into a pass. Any CI value that is not blank marks a
-          # CI run, as anodizer's own time limits read it.
-          case "${CI:-}" in
-            *[![:space:]]*)
+          # skip would turn into a pass. A CI value that is not blank, false or
+          # 0 marks a CI run, as anodizer's env_source::is_ci_value reads it.
+          ci=$(printf '%s' "${CI:-}" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          case "$ci" in
+            ''|false|0) ;;
+            *)
               echo "check:windows-tests: FAIL — CI=${CI} and the x86_64-pc-windows-gnu target or x86_64-w64-mingw32-gcc is missing. Install them (rustup target add x86_64-pc-windows-gnu; apt install gcc-mingw-w64-x86-64), or unset CI to skip on a development host." >&2
               exit 1
               ;;
@@ -552,7 +554,7 @@ tasks:
     # Clippy reads only the code compiled for the target it checks, so the
     # clippy.toml spawn rule reaches a cfg(windows) spawn (the taskkill in
     # taskkill_tree) only through a Windows target.
-    desc: "Run clippy on every target for Windows (x86_64-pc-windows-gnu) with warnings as errors; skips when the target or mingw is missing, and fails then when CI is set to any value that is not blank."
+    desc: "Run clippy on every target for Windows (x86_64-pc-windows-gnu) with warnings as errors; skips when the target or mingw is missing, and fails then when CI is set to a value that is not blank, false or 0."
     deps: [_check:tmp-headroom]
     cmds:
       - |
@@ -560,10 +562,12 @@ tasks:
         if ! rustup target list --installed 2>/dev/null | grep -qx x86_64-pc-windows-gnu \
           || ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
           # CI installs both, so a missing one there is a broken setup that a
-          # skip would turn into a pass. Any CI value that is not blank marks a
-          # CI run, as anodizer's own time limits read it.
-          case "${CI:-}" in
-            *[![:space:]]*)
+          # skip would turn into a pass. A CI value that is not blank, false or
+          # 0 marks a CI run, as anodizer's env_source::is_ci_value reads it.
+          ci=$(printf '%s' "${CI:-}" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          case "$ci" in
+            ''|false|0) ;;
+            *)
               echo "clippy:windows: FAIL — CI=${CI} and the x86_64-pc-windows-gnu target or x86_64-w64-mingw32-gcc is missing. Install them (rustup target add x86_64-pc-windows-gnu; apt install gcc-mingw-w64-x86-64), or unset CI to skip on a development host." >&2
               exit 1
               ;;

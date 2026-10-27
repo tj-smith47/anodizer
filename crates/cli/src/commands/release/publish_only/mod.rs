@@ -32,12 +32,11 @@
 //! `crate::pipeline`), not `build_merge_pipeline`.
 
 use anyhow::{Context as _, Result};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::commands::release::RootAfterHooks;
 use anodizer_core::artifact::ArtifactRegistry;
-use anodizer_core::config::{Config, WorkspaceConfig};
+use anodizer_core::config::Config;
 use anodizer_core::context::Context;
 use anodizer_core::git::short_commit_str;
 use anodizer_core::log::StageLogger;
@@ -152,10 +151,11 @@ pub(super) struct RunOpts {
 /// `ctx`.
 ///
 /// One dist root holds every selected crate's artifacts, so the pipeline
-/// runs once. Each selected crate's `crates[].before` hooks fire before it
-/// and its `crates[].after` hooks after it, each in the crate's own tag
-/// scope, and the root `after:` lane closes last, the order a full release
-/// fires them in.
+/// runs once. A publish run builds nothing, so it runs no `before` lane,
+/// root or crate, as the build run already did. Each crate the dist
+/// carries has its `crates[].after` hooks fired in its own scope once the
+/// pipeline is through, and the root `after:` lane closes last, the order
+/// a full release fires them in.
 pub(super) fn run(
     ctx: &mut Context,
     config: &Config,
@@ -164,33 +164,29 @@ pub(super) fn run(
 ) -> Result<()> {
     log.status("running in publish-only mode (load preserved dist + sign + publish)...");
 
-    let crates: Vec<String> = ctx
-        .config
-        .selected_crates(&ctx.options.selected_crates)
-        .into_iter()
-        .map(|c| c.name.clone())
-        .collect();
     let dist = config.dist.clone();
-    fire_crate_lifecycle_hooks(ctx, &crates, HookKind::Before, opts.dry_run, log)?;
     run_one_crate_dist(ctx, config, log, &opts, RootAfterHooks::Defer, dist)?;
-    fire_crate_lifecycle_hooks(ctx, &crates, HookKind::After, opts.dry_run, log)?;
+    let carried = crates_the_dist_carries(ctx);
+    anodizer_core::hooks::run_crate_lifecycle_lane(
+        ctx,
+        anodizer_core::hooks::CrateLifecycleKind::After,
+        Some(&carried),
+        opts.dry_run,
+        log,
+    )?;
     super::run_post_pipeline_after_hooks_only(ctx, config, opts.dry_run, log)
 }
 
-/// Fire `kind`'s per-crate hooks of every crate in `crates`, each in the
-/// crate's own tag scope (the run's scope when one version holds).
-fn fire_crate_lifecycle_hooks(
-    ctx: &mut Context,
-    crates: &[String],
-    kind: HookKind,
-    dry_run: bool,
-    log: &StageLogger,
-) -> Result<()> {
-    for name in crates {
-        let scope = anodizer_core::crate_scope::own_crate_scope(ctx, name)?;
-        run_per_crate_lifecycle_hooks(&scope, name, kind, dry_run, log)?;
-    }
-    Ok(())
+/// The selected crates with at least one artifact in the rehydrated
+/// registry: a flat dist from `release --crate a` carries `a` alone, and
+/// the publish run publishes nothing of the others.
+fn crates_the_dist_carries(ctx: &Context) -> Vec<String> {
+    ctx.config
+        .selected_crates(&ctx.options.selected_crates)
+        .into_iter()
+        .filter(|c| ctx.artifacts.all().iter().any(|a| a.crate_name == c.name))
+        .map(|c| c.name.clone())
+        .collect()
 }
 
 /// Iterate per-crate subdirs in topo order, running the publish-only pipeline
@@ -198,9 +194,10 @@ fn fire_crate_lifecycle_hooks(
 /// pipeline sees only that crate's preserved artifacts. (Credentials were
 /// already gated upstream by the config-derived environment preflight.)
 ///
-/// Per-crate `before:` / `after:` hooks fire inside each iteration; the ROOT
-/// `after:` hooks fire once after the last crate, matching the once-per-
-/// invocation cardinality of the root `before:` / `always:` blocks.
+/// Each crate's `after:` hooks fire at the end of its iteration, in its own
+/// scope; no `before` lane runs in a publish run. The ROOT `after:` hooks
+/// fire once after the last crate, matching the once-per-invocation
+/// cardinality of the root `before:` / `always:` blocks.
 ///
 /// `crate_order` is already topo-sorted by the caller (see `mod.rs`).
 pub(super) fn run_per_crate(
@@ -216,25 +213,6 @@ pub(super) fn run_per_crate(
         anodizer_core::text::count_noun(crate_order.len(), "crate", "crates"),
         crate_order.join(", ")
     ));
-
-    // Build a name → WorkspaceConfig index up-front so each iteration
-    // can apply the right overlay in O(1). Workspace-based configs leave
-    // top-level `config.crates` empty; per-crate iteration must scope
-    // `ctx.config.crates` to the workspace containing the current
-    // crate or stages like changelog see no crates and bail.
-    let workspace_for: HashMap<String, &WorkspaceConfig> = config
-        .workspaces
-        .as_deref()
-        .map(|ws_list| {
-            let mut idx = HashMap::new();
-            for ws in ws_list {
-                for c in &ws.crates {
-                    idx.insert(c.name.clone(), ws);
-                }
-            }
-            idx
-        })
-        .unwrap_or_default();
 
     // Snapshot-and-restore the three fields the per-iteration overlay
     // mutates. Wrapped in an RAII guard (`PerCrateOverlayGuard`) so a
@@ -316,7 +294,9 @@ pub(super) fn run_per_crate(
         // workspace doesn't leak forward.
         ctx.options.skip_stages = baseline_skip_stages.clone();
         ctx.options.workspace_run_skip = baseline_run_skip.clone();
-        if let Some(ws) = workspace_for.get(crate_name.as_str()) {
+        // `workspace_declaring` applies the shadowing rule every other mode
+        // selects by: a top-level crate wins over a same-named workspace one.
+        if let Some(ws) = config.workspace_declaring(crate_name) {
             crate::commands::helpers::apply_workspace_overlay(&mut ctx.config, ws);
             merge_workspace_skip(&mut ctx.options.skip_stages, &ws.skip);
             ctx.options.workspace_run_skip = anodizer_core::context::WorkspaceRunSkip {
@@ -363,10 +343,6 @@ pub(super) fn run_per_crate(
         let per_crate_opts = RunOpts {
             dry_run: opts.dry_run,
         };
-        // Per-crate `before:` hooks fire at the START of this crate's scope —
-        // after its version/tag template vars are anchored so the hooks render
-        // against THIS crate's `Version` / `Tag`, and before its pipeline runs.
-        run_per_crate_lifecycle_hooks(ctx, crate_name, HookKind::Before, opts.dry_run, log)?;
         run_one_crate_dist(
             ctx,
             config,
@@ -375,9 +351,14 @@ pub(super) fn run_per_crate(
             RootAfterHooks::Defer,
             crate_dist,
         )?;
-        // Per-crate `after:` hooks fire at the END of this crate's scope, once
-        // its publish dispatch has completed (still scoped to this crate's vars).
-        run_per_crate_lifecycle_hooks(ctx, crate_name, HookKind::After, opts.dry_run, log)?;
+        // The crate's `after:` hooks close its publish, in its own scope.
+        anodizer_core::hooks::run_crate_lifecycle_lane(
+            ctx,
+            anodizer_core::hooks::CrateLifecycleKind::After,
+            Some(std::slice::from_ref(crate_name)),
+            opts.dry_run,
+            log,
+        )?;
     }
     // Explicit drop is redundant — `guard` falls out of scope and
     // restores at function exit — but it documents the restore point

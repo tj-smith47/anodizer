@@ -17,8 +17,9 @@
 //!   prior run succeeded against will post duplicates; the operator
 //!   is expected to use this flag only when they explicitly want
 //!   that.
-//! - After-hooks run on success too — symmetric with the post-pipeline
-//!   path of the full release flow.
+//! - After-hooks run on success too, the crate `after:` lanes and then the
+//!   root one, symmetric with the post-pipeline path of the full release
+//!   flow.
 
 use anyhow::Result;
 
@@ -60,6 +61,15 @@ pub(super) fn run(
     let p = pipeline::build_announce_pipeline();
     p.run(ctx, log)?;
 
+    // The after lane runs here as it does after a full release: each
+    // crate's `after:` hooks, then the root `after:` lane.
+    anodizer_core::hooks::run_crate_lifecycle_lane(
+        ctx,
+        anodizer_core::hooks::CrateLifecycleKind::After,
+        None,
+        dry_run,
+        log,
+    )?;
     super::run_post_pipeline_after_hooks_only(ctx, config, dry_run, log)
 }
 

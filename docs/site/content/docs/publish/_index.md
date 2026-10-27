@@ -44,12 +44,12 @@ identically.
 Each per-publisher page lists its default in the Classification table and includes a
 `required:` snippet in the config reference.
 
-Other publishers — [Homebrew Casks](./homebrew-casks.md) (the canonical Homebrew
-publisher; [deprecated Formula](./homebrew.md) is documented separately),
-[Homebrew Core](./homebrew-core.md) (bump an existing `homebrew-core` formula), [Scoop](./scoop.md),
-[Chocolatey](./chocolatey.md), [Winget](./winget.md), [AUR](./aur.md), [Krew](./krew.md),
-[MCP registry](./mcp-registry.md), [SchemaStore](./schemastore.md), [crates.io](./crates-io.md),
-[NPM](./npm.md), [PyPI](./pypi.md), [Docker Hub](./dockerhub.md), [Iru Custom Apps](./iru.md), and others — are documented in their own pages.
+Other publishers — [Homebrew Casks](@/docs/publish/homebrew-casks.md) (the canonical Homebrew
+publisher; [deprecated Formula](@/docs/publish/homebrew.md) is documented separately),
+[Homebrew Core](@/docs/publish/homebrew-core.md) (bump an existing `homebrew-core` formula), [Scoop](@/docs/publish/scoop.md),
+[Chocolatey](@/docs/publish/chocolatey.md), [Winget](@/docs/publish/winget.md), [AUR](@/docs/publish/aur.md), [Krew](@/docs/publish/krew.md),
+[MCP registry](@/docs/publish/mcp-registry.md), [SchemaStore](@/docs/publish/schemastore.md), [crates.io](@/docs/publish/crates-io.md),
+[NPM](@/docs/publish/npm.md), [PyPI](@/docs/publish/pypi.md), [Docker Hub](@/docs/publish/dockerhub.md), [Iru Custom Apps](@/docs/publish/iru.md), and others — are documented in their own pages.
 
 ### Submitter publishers
 

@@ -28,7 +28,7 @@ The version inside a source URL is written through `pkgver`, so a later pkgver m
 |---|---|---|---|
 | Submitter | false | none: the push is `left-in-place-by-design` | n/a |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
 ## The `required:` field
 

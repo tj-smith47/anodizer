@@ -2045,69 +2045,82 @@ fn crate_with_lifecycle(name: &str, before: Option<&str>, after: Option<&str>) -
     }
 }
 
-/// Per-crate `before:` / `after:` fire from the crate's RESOLVED config,
-/// rendered against the crate's already-anchored template vars, writing a
-/// distinct line per phase so the test proves both ran scoped.
+/// The crate `after:` lane a publish run fires renders in the crate's own
+/// scope: its `CrateName` and the run's `Version` in a snapshot.
 #[test]
-fn per_crate_lifecycle_hooks_fire_scoped() {
+fn the_publish_run_crate_after_lane_renders_in_the_crates_scope() {
+    use anodizer_core::hooks::{CrateLifecycleKind, run_crate_lifecycle_lane};
+    use anodizer_core::test_helpers::shell_script::HookShell;
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().to_path_buf();
-    let out = dir.join("lifecycle.txt");
-    let _ = std::fs::remove_file(&out);
-    let out_s = out.display().to_string().replace('\\', "/");
+    let out = tmp.path().join("lifecycle.txt");
+    let shell = HookShell::on_this_host();
 
     let config = Config {
         crates: vec![crate_with_lifecycle(
             "foo",
-            Some(&format!("echo before:{{{{ Version }}}} >> {out_s}")),
-            Some(&format!("echo after:{{{{ Version }}}} >> {out_s}")),
+            None,
+            Some(&shell.append_line("after [{{ CrateName }}] {{ Version }}", &out)),
         )],
         ..Default::default()
     };
-    let mut ctx = Context::new(config, ContextOptions::default());
+    let opts = ContextOptions {
+        snapshot: true,
+        ..Default::default()
+    };
+    let mut ctx = Context::new(config, opts);
     ctx.template_vars_mut().set("Version", "3.4.5");
     let log = StageLogger::new("test", anodizer_core::log::Verbosity::Normal);
 
-    run_per_crate_lifecycle_hooks(&ctx, "foo", HookKind::Before, false, &log)
-        .expect("before hook runs");
-    run_per_crate_lifecycle_hooks(&ctx, "foo", HookKind::After, false, &log)
-        .expect("after hook runs");
+    let only = vec!["foo".to_string()];
+    run_crate_lifecycle_lane(
+        &mut ctx,
+        CrateLifecycleKind::After,
+        Some(&only),
+        false,
+        &log,
+    )
+    .expect("after hook runs");
 
-    let contents = std::fs::read_to_string(&out).unwrap();
-    assert!(
-        contents.contains("before:3.4.5"),
-        "per-crate before: must render against the crate's Version; got: {contents:?}"
+    assert_eq!(
+        anodizer_core::test_helpers::shell_script::read_output(&out).unwrap(),
+        "after [foo] 3.4.5\n"
     );
-    assert!(
-        contents.contains("after:3.4.5"),
-        "per-crate after: must render against the crate's Version; got: {contents:?}"
-    );
-    let _ = std::fs::remove_file(&out);
 }
 
-/// `--skip=before` suppresses the per-crate before: hook (parity with the
-/// top-level hooks); a crate with no block is a no-op.
+/// `--skip=after` suppresses the crate lane, a crate with no block is a
+/// no-op, and a crate outside `only` does not fire.
 #[test]
-fn per_crate_lifecycle_hooks_honor_skip_and_absent_block() {
-    let opts = ContextOptions {
-        skip_stages: vec!["before".to_string()],
-        ..Default::default()
-    };
-    // `false` would error if spawned; skip must prevent the spawn.
-    let config = Config {
-        crates: vec![crate_with_lifecycle("foo", Some("false"), None)],
-        ..Default::default()
-    };
-    let ctx = Context::new(config, opts);
+fn the_crate_after_lane_honors_skip_absent_block_and_only() {
+    use anodizer_core::hooks::{CrateLifecycleKind, run_crate_lifecycle_lane};
+    use anodizer_core::test_helpers::shell_script::HookShell;
+    let shell = HookShell::on_this_host();
     let log = StageLogger::new("test", anodizer_core::log::Verbosity::Normal);
-    run_per_crate_lifecycle_hooks(&ctx, "foo", HookKind::Before, false, &log)
-        .expect("--skip=before must prevent the hook from spawning");
-    // Absent after: block is a no-op.
-    run_per_crate_lifecycle_hooks(&ctx, "foo", HookKind::After, false, &log)
-        .expect("absent after: block must be a no-op");
-    // Unknown crate name is a no-op.
-    run_per_crate_lifecycle_hooks(&ctx, "ghost", HookKind::Before, false, &log)
-        .expect("unknown crate must be a no-op");
+    let failing = || Config {
+        crates: vec![
+            crate_with_lifecycle("foo", None, Some(&shell.fail(""))),
+            crate_with_lifecycle("bar", None, None),
+        ],
+        ..Default::default()
+    };
+    let skip = ContextOptions {
+        skip_stages: vec!["after".to_string()],
+        snapshot: true,
+        ..Default::default()
+    };
+    let mut ctx = Context::new(failing(), skip);
+    run_crate_lifecycle_lane(&mut ctx, CrateLifecycleKind::After, None, false, &log)
+        .expect("--skip=after must prevent the hook from spawning");
+
+    let snapshot = ContextOptions {
+        snapshot: true,
+        ..Default::default()
+    };
+    let mut ctx = Context::new(failing(), snapshot);
+    let bar = vec!["bar".to_string(), "ghost".to_string()];
+    run_crate_lifecycle_lane(&mut ctx, CrateLifecycleKind::After, Some(&bar), false, &log)
+        .expect("a crate outside `only` and a crate with no block fire nothing");
+    run_crate_lifecycle_lane(&mut ctx, CrateLifecycleKind::After, None, false, &log)
+        .expect_err("the failing hook of a selected crate runs");
 }
 
 /// A workspace that declares `signs:` drops the `defaults:` provenance
@@ -2617,5 +2630,56 @@ fn a_workspace_hook_block_is_named_under_its_workspace_and_rewound_per_pass() {
     assert_eq!(
         config.hook_list_key("before.hooks").timeout_key(0),
         "before.hooks[0].timeout"
+    );
+}
+
+/// A flat dist fires the `after:` lane of the crates whose artifacts it
+/// carries, so a dist built for one crate of three runs that crate's hook
+/// alone.
+#[test]
+fn a_flat_dist_fires_only_the_crates_it_carries() {
+    use anodizer_core::artifact::{Artifact, ArtifactKind};
+    let config = Config {
+        crates: ["a", "b", "c"]
+            .into_iter()
+            .map(|n| crate_with_lifecycle(n, None, None))
+            .collect(),
+        ..Default::default()
+    };
+    let mut ctx = Context::new(config, ContextOptions::default());
+    ctx.artifacts.add(Artifact {
+        kind: ArtifactKind::Archive,
+        name: "a.tar.gz".to_string(),
+        path: std::path::PathBuf::from("a.tar.gz"),
+        target: None,
+        crate_name: "a".to_string(),
+        metadata: Default::default(),
+        size: None,
+    });
+    assert_eq!(super::crates_the_dist_carries(&ctx), ["a"]);
+}
+
+/// A top-level crate that shares a name with a workspace member shadows it,
+/// so the per-crate publish loop applies no workspace overlay for it, as
+/// every other mode does.
+#[test]
+fn a_top_level_crate_shadows_the_workspace_member_of_the_same_name() {
+    use anodizer_core::config::WorkspaceConfig;
+    let config = Config {
+        crates: vec![crate_with_lifecycle("b", None, None)],
+        workspaces: Some(vec![WorkspaceConfig {
+            name: "ws".to_string(),
+            crates: vec![
+                crate_with_lifecycle("b", None, None),
+                crate_with_lifecycle("c", None, None),
+            ],
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    assert!(config.workspace_declaring("b").is_none());
+    assert_eq!(
+        config.workspace_declaring("c").map(|w| w.name.as_str()),
+        Some("ws")
     );
 }

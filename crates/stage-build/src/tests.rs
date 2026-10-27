@@ -418,7 +418,7 @@ fn test_build_failure_nonzero_exit_produces_clear_error() {
     assert!(result.is_err(), "build with nonexistent binary should fail");
     let err = result.unwrap_err().to_string();
     assert!(
-        err.contains("failed with exit code")
+        err.contains("failed (exit ")
             || err.contains("build failed")
             || err.contains("this-binary-does-not-exist"),
         "error should mention the build failure or binary name, got: {err}"

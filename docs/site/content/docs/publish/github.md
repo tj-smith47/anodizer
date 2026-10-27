@@ -17,7 +17,7 @@ The release stage creates a GitHub release and uploads all artifacts as assets.
 |---|---|---|---|
 | Assets | true | delete release + delete assets (tag ref owned by `tag rollback`) | `contents:write` |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
 ## The `required:` field
 
@@ -48,7 +48,7 @@ Before anything is built or published, the preflight asks the forge the release 
 | Gitea | the token can push to the repository |
 | every forge | a token is resolved at all; a repository that does not exist or the token cannot see fails too |
 
-A check that cannot reach a verdict (the forge answers with a 5xx, rate-limits the request, or cannot be reached) is a warning, and [`preflight.strict`](../general/preflight.md) makes it a blocker. On GitLab, a run that authenticates with a CI job token (`gitlab_urls.use_job_token`) skips the access check, since a job token cannot read the project.
+A check that cannot reach a verdict (the forge answers with a 5xx, rate-limits the request, or cannot be reached) is a warning, and [`preflight.strict`](@/docs/general/preflight.md) makes it a blocker. On GitLab, a run that authenticates with a CI job token (`gitlab_urls.use_job_token`) skips the access check, since a job token cannot read the project.
 
 An immutable GitHub release cannot be updated and its assets cannot be replaced, so a run releasing onto one would fail at release creation; the preflight reports it before the build instead. A tag with no release yet passes.
 
@@ -88,7 +88,7 @@ If the problem is real, the release then fails when it creates the release. The 
 
 - is read per crate: a crate's own `release.preflight.fail_on_error` wins over a top-level `release.preflight.fail_on_error`, which applies to every crate that sets none, in a single-crate project, a lockstep workspace and a per-crate workspace alike. An empty value (`fail_on_error: ""`) counts as unset;
 - accepts a template that renders to `true`, `false`, `1` or `0` in any letter case, e.g. `fail_on_error: "{{ not IsNightly }}"` to only warn on nightly runs. Any other render, an empty one included (an unset `{{ Env.X }}`), stops the run with an error naming the field and the rendered value, and that error carries the failed check's own message when there is one;
-- also covers a check that [`preflight.strict`](../general/preflight.md) turned into a failure.
+- also covers a check that [`preflight.strict`](@/docs/general/preflight.md) turned into a failure.
 
 The token is also an environment requirement of the release: `ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN` on GitHub, `GITLAB_TOKEN` on GitLab, `GITEA_TOKEN` on Gitea, the forge's token file, or `--token`. A run with no token therefore still stops at the environment check whatever `fail_on_error` says; with `false` the release preflight reports the missing token as a warning beside that failure.
 
@@ -113,7 +113,7 @@ release:
     token: "{{ .Env.RELEASE_GITHUB_TOKEN }}"   # owner/name come from the origin remote
 ```
 
-A field written empty (`owner: ""`) counts as omitted and is inferred the same way. The block is filled only from a remote on GitHub's own host: github.com (`ssh.github.com` counts), or the host the top-level `github_urls.api` names, so a GitHub Enterprise remote (`git@github.mycorp.com:acme/widget.git`) is read once `github_urls.api` is `https://github.mycorp.com/api/v3`; a port on the remote or on the API base is ignored when the hosts are compared. A remote on any other host fills nothing, and the refusal names that host and the `github_urls.api` override. The same host rule holds for [`gitlab:`](scm/gitlab.md) and [`gitea:`](scm/gitea.md) blocks; a `gitlab:` block whose `name` is a numeric project id or a full path with an empty `owner` is left as written.
+A field written empty (`owner: ""`) counts as omitted and is inferred the same way. The block is filled only from a remote on GitHub's own host: github.com (`ssh.github.com` counts), or the host the top-level `github_urls.api` names, so a GitHub Enterprise remote (`git@github.mycorp.com:acme/widget.git`) is read once `github_urls.api` is `https://github.mycorp.com/api/v3`; a port on the remote or on the API base is ignored when the hosts are compared. A remote on any other host fills nothing, and the refusal names that host and the `github_urls.api` override. The same host rule holds for [`gitlab:`](@/docs/publish/scm/gitlab.md) and [`gitea:`](@/docs/publish/scm/gitea.md) blocks; a `gitlab:` block whose `name` is a numeric project id or a full path with an empty `owner` is left as written.
 
 The inference runs in the pipeline commands, in `anodizer check config` and in `anodizer promote`. Under `--snapshot` an unfilled block on any forge is a warning, since nothing publishes. With no `origin` remote to read, a block whose owner or name is still empty is refused before any API URL is built:
 
@@ -139,11 +139,11 @@ $ anodizer check config
 | `full_changelog_link` | bool | `true` | Append a derived `**Full Changelog**: …/compare/<prev>...<tag>` line below the changelog and above the footer |
 | `extra_files` | list | none | Additional files to upload (glob patterns) |
 | `skip_upload` | bool or template | `false` | Create release without uploading assets: `true` or `1` skips, `auto` skips on a snapshot, `false`, `0` or empty uploads, any other render is an error; read in any letter case (see [bool-or-template values](@/docs/general/templates.md#bool-or-template-values)); a template that does not render fails the release |
-| `replace_existing_draft` | bool | `false` | Replace existing draft release. See [Recovery flags](../advanced/recovery-flags.md#release-replace-existing-draft). |
+| `replace_existing_draft` | bool | `false` | Replace existing draft release. See [Recovery flags](@/docs/advanced/recovery-flags.md#release-replace-existing-draft). |
 | `use_existing_draft` | bool | `false` | Reuse an existing draft release whose title matches the rendered `name_template` and update it in place. See [Reusing a draft](#draft-reuse). |
-| `replace_existing_artifacts` | bool | `false` | Overwrite existing assets. See [Recovery flags](../advanced/recovery-flags.md#release-replace-existing-artifacts). |
+| `replace_existing_artifacts` | bool | `false` | Overwrite existing assets. See [Recovery flags](@/docs/advanced/recovery-flags.md#release-replace-existing-artifacts). |
 | `preflight.fail_on_error` | bool/template | `true` | Stop the run when the release preflight fails; `false` reports it as a warning. See [Release preflight](#release-preflight). |
-| `on_failure` | string | `hold` | What a pipeline failure leaves behind. `hold` is the only accepted value — `rollback` is a hard config-validation error. See [Release resilience](../advanced/release-resilience.md#release-on-failure). |
+| `on_failure` | string | `hold` | What a pipeline failure leaves behind. `hold` is the only accepted value — `rollback` is a hard config-validation error. See [Release resilience](@/docs/advanced/release-resilience.md#release-on-failure). |
 
 ## Full config reference
 
@@ -397,7 +397,7 @@ workspaces:
 
 ## Republish / update behavior
 
-Use `replace_existing_draft: true` and `replace_existing_artifacts: true` on the `release:` block for re-runnable workflows. See [Recovery flags](../advanced/recovery-flags.md#release-replace-existing-draft) for the full mechanism.
+Use `replace_existing_draft: true` and `replace_existing_artifacts: true` on the `release:` block for re-runnable workflows. See [Recovery flags](@/docs/advanced/recovery-flags.md#release-replace-existing-draft) for the full mechanism.
 
 ## Re-uploads onto an existing release
 

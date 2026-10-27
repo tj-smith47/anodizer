@@ -84,7 +84,7 @@ without requiring a full rollback:
 - `release.replace_existing_artifacts` — DELETE-and-re-upload an asset that conflicts with new bytes
 
 Both are safe to set permanently; they are no-ops when there is no existing draft or conflicting asset.
-See [Recovery flags](./recovery-flags.md) for the full mechanism, the equivalent flags on every other
+See [Recovery flags](@/docs/advanced/recovery-flags.md) for the full mechanism, the equivalent flags on every other
 publisher, and operational guidance.
 
 Independently of both flags, a re-run that would upload byte-identical assets is a no-op on every
@@ -107,7 +107,7 @@ state:
   run out the error says `asset reappeared after its delete and re-upload`.
   A delete GitHub refuses fails the upload at once, so the release never
   keeps another release's bytes under the tag. See
-  [Recovery flags](./recovery-flags.md#release-replace-existing-artifacts).
+  [Recovery flags](@/docs/advanced/recovery-flags.md#release-replace-existing-artifacts).
 
 ```yaml
 retry:
@@ -1586,5 +1586,5 @@ workspace dependency, so it is never checked.
 
 See also:
 
-- [Determinism](./determinism.md) — byte-stability contract that backs safe retries when a publisher reports a byte mismatch
-- [Recovery flags](./recovery-flags.md) — per-publisher conflict-resolution flags (replace_existing_draft, replace_existing_artifacts, republish_in_moderation, update_existing_pr, cloudsmith.republish)
+- [Determinism](@/docs/advanced/determinism.md) — byte-stability contract that backs safe retries when a publisher reports a byte mismatch
+- [Recovery flags](@/docs/advanced/recovery-flags.md) — per-publisher conflict-resolution flags (replace_existing_draft, replace_existing_artifacts, republish_in_moderation, update_existing_pr, cloudsmith.republish)

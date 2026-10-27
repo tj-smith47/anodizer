@@ -72,21 +72,6 @@ pub fn exit_text(code: Option<i32>) -> String {
     exit_text_on(code, cfg!(windows))
 }
 
-/// An exit code alone, as [`exit_text`] spells it: `1`, `0xC000013A` for a
-/// Windows NTSTATUS, or `none (ended by a signal)`.
-///
-/// ```
-/// use anodizer_core::text::exit_code_text;
-/// assert_eq!(exit_code_text(Some(1)), "1");
-/// assert_eq!(exit_code_text(None), "none (ended by a signal)");
-/// ```
-pub fn exit_code_text(code: Option<i32>) -> String {
-    match code {
-        Some(code) => code_on(code, cfg!(windows)),
-        None => "none (ended by a signal)".to_string(),
-    }
-}
-
 fn code_on(code: i32, windows: bool) -> String {
     if windows && code < 0 {
         format!("0x{:08X}", code as u32)
@@ -544,7 +529,8 @@ mod tests {
     /// process, or a name the body binds from `recorded_status(` or
     /// `.wait()`, or types `ExitStatus` (a response's `.status()` is an
     /// HTTP code, and clippy keeps `Command::status` out of production). Its Display is
-    /// `exit status: 7` on Unix and `exit code: 7` on Windows, so a message
+    /// `exit status: 7` on Unix and `exit code: 7` on Windows (its Debug
+    /// `ExitStatus(unix_wait_status(1792))`), so a message
     /// built from it reads differently per host; `exit_text` spells it once.
     fn exit_status_prints(body: &str) -> Vec<String> {
         use crate::target::tests::{macro_args_after, placeholder_args};
@@ -563,10 +549,7 @@ mod tests {
                 continue;
             }
             let args = macro_args_after(body, span.end, &spans);
-            for (spec, expr) in placeholder_args(literal, &args) {
-                if spec.ends_with('?') {
-                    continue;
-                }
+            for (_spec, expr) in placeholder_args(literal, &args) {
                 let e = expr.trim().trim_start_matches(['&', '*']).trim();
                 let status = if field.is_match(e) {
                     runs_a_process.is_match(body)
@@ -586,7 +569,7 @@ mod tests {
         found
     }
 
-    /// No production message prints a process's `ExitStatus` with Display;
+    /// No production message prints a process's `ExitStatus` with Display or Debug;
     /// it goes through `exit_text(status.code())`.
     #[test]
     fn no_production_message_prints_an_exit_status_directly() {
@@ -611,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn an_exit_status_printed_with_display_is_found_in_every_spelling() {
+    fn an_exit_status_printed_with_display_or_debug_is_found_in_every_spelling() {
         let reported = [
             (
                 "fn f() { let output = cmd.output()?; bail!(\"failed ({}): x\", output.status); }",
@@ -637,13 +620,20 @@ mod tests {
                 "fn f(code: std::process::ExitStatus) { bail!(\"exited {code}\"); }",
                 "code",
             ),
+            (
+                "fn f() { let output = cmd.output()?; bail!(\"failed {:?}\", output.status); }",
+                "output.status",
+            ),
+            (
+                "fn f() { let status = cmd.recorded_status()?; bail!(\"exited {status:?}\"); }",
+                "status",
+            ),
         ];
         for (body, expr) in reported {
             assert_eq!(exit_status_prints(body), vec![expr.to_string()], "{body}");
         }
         let passing = [
             "fn f() { let output = cmd.output()?; bail!(\"failed ({}): x\", exit_text(output.status.code())); }",
-            "fn f() { let output = cmd.output()?; bail!(\"failed {:?}\", output.status); }",
             "fn f() { bail!(\"HTTP {}\", resp.status); }",
             "fn f() { let status = resp.status(); bail!(\"HTTP {status}\"); }",
             "fn f() { let status = response_status(r); bail!(\"HTTP {status}\"); }",

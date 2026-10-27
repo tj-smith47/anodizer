@@ -23,7 +23,7 @@ This guide covers:
 - Snapshot-mode `SOURCE_DATE_EPOCH` resolution.
 - A worked example.
 
-See also the companion [Reproducible Builds](./reproducible-builds.md) guide
+See also the companion [Reproducible Builds](@/docs/advanced/reproducible-builds.md) guide
 for the user-facing config knobs that opt individual stages into byte-stable
 output. This page documents the cross-pipeline contract and the verification
 harness that audits it.
@@ -39,7 +39,7 @@ The mechanism is `SOURCE_DATE_EPOCH` (SDE). A run resolves one source date:
 the `SOURCE_DATE_EPOCH` (or `ANODIZE_SOURCE_DATE_EPOCH`) the environment
 sets, otherwise the HEAD commit's committer time. The full rules, including
 how an empty or malformed value is read, are on
-[Reproducible Builds](./reproducible-builds.md#the-source-date). The
+[Reproducible Builds](@/docs/advanced/reproducible-builds.md#the-source-date). The
 determinism harness exports its value into every rebuild's environment.
 Stages that emit timestamps consume SDE directly (native CycloneDX SBOM,
 `tar`/`zip` writers, cosign 2.0+ signatures) or through a tool flag
@@ -131,7 +131,11 @@ nfpm/snapcraft/srpm/appimage/flatpak/makeself; macOS: appbundle/dmg/pkg;
 Windows: msi/nsis). It never fires the credential- or registry-touching
 publish-side stages (`notarize`, `release`, `publish`, `blob`,
 `snapcraft-publish`, `announce`, `verify-release`). Doubling `--runs=N` is
-safe in any environment because no external side effects fire.
+safe in any environment because no external side effects fire. The
+`before` hook lanes run on every rebuild, since they stage build inputs;
+the `after` lanes, root and per-crate, do not, and fire once on the
+`release --publish-only` run that ships the preserved dist (see
+[Where each lane runs](@/docs/general/hooks.md#where-each-lane-runs)).
 
 Each run executes inside a freshly-constructed environment:
 
@@ -566,7 +570,7 @@ own outputs and treats the merged tree as authoritative.
 ### Emission-validate on sharded builds
 
 The pre-publish emission-validate pass (which renders and schema-checks every
-publisher's artifact — see [Artifact validation](../publish/validation.md))
+publisher's artifact — see [Artifact validation](@/docs/publish/validation.md))
 follows the same one-directional tolerance. On a target-restricted shard it
 validates the emissions the shard **can** satisfy and **self-skips** any
 publisher whose input archives this shard did not produce, and the gate passes:
@@ -587,7 +591,7 @@ the **index/manifest publishers** — `homebrew`, `nix`, `aur`, `krew`, `winget`
 `scoop`, `chocolatey` — each of which generates an installable reference that
 would 404 if let through unchecked: a configured one with no eligible artifact
 still **errors** (see
-[Artifact eligibility](../publish/selecting-publishers.md#artifact-eligibility)),
+[Artifact eligibility](@/docs/publish/selecting-publishers.md#artifact-eligibility)),
 so a misconfiguration is never hidden by the same mechanism that makes sharding
 possible.
 

@@ -17,7 +17,7 @@ Anodizer generates Scoop JSON manifests and pushes them to your bucket repositor
 |---|---|---|---|
 | Manager | false | re-clone bucket, `git revert HEAD --no-edit`, push | `GITHUB_TOKEN contents:write` |
 
-See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
+See [Release resilience](@/docs/advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
 ## The `required:` field
 
