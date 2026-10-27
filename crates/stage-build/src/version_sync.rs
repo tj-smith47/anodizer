@@ -43,6 +43,9 @@ pub fn sync_version(
         if let Some(inherited) =
             anodizer_core::config::inherited_package_version(&root.join(crate_path))
             && inherited != version
+            // A plan pass has not written the shared field this run sets
+            // first; the real pass checks it.
+            && !anodizer_core::git::planning()
         {
             anyhow::bail!(
                 "cannot set the version to {version}: {}",

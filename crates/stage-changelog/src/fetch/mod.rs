@@ -80,10 +80,10 @@ fn git_log_args(
     args.push(anodizer_core::git::COMMIT_RECORD_FORMAT.into());
     args.push(range.clone());
     if !paths.is_empty() {
+        // Each scope entry is a crate directory or a workspace manifest the
+        // run derived, so it is handed to git as the file name it is.
         args.push("--".into());
-        for p in paths {
-            args.push(p.clone());
-        }
+        args.extend(paths.iter().map(anodizer_core::git::literal_pathspec));
     }
     (args, range)
 }
@@ -96,7 +96,7 @@ fn run_git_log(args: &[String], range: &str) -> Result<Option<String>> {
         .recorded_output()
         .with_context(|| "failed to invoke git log".to_string())?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&out.stderr));
         // A typo'd or nonexistent `from`/`to` ref must be reported as an error
         // rather than a silently-empty changelog: git names it an
         // unknown/ambiguous revision. Any other non-zero exit (e.g. an empty

@@ -327,7 +327,7 @@ pub fn path_state_in(cwd: &Path, rel: &str) -> Result<PathState> {
             "{}",
             crate::redact::redact_process_env(&format!(
                 "git check-ignore {rel} failed: {}",
-                String::from_utf8_lossy(&ignored.stderr).trim()
+                crate::git::shown_git_text(String::from_utf8_lossy(&ignored.stderr).trim())
             ))
         ),
     }
@@ -395,7 +395,9 @@ pub fn stage_and_commit_in(
             _ => kept.push(file),
         }
     }
-    if kept.is_empty() {
+    // A plan pass records the files the commit would stage and commits
+    // nothing.
+    if kept.is_empty() || crate::git::planning() {
         return Ok(false);
     }
     let kept_paths: Vec<std::path::PathBuf> = kept.iter().map(|f| cwd.join(f)).collect();
@@ -414,7 +416,7 @@ pub fn stage_and_commit_in(
     let specs: Vec<String> = kept.iter().map(crate::git::literal_pathspec).collect();
     let mut args = vec!["add", "--"];
     args.extend(specs.iter().map(String::as_str));
-    git_output_in(cwd, &args)?;
+    bump_commit_git(cwd, &args, &kept)?;
     // Idempotency guard: `git add` happily stages nothing when the working
     // tree already matches HEAD for the given paths. Running `git commit`
     // after would fail with "nothing to commit" (printed to stdout, not
@@ -434,8 +436,35 @@ pub fn stage_and_commit_in(
     }
     args.extend(["-m", message, "--"]);
     args.extend(specs.iter().map(String::as_str));
-    git_output_in(cwd, &args)?;
+    bump_commit_git(cwd, &args, &kept)?;
     Ok(true)
+}
+
+/// Run the `git add` or `git commit` of a bump commit; a failure names the
+/// subcommand, each file as the operator finds it, and what git printed
+/// (stderr, else stdout).
+fn bump_commit_git(cwd: &Path, args: &[&str], files: &[&str]) -> Result<()> {
+    let output = crate::git::git_capture_in(cwd, args)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = crate::git::shown_git_text(String::from_utf8_lossy(&output.stderr).trim());
+    let detail = if stderr.is_empty() {
+        crate::git::shown_git_text(String::from_utf8_lossy(&output.stdout).trim())
+    } else {
+        stderr
+    };
+    let named: Vec<String> = files
+        .iter()
+        .map(|f| crate::path_util::display_resolved(&cwd.join(f)))
+        .collect();
+    let raw = format!(
+        "`git {}` of the bump commit failed for {} ({}): {detail}",
+        args[0],
+        named.join(", "),
+        crate::text::exit_text(output.status.code()),
+    );
+    anyhow::bail!("{}", crate::redact::redact_process_env(&raw))
 }
 
 /// `git -C <workspace_root> -c log.showSignature=false log
@@ -476,7 +505,7 @@ pub fn log_subjects_for_range(
         // is a legitimate "no commits" outcome. Any other fatal (e.g. an
         // empty pathspec) must propagate — swallowing it made `bump`
         // preview Skip on repos whose crate lives at the workspace root.
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = crate::git::shown_git_text(&String::from_utf8_lossy(&out.stderr));
         let missing_range = stderr.contains("unknown revision")
             || stderr.contains("bad revision")
             || stderr.contains("does not have any commits yet");

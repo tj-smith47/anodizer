@@ -349,6 +349,12 @@ derived scope further — list extra path globs to additionally restrict which
 commits a track considers. It only subtracts from the automatic per-directory
 scope; you never need it to get correct per-crate or aggregate scoping.
 
+Each crate directory and workspace manifest reaches git as a literal path, so
+a crate at `tools/[a]` collects its own commits and never those of a sibling
+`tools/a` that its name reads like as a glob. The `changelog.paths` globs are
+not handed to git: anodizer matches them against the files each commit
+touched.
+
 ### Workspace shapes at a glance
 
 anodizer classifies a repo into one of four shapes from its config + Cargo

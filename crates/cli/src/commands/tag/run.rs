@@ -2,7 +2,24 @@ use super::*;
 
 /// Run `anodizer tag`: resolve the next version for every unit the repo shape
 /// dispatches, write it back, and cut the tag.
-pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
+pub(crate) fn run(opts: TagOpts) -> Result<()> {
+    take_dry_run_stops();
+    let log = StageLogger::new(
+        "tag",
+        Verbosity::from_flags(opts.quiet, opts.verbose, opts.debug),
+    );
+    let result = run_inner(opts);
+    // A refusal a dry run warned about is repeated below the preview; a
+    // run that failed prints its error instead.
+    if result.is_ok() {
+        repeat_dry_run_stops(&log);
+    } else {
+        take_dry_run_stops();
+    }
+    result
+}
+
+fn run_inner(mut opts: TagOpts) -> Result<()> {
     // The changelog heading and the API tag's tagger date read the source
     // date, so a malformed value stops the run before any file is written.
     anodizer_core::sde::ambient_epoch_with_env(&anodizer_core::env_source::ProcessEnvSource)?;

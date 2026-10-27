@@ -99,6 +99,15 @@ pub fn get_commits_between_in(
     )
 }
 
+/// Hand `paths` to git after `--`, each as a literal pathspec: a crate
+/// directory named `tools/[a]` must not match `tools/a`.
+fn push_literal_pathspecs(args: &mut Vec<String>, paths: &[String]) {
+    if !paths.is_empty() {
+        args.push("--".to_string());
+        args.extend(paths.iter().map(crate::git::literal_pathspec));
+    }
+}
+
 /// Get commits between two refs, filtered to multiple paths (git log -- path1 path2 ...).
 pub fn get_commits_between_paths_in(
     cwd: &Path,
@@ -114,12 +123,7 @@ pub fn get_commits_between_paths_in(
         COMMIT_RECORD_FORMAT.to_string(),
         range,
     ];
-    if !paths.is_empty() {
-        args.push("--".to_string());
-        for p in paths {
-            args.push(p.clone());
-        }
-    }
+    push_literal_pathspecs(&mut args, paths);
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let output = git_output_in(cwd, &arg_refs)?;
     Ok(parse_commit_output(&output))
@@ -146,12 +150,7 @@ pub fn get_all_commits_paths_in(cwd: &Path, paths: &[String]) -> Result<Vec<Comm
         COMMIT_RECORD_FORMAT.to_string(),
         "HEAD".to_string(),
     ];
-    if !paths.is_empty() {
-        args.push("--".to_string());
-        for p in paths {
-            args.push(p.clone());
-        }
-    }
+    push_literal_pathspecs(&mut args, paths);
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let output = git_output_in(cwd, &arg_refs)?;
     Ok(parse_commit_output(&output))
@@ -221,12 +220,7 @@ pub fn get_commits_between_paths_with_files_in(
         COMMIT_RECORD_FORMAT.to_string(),
         range,
     ];
-    if !paths.is_empty() {
-        args.push("--".to_string());
-        for p in paths {
-            args.push(p.clone());
-        }
-    }
+    push_literal_pathspecs(&mut args, paths);
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let output = git_output_in(cwd, &arg_refs)?;
     Ok(parse_commit_output_with_files(&output))
@@ -247,12 +241,7 @@ pub fn get_all_commits_paths_with_files_in(
         COMMIT_RECORD_FORMAT.to_string(),
         "HEAD".to_string(),
     ];
-    if !paths.is_empty() {
-        args.push("--".to_string());
-        for p in paths {
-            args.push(p.clone());
-        }
-    }
+    push_literal_pathspecs(&mut args, paths);
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let output = git_output_in(cwd, &arg_refs)?;
     Ok(parse_commit_output_with_files(&output))
@@ -274,12 +263,7 @@ pub fn get_commits_reachable_paths_in(
         COMMIT_RECORD_FORMAT.to_string(),
         rev.to_string(),
     ];
-    if !paths.is_empty() {
-        args.push("--".to_string());
-        for p in paths {
-            args.push(p.clone());
-        }
-    }
+    push_literal_pathspecs(&mut args, paths);
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let output = git_output_in(cwd, &arg_refs)?;
     Ok(parse_commit_output(&output))
@@ -301,12 +285,7 @@ pub fn get_commits_reachable_paths_with_files_in(
         COMMIT_RECORD_FORMAT.to_string(),
         rev.to_string(),
     ];
-    if !paths.is_empty() {
-        args.push("--".to_string());
-        for p in paths {
-            args.push(p.clone());
-        }
-    }
+    push_literal_pathspecs(&mut args, paths);
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let output = git_output_in(cwd, &arg_refs)?;
     Ok(parse_commit_output_with_files(&output))

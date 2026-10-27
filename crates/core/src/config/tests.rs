@@ -9565,7 +9565,7 @@ crates:
 "#;
     let config: Config = serde_yaml_ng::from_str(yaml).unwrap();
     let err = validate_changelog_paths(&config).unwrap_err();
-    assert!(err.contains("repo-root-relative"), "{err}");
+    assert!(err.contains("are repository-relative"), "{err}");
     assert!(err.contains("/src/lib.rs"), "{err}");
 }
 

@@ -465,191 +465,194 @@ pub(crate) fn run_per_crate_tag(
         })
         .collect();
 
-    if !opts.dry_run {
-        super::guard_the_writeback(&workspace_root, || {
-            // The shared field first, so `sync_version` finds each inheriting
-            // crate already at its new version and leaves its manifest as written.
-            for (root_manifest, version) in &workspace_version_bumps {
-                crate::commands::bump::cargo_edit::rewrite_workspace_package_version(
-                    root_manifest,
-                    version,
-                )?;
-                log.status(&format!(
-                    "set [workspace.package].version → {version} in {}",
-                    anodizer_core::path_util::display_in_project(&workspace_root, root_manifest)
-                ));
-            }
-            // Apply version bumps across all changed crates in a single commit.
-            // Crate paths are repo-root-relative; resolve each against the
-            // discovered workspace root so the manifest IO matches the git working
-            // dir even when `tag` runs from a subdirectory.
-            for (path, new_version) in &all_version_updates {
-                anodizer_stage_build::version_sync::sync_version(
+    // A plan pass runs the writes with `dry_run` false: every file write in
+    // it goes through the writeback guard, which records and writes nothing.
+    let write = |dry_run: bool, log: &StageLogger| -> Result<bool> {
+        if dry_run {
+            return Ok(false);
+        }
+        // The shared field first, so `sync_version` finds each inheriting
+        // crate already at its new version and leaves its manifest as written.
+        for (root_manifest, version) in &workspace_version_bumps {
+            crate::commands::bump::cargo_edit::rewrite_workspace_package_version(
+                root_manifest,
+                version,
+            )?;
+            log.status(&format!(
+                "set [workspace.package].version → {version} in {}",
+                anodizer_core::path_util::display_in_project(&workspace_root, root_manifest)
+            ));
+        }
+        // Apply version bumps across all changed crates in a single commit.
+        // Crate paths are repo-root-relative; resolve each against the
+        // discovered workspace root so the manifest IO matches the git working
+        // dir even when `tag` runs from a subdirectory.
+        for (path, new_version) in &all_version_updates {
+            anodizer_stage_build::version_sync::sync_version(
+                &workspace_root,
+                path,
+                new_version,
+                false,
+                log,
+            )?;
+        }
+
+        // Propagate every bumped crate's new version into sibling manifests'
+        // intra-workspace `[dependencies].<crate>.version` requirements. Without this,
+        // a workspace member that depends on a sibling at the old required
+        // version (e.g. `cfgd-core = { path = "../cfgd-core", version = "0.3.5" }`)
+        // still references the pre-bump version after sync_version() rewrites
+        // only `[package].version`, and `cargo publish` later fails with
+        // "failed to select a version for the requirement <sibling> = ^<old>".
+        //
+        // Each propagation is scoped to the Cargo workspace that owns the
+        // bumped crate, so a bump in one release group never rewrites a version requirement in
+        // an independent group whose crates live in a separate Cargo workspace.
+        let mut intra_ws_modified: Vec<String> = Vec::new();
+        for group_result in &tag_results {
+            for (crate_name, (crate_path, new_version)) in group_result
+                .crate_names
+                .iter()
+                .zip(group_result.version_updates.iter())
+            {
+                let abs_crate_dir = workspace_root.join(crate_path);
+                let modified = anodizer_stage_build::version_sync::sync_workspace_deps(
                     &workspace_root,
-                    path,
+                    &abs_crate_dir,
+                    crate_name,
                     new_version,
                     false,
                     log,
                 )?;
-            }
-
-            // Propagate every bumped crate's new version into sibling manifests'
-            // intra-workspace `[dependencies].<crate>.version` requirements. Without this,
-            // a workspace member that depends on a sibling at the old required
-            // version (e.g. `cfgd-core = { path = "../cfgd-core", version = "0.3.5" }`)
-            // still references the pre-bump version after sync_version() rewrites
-            // only `[package].version`, and `cargo publish` later fails with
-            // "failed to select a version for the requirement <sibling> = ^<old>".
-            //
-            // Each propagation is scoped to the Cargo workspace that owns the
-            // bumped crate, so a bump in one release group never rewrites a version requirement in
-            // an independent group whose crates live in a separate Cargo workspace.
-            let mut intra_ws_modified: Vec<String> = Vec::new();
-            for group_result in &tag_results {
-                for (crate_name, (crate_path, new_version)) in group_result
-                    .crate_names
-                    .iter()
-                    .zip(group_result.version_updates.iter())
-                {
-                    let abs_crate_dir = workspace_root.join(crate_path);
-                    let modified = anodizer_stage_build::version_sync::sync_workspace_deps(
-                        &workspace_root,
-                        &abs_crate_dir,
-                        crate_name,
-                        new_version,
-                        false,
-                        log,
-                    )?;
-                    for path in modified {
-                        intra_ws_modified.push(anodizer_core::path_util::display_under_root(
-                            &workspace_root,
-                            Path::new(&path),
-                        ));
-                    }
-                }
-            }
-
-            // Raise every remaining stale internal minimum — including on crates no
-            // group released this run — so a bump commit stranded off the default
-            // branch cannot leave the next publish resolving an old sibling.
-            for scope in &heal_scopes {
-                for healed in heal_dep_minimums(
-                    scope,
-                    Propagated::TopLevelSections(&versions_map),
-                    false,
-                    log,
-                )? {
+                for path in modified {
                     intra_ws_modified.push(anodizer_core::path_util::display_under_root(
                         &workspace_root,
-                        &healed,
+                        Path::new(&path),
                     ));
                 }
             }
+        }
 
-            // Update each Cargo.lock the bumped manifests resolve to: one per Cargo
-            // workspace, and its own for a crate that belongs to none.
-            let mut lock_dirs: Vec<std::path::PathBuf> = all_version_updates
-                .iter()
-                .filter_map(|(path, _)| {
-                    anodizer_core::config::cargo_lock_root(&workspace_root.join(path))
-                })
-                .collect();
-            lock_dirs.sort();
-            lock_dirs.dedup();
-            let mut lockfiles: Vec<String> = Vec::new();
-            for dir in &lock_dirs {
-                lockfiles.extend(super::refresh_cargo_lock(
-                    workspace_root.as_path(),
-                    dir,
-                    log,
-                )?);
-            }
-
-            // Stage all bumped Cargo.toml files + intra-workspace dep rewrites +
-            // Cargo.lock.
-            let mut files_to_stage: Vec<String> = all_version_updates
-                .iter()
-                .map(|(path, _)| format!("{}/Cargo.toml", path))
-                .collect();
-            for (root_manifest, _) in &workspace_version_bumps {
+        // Raise every remaining stale internal minimum — including on crates no
+        // group released this run — so a bump commit stranded off the default
+        // branch cannot leave the next publish resolving an old sibling.
+        for scope in &heal_scopes {
+            for healed in heal_dep_minimums(
+                scope,
+                Propagated::TopLevelSections(&versions_map),
+                false,
+                log,
+            )? {
                 intra_ws_modified.push(anodizer_core::path_util::display_under_root(
                     &workspace_root,
-                    root_manifest,
+                    &healed,
                 ));
             }
-            for rel in &intra_ws_modified {
-                if !files_to_stage.contains(rel) {
-                    files_to_stage.push(rel.clone());
-                }
-            }
-            // Rewrite enrolled version_files using each crate's group old→new.
-            // The plan is conflict-checked (a shared path with non-identical
-            // (old,new) pairs bails) and deduped once, identically to the dry-run
-            // branch, so the preview matches the real run.
-            let vf_changed =
-                rewrite_and_stage_version_files(&workspace_root, &vf_plan, false, log)?;
-            for f in vf_changed {
-                if !files_to_stage.contains(&f) {
-                    files_to_stage.push(f);
-                }
-            }
+        }
 
-            // Refresh each bumped crate's CHANGELOG.md and fold the written
-            // (repo-relative) paths into the same bump commit.
-            let cl_changed = render_and_stage_changelogs(
-                &cwd,
-                &changelog_targets,
-                &changelog_routing,
-                false,
+        // Update each Cargo.lock the bumped manifests resolve to: one per Cargo
+        // workspace, and its own for a crate that belongs to none.
+        let mut lock_dirs: Vec<std::path::PathBuf> = all_version_updates
+            .iter()
+            .filter_map(|(path, _)| {
+                anodizer_core::config::cargo_lock_root(&workspace_root.join(path))
+            })
+            .collect();
+        lock_dirs.sort();
+        lock_dirs.dedup();
+        let mut lockfiles: Vec<String> = Vec::new();
+        for dir in &lock_dirs {
+            lockfiles.extend(super::refresh_cargo_lock(
+                workspace_root.as_path(),
+                dir,
                 log,
-            )?;
-            for f in &cl_changed {
-                if !files_to_stage.contains(f) {
-                    files_to_stage.push(f.clone());
-                }
-            }
+            )?);
+        }
 
-            for lockfile in lockfiles {
-                if !files_to_stage.contains(&lockfile) {
-                    files_to_stage.push(lockfile);
-                }
-            }
-            let staged_refs: Vec<&str> = files_to_stage.iter().map(|s| s.as_str()).collect();
-
-            // Each crate's new version is in the subject (core → 1.1.0, cli →
-            // 2.1.0): one version may be correct for only one group.
-            let bump_summary = git::release_bump_summary(
-                tag_results
-                    .iter()
-                    .flat_map(|r| r.crate_names.iter().zip(r.version_updates.iter()))
-                    .map(|(name, (_, ver))| (name.as_str(), ver.as_str())),
-            );
-            let bump_summary = if bump_summary.is_empty() {
-                all_tagged_crates.join(", ")
-            } else {
-                bump_summary
-            };
-            // Markers derived from the actually-written paths per REAL crate: a
-            // crate earns one only when its own crate-root CHANGELOG.md was
-            // regenerated, so a shared-root-only write never vouches for member
-            // files the tool did not touch, and one crate's regeneration never
-            // vouches for a same-numbered version of a sibling.
-            let cl_markers = crate::commands::changelog_sync::changelog_provenance_markers(
-                &cwd,
-                &marker_crates,
-                &cl_changed,
-            );
-            git::stage_and_commit_in(
+        // Stage all bumped Cargo.toml files + intra-workspace dep rewrites +
+        // Cargo.lock.
+        let mut files_to_stage: Vec<String> = all_version_updates
+            .iter()
+            .map(|(path, _)| format!("{}/Cargo.toml", path))
+            .collect();
+        for (root_manifest, _) in &workspace_version_bumps {
+            intra_ws_modified.push(anodizer_core::path_util::display_under_root(
                 &workspace_root,
-                &staged_refs,
-                &crate::commands::changelog_sync::commit_message_with_markers(
-                    git::release_bump_subject(&bump_summary, skip_ci_suffix(cfg.skip_ci_on_bump)),
-                    &cl_markers,
-                ),
-                false,
-                log,
-            )
-        })?;
+                root_manifest,
+            ));
+        }
+        for rel in &intra_ws_modified {
+            if !files_to_stage.contains(rel) {
+                files_to_stage.push(rel.clone());
+            }
+        }
+        // Rewrite enrolled version_files using each crate's group old→new.
+        // The plan is conflict-checked (a shared path with non-identical
+        // (old,new) pairs bails) and deduped once, identically to the dry-run
+        // branch, so the preview matches the real run.
+        let vf_changed = rewrite_and_stage_version_files(&workspace_root, &vf_plan, false, log)?;
+        for f in vf_changed {
+            if !files_to_stage.contains(&f) {
+                files_to_stage.push(f);
+            }
+        }
+
+        // Refresh each bumped crate's CHANGELOG.md and fold the written
+        // (repo-relative) paths into the same bump commit.
+        let cl_changed =
+            render_and_stage_changelogs(&cwd, &changelog_targets, &changelog_routing, false, log)?;
+        for f in &cl_changed {
+            if !files_to_stage.contains(f) {
+                files_to_stage.push(f.clone());
+            }
+        }
+
+        for lockfile in lockfiles {
+            if !files_to_stage.contains(&lockfile) {
+                files_to_stage.push(lockfile);
+            }
+        }
+        let staged_refs: Vec<&str> = files_to_stage.iter().map(|s| s.as_str()).collect();
+
+        // Each crate's new version is in the subject (core → 1.1.0, cli →
+        // 2.1.0): one version may be correct for only one group.
+        let bump_summary = git::release_bump_summary(
+            tag_results
+                .iter()
+                .flat_map(|r| r.crate_names.iter().zip(r.version_updates.iter()))
+                .map(|(name, (_, ver))| (name.as_str(), ver.as_str())),
+        );
+        let bump_summary = if bump_summary.is_empty() {
+            all_tagged_crates.join(", ")
+        } else {
+            bump_summary
+        };
+        // Markers derived from the actually-written paths per REAL crate: a
+        // crate earns one only when its own crate-root CHANGELOG.md was
+        // regenerated, so a shared-root-only write never vouches for member
+        // files the tool did not touch, and one crate's regeneration never
+        // vouches for a same-numbered version of a sibling.
+        let cl_markers = crate::commands::changelog_sync::changelog_provenance_markers(
+            &cwd,
+            &marker_crates,
+            &cl_changed,
+        );
+        git::stage_and_commit_in(
+            &workspace_root,
+            &staged_refs,
+            &crate::commands::changelog_sync::commit_message_with_markers(
+                git::release_bump_subject(&bump_summary, skip_ci_suffix(cfg.skip_ci_on_bump)),
+                &cl_markers,
+            ),
+            false,
+            log,
+        )
+    };
+    super::refuse_writes_over_edits(&workspace_root, opts.dry_run, false, log, |log| {
+        write(false, log)
+    })?;
+    if !opts.dry_run {
+        super::guard_the_writeback(&workspace_root, || write(opts.dry_run, log))?;
 
         // Pre hooks run once per unique tag, after the bump commit and before
         // the group's tags exist — the same point in the lifecycle at which

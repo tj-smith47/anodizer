@@ -455,6 +455,253 @@ mod tests {
         from_cargo + built + cargo_built
     }
 
+    /// Test sources whose bodies stand up a loopback server or build an HTTP
+    /// client in the test process without [`offline_process`], each with the
+    /// exact count of such bodies and why no request leaves the machine. A
+    /// new body in a listed file raises the count and fails until it calls
+    /// [`offline_process`] or the entry is updated with its reason.
+    const IN_PROCESS_UNGUARDED: &[(&str, usize, &str)] = &[
+        (
+            "cli/src/commands/tag/rollback/unwind.rs",
+            1,
+            CONFIGURED_LOOPBACK,
+        ),
+        (
+            "cli/src/commands/release/milestones.rs",
+            5,
+            CONFIGURED_LOOPBACK,
+        ),
+        ("cli/src/commands/promote/tests.rs", 1, CONFIGURED_LOOPBACK),
+        (
+            "cli/src/commands/tag/rollback/tests.rs",
+            4,
+            CONFIGURED_LOOPBACK,
+        ),
+        ("cli/src/commands/release/tests.rs", 3, CONFIGURED_LOOPBACK),
+        ("cli/tests/publish_only.rs", 1, BINARY_STUB),
+        ("cli/tests/preflight_integration.rs", 8, BINARY_STUB),
+        ("cli/tests/tag_rollback_integration.rs", 2, BINARY_STUB),
+        ("core/src/http/tests.rs", 9, HELPER_URL),
+        ("core/src/retry/tests.rs", 29, HELPER_URL),
+        ("core/src/context/tests.rs", 1, CONFIGURED_LOOPBACK),
+        ("core/src/git/tests.rs", 1, CONFIGURED_LOOPBACK),
+        ("stage-announce/src/run.rs", 5, CONFIGURED_LOOPBACK),
+        ("stage-blob/src/publisher.rs", 3, CONFIGURED_LOOPBACK),
+        (
+            "stage-publish/src/schemastore/preflight.rs",
+            1,
+            CONFIGURED_LOOPBACK,
+        ),
+        ("stage-publish/src/uploads.rs", 1, CONFIGURED_LOOPBACK),
+        (
+            "stage-publish/src/chocolatey/package.rs",
+            1,
+            CONFIGURED_LOOPBACK,
+        ),
+        (
+            "stage-publish/src/chocolatey/publisher.rs",
+            1,
+            CONFIGURED_LOOPBACK,
+        ),
+        ("stage-publish/src/iru/tests.rs", 2, CONFIGURED_LOOPBACK),
+        (
+            "stage-publish/src/cargo/publisher_tests.rs",
+            1,
+            CONFIGURED_LOOPBACK,
+        ),
+        (
+            "stage-publish/src/cargo/partial_rollback_tests.rs",
+            1,
+            CONFIGURED_LOOPBACK,
+        ),
+        ("stage-publish/src/cargo/tests.rs", 2, CONFIGURED_LOOPBACK),
+        (
+            "stage-publish/src/artifactory/tests.rs",
+            2,
+            CONFIGURED_LOOPBACK,
+        ),
+        (
+            "stage-publish/src/krew/publisher_tests.rs",
+            2,
+            CONFIGURED_LOOPBACK,
+        ),
+        ("stage-publish/src/krew/tests.rs", 3, CONFIGURED_LOOPBACK),
+        (
+            "stage-publish/src/cloudsmith/publisher_tests.rs",
+            3,
+            CONFIGURED_LOOPBACK,
+        ),
+        (
+            "stage-publish/src/cloudsmith/tests.rs",
+            3,
+            CONFIGURED_LOOPBACK,
+        ),
+        (
+            "stage-publish/src/cloudsmith/preflight_live_tests.rs",
+            1,
+            CONFIGURED_LOOPBACK,
+        ),
+        (
+            "stage-publish/src/homebrew/crate_cask_tests.rs",
+            2,
+            CONFIGURED_LOOPBACK,
+        ),
+        (
+            "stage-publish/src/dockerhub/tests.rs",
+            22,
+            CONFIGURED_LOOPBACK,
+        ),
+        ("stage-publish/src/mcp/tests.rs", 1, CONFIGURED_LOOPBACK),
+        (
+            "stage-publish/src/enterprise_host_tests.rs",
+            1,
+            CONFIGURED_LOOPBACK,
+        ),
+        ("stage-publish/src/pypi/tests.rs", 1, CONFIGURED_LOOPBACK),
+        (
+            "stage-publish/src/chocolatey/publish/tests.rs",
+            8,
+            CONFIGURED_LOOPBACK,
+        ),
+        ("stage-publish/src/npm/tests.rs", 1, CONFIGURED_LOOPBACK),
+        (
+            "stage-publish/src/gemfury/tests.rs",
+            17,
+            CONFIGURED_LOOPBACK,
+        ),
+        (
+            "stage-publish/src/winget/publisher_tests.rs",
+            4,
+            CONFIGURED_LOOPBACK,
+        ),
+        ("stage-release/src/github/client.rs", 1, CONFIGURED_LOOPBACK),
+        (
+            "stage-release/src/github/rate_limit.rs",
+            3,
+            CONFIGURED_LOOPBACK,
+        ),
+        ("stage-release/src/promote.rs", 13, CONFIGURED_LOOPBACK),
+        ("stage-release/src/preflight.rs", 7, CONFIGURED_LOOPBACK),
+        ("stage-release/src/gitea/tests.rs", 1, CONFIGURED_LOOPBACK),
+        ("stage-release/src/gitlab/tests.rs", 5, CONFIGURED_LOOPBACK),
+        (
+            "stage-verify-release/src/content.rs",
+            2,
+            CONFIGURED_LOOPBACK,
+        ),
+        ("stage-verify-release/src/tests.rs", 3, CONFIGURED_LOOPBACK),
+    ];
+
+    /// The request URL is the responder's own 127.0.0.1 address, handed
+    /// straight to the helper under test; no config field or default host
+    /// is read.
+    const HELPER_URL: &str = "the helper is handed the responder's 127.0.0.1 address as its URL";
+    /// The stub the binary run talks to is stood up in the test process;
+    /// the binary itself runs through `network_guard::offline`.
+    const BINARY_STUB: &str = "stands up the loopback stub a binary run reads; the run goes through network_guard::offline";
+    /// The test writes the listener's 127.0.0.1 address into the config
+    /// field or the test hook (`ANODIZER_GITHUB_API_BASE`, a registry hook)
+    /// the code reads; `audit:test-live-host` holds the field.
+    const CONFIGURED_LOOPBACK: &str = "the listener's 127.0.0.1 address is written into the config field or test hook the code reads (audit:test-live-host)";
+
+    /// The function bodies of a source's test code (the whole file for a
+    /// test source, else the text after its production half) that reach a
+    /// loopback forge, listener or responder, or build a reqwest client, and
+    /// never call [`offline_process`].
+    fn unguarded_in_process_requests(path: &std::path::Path, text: &str) -> usize {
+        use crate::test_helpers::test_sources::{
+            cached_regex, function_bodies, is_test_source_path, production_half, without_comments,
+        };
+        let test_code = if is_test_source_path(path) {
+            text
+        } else {
+            &text[production_half(text).len()..]
+        };
+        let reach = cached_regex(
+            r"git_forge::|\bspawn_\w*_listener\s*\(|responder::|reqwest::(?:blocking::)?Client\b|\bClient::builder\s*\(",
+        );
+        function_bodies(&without_comments(test_code))
+            .iter()
+            .filter(|body| {
+                let inner = body.find('{').map_or("", |i| &body[i..]);
+                reach.is_match(inner) && !inner.contains("offline_process(")
+            })
+            .count()
+    }
+
+    /// Every test body that sends requests from the test process (a
+    /// publisher against `git_forge`, a listener, a responder, a reqwest
+    /// client) holds [`offline_process`], or its file is listed in
+    /// `IN_PROCESS_UNGUARDED` with its exact count and reason.
+    #[test]
+    fn every_in_process_request_test_holds_the_guard_or_is_listed() {
+        let mut found = Vec::new();
+        let mut matched = std::collections::BTreeSet::new();
+        for path in crate::test_helpers::test_sources::workspace_sources() {
+            let shown = crate::path_util::slash_display(&path);
+            if shown.contains("/core/src/test_helpers/") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let n = unguarded_in_process_requests(&path, &text);
+            let entry = IN_PROCESS_UNGUARDED
+                .iter()
+                .find(|(suffix, _, _)| shown.ends_with(suffix));
+            match entry {
+                Some((suffix, count, _)) => {
+                    matched.insert(*suffix);
+                    if n != *count {
+                        found.push(format!("{shown}: {n} (listed {count})"));
+                    }
+                }
+                None if n > 0 => found.push(format!("{shown}: {n}")),
+                None => {}
+            }
+        }
+        let stale: Vec<&str> = IN_PROCESS_UNGUARDED
+            .iter()
+            .map(|e| e.0)
+            .filter(|s| !matched.contains(s))
+            .collect();
+        assert!(
+            found.is_empty(),
+            "a test sending requests from its own process without network_guard::offline_process:\n{}",
+            found.join("\n")
+        );
+        assert!(stale.is_empty(), "stale entries: {stale:?}");
+    }
+
+    #[test]
+    fn an_in_process_request_test_without_the_guard_is_found() {
+        let path = std::path::Path::new("crates/x/src/tests.rs");
+        for body in [
+            "fn t() { let forge = crate::test_helpers::git_forge::GitForge::start(); }",
+            "fn t() { let addr = spawn_status_listener(404); }",
+            "fn t() { let r = responder::Responder::start(); }",
+            "fn t() { let c = reqwest::blocking::Client::new(); }",
+            "fn t() { let c = Client::builder().build(); }",
+        ] {
+            assert_eq!(unguarded_in_process_requests(path, body), 1, "{body}");
+            let guarded = body.replacen('{', "{ let _o = offline_process();", 1);
+            assert_eq!(
+                unguarded_in_process_requests(path, &guarded),
+                0,
+                "{guarded}"
+            );
+        }
+        // A helper's own definition is not a use of it.
+        assert_eq!(
+            unguarded_in_process_requests(path, "fn spawn_status_listener(code: u16) {}"),
+            0
+        );
+        // Production code before the inline test module is not read.
+        let prod = std::path::Path::new("crates/x/src/lib.rs");
+        let text = "fn send() { let c = reqwest::Client::new(); }\n#[cfg(test)]\nmod tests {\n    fn t() { let c = reqwest::Client::new(); }\n}\n";
+        assert_eq!(unguarded_in_process_requests(prod, text), 1);
+    }
+
     /// Every test that runs a workspace binary runs it through [`offline`],
     /// so a request to a host other than loopback fails the test instead of
     /// leaving the machine.

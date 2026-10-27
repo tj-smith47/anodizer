@@ -792,14 +792,17 @@ pub enum Commands {
         exact: bool,
         #[arg(
             long,
-            help = "Proceed even if the working tree has uncommitted changes"
+            help = "Proceed even if the working tree has uncommitted changes; with --commit, a file the bump writes must still have none"
         )]
         allow_dirty: bool,
         #[arg(long, short = 'y', help = "Skip confirmation prompt")]
         yes: bool,
         #[arg(long, help = "Print the plan without editing any files")]
         dry_run: bool,
-        #[arg(long, help = "Stage edits and create a single commit")]
+        #[arg(
+            long,
+            help = "Stage edits and create a single commit; without it the rewritten manifests and the refreshed Cargo.lock are left for you to commit"
+        )]
         commit: bool,
         #[arg(
             long = "changelog",

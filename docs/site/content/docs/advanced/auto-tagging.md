@@ -54,6 +54,39 @@ are tagged together and never drift from the manifest. See
 [Version Files](@/docs/general/version-files.md) for enrollment and the
 `anodizer check version-files` CI guard.
 
+### Uncommitted edits in a file the bump writes
+
+Before the version writeback writes anything, `anodizer tag` and
+`anodizer bump --commit` check every file it would write: the manifests, the
+`Cargo.lock`, the enrolled `version_files` and the changelog. When one of
+them holds uncommitted changes, the bump commit would carry them, so the run
+stops, writes nothing and names each file with the state git reports for it
+(`staged`, `unstaged`, `staged and unstaged`, or `unmerged: a merge
+conflict`):
+
+```text
+       Error the version writeback would write over uncommitted changes, so nothing was written: Cargo.toml (unstaged); commit or stash them, then run again
+```
+
+A dry run (`anodizer tag --dry-run`, `anodizer bump --commit --dry-run`)
+warns with the same text, goes on with the preview, and repeats the warning
+as it ends:
+
+```text
+     Warning would stop: the version writeback would write over uncommitted changes, so nothing was written: Cargo.toml (unstaged); commit or stash them, then run again
+```
+
+`bump --allow-dirty` lets the run start on a dirty tree, but it does not
+cover a file the bump commit would write, and the refusal says so:
+
+```text
+       Error the version writeback would write over uncommitted changes, so nothing was written: Cargo.toml (staged and unstaged); commit or stash them, then run again (`--allow-dirty` does not cover a file the writeback writes)
+```
+
+`anodizer bump` without `--commit` makes no commit, so it is not refused: it
+rewrites the manifests, refreshes `Cargo.lock`, and leaves both modified for
+you to commit with your own edits.
+
 ### Refreshing `CHANGELOG.md` (`--changelog`)
 
 Pass `--changelog` and the same bump commit also prepends a new

@@ -294,21 +294,21 @@ pub(crate) fn bump_repo_level(
         Ok(Some(_)) => {}
     }
 
-    super::guard_the_writeback(root, || {
+    let body = |dry_run: bool, log: &StageLogger| -> Result<()> {
         anodizer_stage_build::version_sync::sync_version(
             root,
             bump.manifest_dir,
             bump.new_version,
-            bump.dry_run,
+            dry_run,
             log,
         )?;
 
         let mut changed: Vec<String> = Vec::new();
         if let Some(old) = git::version_from_tag(bump.old_tag) {
             let plan = version_files_plan(bump.files, &old, bump.new_version, bump.project_name)?;
-            changed = rewrite_and_stage_version_files(root, &plan, bump.dry_run, log)?;
+            changed = rewrite_and_stage_version_files(root, &plan, dry_run, log)?;
         }
-        if bump.dry_run {
+        if dry_run {
             return Ok(());
         }
 
@@ -334,7 +334,12 @@ pub(crate) fn bump_repo_level(
             log,
         )?;
         Ok(())
-    })
+    };
+    super::refuse_writes_over_edits(root, bump.dry_run, false, log, |log| body(false, log))?;
+    if bump.dry_run {
+        return body(true, log);
+    }
+    super::guard_the_writeback(root, || body(false, log))
 }
 
 /// The plan for a bump where every enrolled owner shares one `old` → `new` —

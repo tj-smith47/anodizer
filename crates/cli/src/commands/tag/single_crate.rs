@@ -123,7 +123,7 @@ pub(crate) fn commit_single_crate_bump(
         dry_run,
         skip_ci_suffix,
     } = *bump;
-    guard_the_writeback(root, || {
+    let body = |dry_run: bool, log: &StageLogger| -> Result<()> {
         let (crate_name, dep_modified) =
             sync_single_crate_manifests(root, path, new_version, dry_run, log)?;
 
@@ -220,5 +220,10 @@ pub(crate) fn commit_single_crate_bump(
             log,
         )?;
         Ok(())
-    })
+    };
+    refuse_writes_over_edits(root, dry_run, false, log, |log| body(false, log))?;
+    if dry_run {
+        return body(true, log);
+    }
+    guard_the_writeback(root, || body(false, log))
 }

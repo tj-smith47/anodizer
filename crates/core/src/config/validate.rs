@@ -731,16 +731,15 @@ pub fn validate_changelog_groups_depth(config: &Config) -> Result<(), String> {
 
 /// Validate `changelog.paths[]` syntax.
 ///
-/// Path patterns are passed straight to `git log -- <path>` (or the
-/// per-SCM equivalent). Two patterns are always wrong:
-/// - Leading `/` — git pathspec treats this as anchored-to-CWD which is
-///   almost never what the user wrote and produces empty changelogs.
+/// Each entry is a glob matched against the repository-relative paths a
+/// commit touched, after git has read the crate's own directories. Two
+/// patterns are always wrong:
+/// - Leading `/` — a touched path never starts with `/`, so the entry
+///   matches nothing and produces empty changelogs.
 /// - Empty string — silently matches everything; rejected so a typo
 ///   doesn't disable filtering.
 ///
-/// Globs containing `**` are accepted (git accepts them) but the docs
-/// note their semantics differ from gitignore; that's a docs concern,
-/// not a hard error.
+/// Globs containing `**` are accepted.
 pub fn validate_changelog_paths(config: &Config) -> Result<(), String> {
     let check = |location: &str, cfg: &ChangelogConfig| -> Result<(), String> {
         let Some(ref paths) = cfg.paths else {
@@ -757,7 +756,7 @@ pub fn validate_changelog_paths(config: &Config) -> Result<(), String> {
             if p.starts_with('/') {
                 return Err(format!(
                     "{location}: changelog.paths[{idx}] = {:?} starts with '/'; \
-                     git pathspec is repo-root-relative — write {:?} instead",
+                     the paths it matches are repository-relative — write {:?} instead",
                     p,
                     p.trim_start_matches('/')
                 ));

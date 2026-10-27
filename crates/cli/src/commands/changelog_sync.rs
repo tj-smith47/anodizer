@@ -252,7 +252,11 @@ fn persist_update(
                 ));
                 return Ok(());
             }
-            if let Some(parent) = update.file_path.parent() {
+            // A plan pass of the writeback creates nothing, so it names the
+            // files without making their directories.
+            if !anodizer_core::git::planning()
+                && let Some(parent) = update.file_path.parent()
+            {
                 std::fs::create_dir_all(parent).with_context(|| {
                     format!(
                         "failed to create {}",

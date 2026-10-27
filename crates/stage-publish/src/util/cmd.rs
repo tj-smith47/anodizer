@@ -48,16 +48,19 @@ pub(crate) fn run_git_in_envs(
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    let output = cmd
-        .recorded_output()
-        .with_context(|| format!("{label}: failed to run git {}", args.join(" ")))?;
+    let output = cmd.recorded_output().with_context(|| {
+        format!(
+            "{label}: failed to run git {}",
+            anodizer_core::git::shown_git_args(args)
+        )
+    })?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr));
+        let stdout = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stdout));
         anyhow::bail!(
             "{}: git {} failed ({})\nstderr: {}\nstdout: {}",
             label,
-            args.join(" "),
+            anodizer_core::git::shown_git_args(args),
             anodizer_core::text::exit_text(output.status.code()),
             stderr,
             stdout
@@ -105,14 +108,14 @@ fn run_bounded(
 ) -> Result<()> {
     let program = cmd.get_program().to_string_lossy().into_owned();
     let output = run_capture_timeout(cmd, log, label, timeout).with_context(|| {
-        let joined = redact_str(&args.join(" "), secret);
+        let joined = redact_str(&anodizer_core::git::shown_git_args(args), secret);
         format!("{label}: failed to run {program} {joined}")
     })?;
     if !output.status.success() {
         let output = redact_output_token(output, secret);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let joined = redact_str(&args.join(" "), secret);
+        let stderr = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr));
+        let stdout = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stdout));
+        let joined = redact_str(&anodizer_core::git::shown_git_args(args), secret);
         anyhow::bail!(
             "{}: {} {} failed ({})\nstderr: {}\nstdout: {}",
             label,
@@ -144,14 +147,14 @@ pub(crate) fn run_git_in_redacted(
         .args(args)
         .recorded_output()
         .with_context(|| {
-            let joined = redact_str(&args.join(" "), secret);
+            let joined = redact_str(&anodizer_core::git::shown_git_args(args), secret);
             format!("{label}: failed to run git {joined}")
         })?;
     if !output.status.success() {
         let output = redact_output_token(output, secret);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let joined = redact_str(&args.join(" "), secret);
+        let stderr = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr));
+        let stdout = anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stdout));
+        let joined = redact_str(&anodizer_core::git::shown_git_args(args), secret);
         anyhow::bail!(
             "{}: git {} failed ({})\nstderr: {}\nstdout: {}",
             label,

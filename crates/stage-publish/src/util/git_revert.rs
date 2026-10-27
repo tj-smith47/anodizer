@@ -259,7 +259,7 @@ fn git_succeeds(repo_path: &Path, args: &[&str]) -> Result<bool> {
         .with_context(|| {
             format!(
                 "git_revert: git {} in {}",
-                args.join(" "),
+                anodizer_core::git::shown_git_args(args),
                 anodizer_core::path_util::display_path(repo_path)
             )
         })?;
@@ -274,17 +274,17 @@ fn git_stdout(repo_path: &Path, args: &[&str]) -> Result<String> {
         .with_context(|| {
             format!(
                 "git_revert: git {} in {}",
-                args.join(" "),
+                anodizer_core::git::shown_git_args(args),
                 anodizer_core::path_util::display_path(repo_path)
             )
         })?;
     if !output.status.success() {
         anyhow::bail!(
             "git_revert: git {} failed in {} ({})\nstderr: {}",
-            args.join(" "),
+            anodizer_core::git::shown_git_args(args),
             anodizer_core::path_util::display_path(repo_path),
             anodizer_core::text::exit_text(output.status.code()),
-            String::from_utf8_lossy(&output.stderr),
+            anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr)),
         );
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -360,7 +360,7 @@ fn revert_commit_in(path: &Path, commit: &str, source_root: &Path) -> Result<()>
             "git_revert: git revert {commit} failed in {} ({})\nstderr: {}",
             anodizer_core::path_util::display_path(path),
             anodizer_core::text::exit_text(output.status.code()),
-            String::from_utf8_lossy(&output.stderr),
+            anodizer_core::git::shown_git_text(&String::from_utf8_lossy(&output.stderr)),
         );
     }
     Ok(())

@@ -31,7 +31,9 @@ pub const WORKSPACE_MANIFESTS: &[&str] = &["Cargo.toml", "Cargo.lock"];
 /// The resolved commit path-scope for one changelog track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangelogScope {
-    /// Directory / manifest pathspecs to pass to `git log -- <dirs>`. An empty
+    /// Directories and manifests to pass to `git log -- <dirs>`, each as a
+    /// literal pathspec (`git::literal_pathspec`), so a directory named
+    /// `tools/[a]` never matches `tools/a`. An empty
     /// vec means "whole repo" (no `--` path filter): the aggregate of a repo
     /// with no declared crate directories and no monorepo dir.
     pub dirs: Vec<String>,
@@ -47,8 +49,9 @@ pub struct ChangelogScope {
 }
 
 impl ChangelogScope {
-    /// The git pathspec form of [`Self::dirs`] for `git log -- <dirs>`.
-    /// Returns an empty slice for the whole-repo aggregate.
+    /// The paths of [`Self::dirs`] for `git log -- <dirs>`; each reader
+    /// hands them to git through `git::literal_pathspec`. Returns an empty
+    /// slice for the whole-repo aggregate.
     pub fn pathspecs(&self) -> &[String] {
         &self.dirs
     }

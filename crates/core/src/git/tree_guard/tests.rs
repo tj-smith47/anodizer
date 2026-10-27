@@ -328,6 +328,32 @@ fn call_span(text: &str, open: usize) -> (usize, usize) {
     (open + 1, text.len())
 }
 
+/// The body of a closure bound by `let <name> = |…| … { … }` in `text`,
+/// from after its opening brace to its closing one.
+fn local_closure_span(text: &str, name: &str) -> Option<(usize, usize)> {
+    use crate::test_helpers::test_sources::cached_regex;
+    let bind = cached_regex(format!(
+        r"\blet\s+(?:mut\s+)?{}\s*(?::[^=]*)?=\s*(?:move\s*)?\|",
+        regex::escape(name)
+    ));
+    let m = bind.find(text)?;
+    let open = m.end() + text[m.end()..].find('{')?;
+    let mut depth = 0usize;
+    for (i, c) in text[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((open + 1, open + i));
+                }
+            }
+            _ => {}
+        }
+    }
+    Some((open + 1, text.len()))
+}
+
 /// Whether the write at `at` sits in the closure of a `write_recorded_with(`
 /// call and writes the path the closure is handed.
 fn inside_recorded_write(text: &str, at: usize) -> bool {
@@ -428,6 +454,7 @@ fn writeback_scan(
         }
     }
     let mut seen: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_closures: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut scan = WritebackScan {
         bare: Vec::new(),
         stale: Vec::new(),
@@ -467,6 +494,14 @@ fn writeback_scan(
         }
         for c in call.captures_iter(&code[from..]) {
             let name = &c[1];
+            // A closure bound in the same body shadows a function of its
+            // name; its body is read as part of the writeback.
+            if let Some(span) = local_closure_span(&b.text, name) {
+                if seen_closures.insert((k, span.0)) {
+                    queue.push((k, span.0, span.1));
+                }
+                continue;
+            }
             for (j, callee) in bodies.iter().enumerate() {
                 let reaches = callee.krate == b.krate || b.names_crates.contains(&callee.krate);
                 let guard_own = callee.path.ends_with("core/src/git/tree_guard.rs")
@@ -612,6 +647,29 @@ fn the_writeback_scan_follows_the_guarded_closure_and_tells_a_recorded_write_fro
         "fn helper() {}",
     );
     assert_eq!(scan.bare, ["cli/src/a.rs run"]);
+    // A closure bound in the body and called from the guard is read in
+    // place of a function of the same name.
+    for (closure, bare) in [
+        ("std::fs::write(&p, b)?;", true),
+        ("git::write_recorded(&p, b)?;", false),
+    ] {
+        let run = format!(
+            "fn run() {{ let write = |log: &L| -> Result<()> {{ {closure} Ok(()) }}; guard_the_writeback(root, || write(log))?; }}"
+        );
+        let scan = writeback_scan(
+            &[
+                source("cli/src/a.rs", "", &[&run]),
+                source(
+                    "cli/src/b.rs",
+                    "",
+                    &["fn write(p: &Path) { std::fs::write(p, b)?; }"],
+                ),
+            ],
+            &[],
+        );
+        let want: &[&str] = if bare { &["cli/src/a.rs run"] } else { &[] };
+        assert_eq!(scan.bare, want, "{closure}");
+    }
     let scan = writeback_scan(
         &[
             source("cli/src/a.rs", "", &[root]),
@@ -629,4 +687,140 @@ fn the_writeback_scan_follows_the_guarded_closure_and_tells_a_recorded_write_fro
         &[("cli/src/b.rs", "helper", "a reason")],
     );
     assert_eq!(scan.stale, ["cli/src/b.rs helper"]);
+}
+
+#[test]
+fn every_porcelain_code_reads_as_its_edit_state() {
+    use EditState::*;
+    let table: &[(&str, Option<EditState>)] = &[
+        (" M", Some(Unstaged)),
+        (" T", Some(Unstaged)),
+        (" D", Some(Unstaged)),
+        (" R", Some(Unstaged)),
+        (" C", Some(Unstaged)),
+        ("M ", Some(Staged)),
+        ("T ", Some(Staged)),
+        ("D ", Some(Staged)),
+        ("R ", Some(Staged)),
+        ("C ", Some(Staged)),
+        ("MM", Some(StagedAndUnstaged)),
+        ("MT", Some(StagedAndUnstaged)),
+        ("MD", Some(StagedAndUnstaged)),
+        ("TM", Some(StagedAndUnstaged)),
+        ("TT", Some(StagedAndUnstaged)),
+        ("TD", Some(StagedAndUnstaged)),
+        ("RM", Some(StagedAndUnstaged)),
+        ("RT", Some(StagedAndUnstaged)),
+        ("RD", Some(StagedAndUnstaged)),
+        ("CM", Some(StagedAndUnstaged)),
+        ("CT", Some(StagedAndUnstaged)),
+        ("CD", Some(StagedAndUnstaged)),
+        ("DD", Some(Unmerged)),
+        ("AU", Some(Unmerged)),
+        ("UD", Some(Unmerged)),
+        ("UA", Some(Unmerged)),
+        ("DU", Some(Unmerged)),
+        ("AA", Some(Unmerged)),
+        ("UU", Some(Unmerged)),
+        ("A ", None),
+        ("AM", None),
+        ("AT", None),
+        ("AD", None),
+        (" A", None),
+        ("??", None),
+        ("!!", None),
+        ("  ", None),
+        ("", None),
+    ];
+    for (code, want) in table {
+        assert_eq!(EditState::from_porcelain(code), *want, "code {code:?}");
+    }
+}
+
+#[test]
+#[serial(tree_guard)]
+fn a_plan_pass_writes_nothing_and_names_each_edited_file_with_its_state() {
+    let tmp = repo();
+    let dir = tmp.path();
+    std::fs::write(dir.join("c.txt"), "c0\n").unwrap();
+    git_test_ok(dir, &["add", "c.txt"]);
+    git_test_ok(dir, &["commit", "-q", "-m", "c"]);
+    std::fs::write(dir.join("a.txt"), "unstaged edit\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "staged edit\n").unwrap();
+    git_test_ok(dir, &["add", "b.txt"]);
+    std::fs::write(dir.join("c.txt"), "staged\n").unwrap();
+    git_test_ok(dir, &["add", "c.txt"]);
+    std::fs::write(dir.join("c.txt"), "and unstaged\n").unwrap();
+    let index_before = git_test_stdout(dir, &["ls-files", "-s"]);
+    let (result, edits) = TreeGuard::plan(dir, || -> anyhow::Result<()> {
+        assert!(planning());
+        for f in ["a.txt", "b.txt", "c.txt", "new.txt"] {
+            write_recorded(&dir.join(f), "bumped\n")?;
+        }
+        Ok(())
+    });
+    result.unwrap();
+    assert!(!planning());
+    assert_eq!(read(&dir.join("a.txt")), "unstaged edit\n");
+    assert_eq!(read(&dir.join("b.txt")), "staged edit\n");
+    assert_eq!(read(&dir.join("c.txt")), "and unstaged\n");
+    assert!(!dir.join("new.txt").exists());
+    assert_eq!(git_test_stdout(dir, &["ls-files", "-s"]), index_before);
+    let abs = |f: &str| std::path::absolute(dir.join(f)).unwrap();
+    assert_eq!(
+        edits,
+        vec![
+            (abs("a.txt"), EditState::Unstaged),
+            (abs("b.txt"), EditState::Staged),
+            (abs("c.txt"), EditState::StagedAndUnstaged),
+        ]
+    );
+    let refusal = uncommitted_edits_refusal(&edits).unwrap();
+    let shown = |f: &str| crate::path_util::display_resolved(&abs(f));
+    assert_eq!(
+        refusal,
+        format!(
+            "the version writeback would write over uncommitted changes, so nothing was written: {} (unstaged), {} (staged), {} (staged and unstaged); commit or stash them, then run again",
+            shown("a.txt"),
+            shown("b.txt"),
+            shown("c.txt")
+        )
+    );
+    assert_eq!(uncommitted_edits_refusal(&[]), None);
+}
+
+#[test]
+#[serial(tree_guard)]
+fn a_path_left_unmerged_by_a_merge_is_an_edit_whatever_its_code() {
+    let tmp = repo();
+    let dir = tmp.path();
+    git_test_ok(dir, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(dir.join("a.txt"), "side\n").unwrap();
+    std::fs::write(dir.join("both.txt"), "side\n").unwrap();
+    git_test_ok(dir, &["add", "a.txt", "both.txt"]);
+    git_test_ok(dir, &["commit", "-q", "-m", "side"]);
+    git_test_ok(dir, &["checkout", "-q", "master"]);
+    std::fs::write(dir.join("a.txt"), "master\n").unwrap();
+    std::fs::write(dir.join("both.txt"), "master\n").unwrap();
+    git_test_ok(dir, &["add", "a.txt", "both.txt"]);
+    git_test_ok(dir, &["commit", "-q", "-m", "master"]);
+    // The merge stops on both conflicts: a.txt is UU and both.txt AA.
+    let merge = crate::test_helpers::spawn::git_test_output(dir, &["merge", "-q", "side"]);
+    assert!(!merge.status.success());
+    let status = git_test_stdout(dir, &["status", "--porcelain"]);
+    assert!(status.contains("UU a.txt"), "{status}");
+    assert!(status.contains("AA both.txt"), "{status}");
+    let (result, edits) = TreeGuard::plan(dir, || -> anyhow::Result<()> {
+        write_recorded(&dir.join("a.txt"), "bumped\n")?;
+        write_recorded(&dir.join("both.txt"), "bumped\n")?;
+        Ok(())
+    });
+    result.unwrap();
+    let states: Vec<EditState> = edits.iter().map(|(_, s)| *s).collect();
+    assert_eq!(states, vec![EditState::Unmerged, EditState::Unmerged]);
+    assert!(
+        uncommitted_edits_refusal(&edits)
+            .unwrap()
+            .contains("both.txt (unmerged: a merge conflict)")
+    );
 }

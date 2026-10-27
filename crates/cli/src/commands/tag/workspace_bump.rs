@@ -122,47 +122,12 @@ pub(crate) fn apply_workspace_bump(
         root_crate_names: Vec::new(),
     };
 
-    if dry_run {
-        log.status(&format!(
-            "(dry-run) would bump {} → {}",
-            anodizer_core::text::count_noun(
-                rows.iter().filter(|r| r.level != BumpLevel::Skip).count(),
-                "workspace crate",
-                "workspace crates"
-            ),
-            new_version
-        ));
-        if let Some(old) = vf.old {
-            let plan = shared_version_files_plan(vf.units, old, new_version)?;
-            rewrite_and_stage_version_files(workspace_root, &plan, true, log)?;
+    // A plan pass runs the writes with `dry_run` false: every file write in
+    // it goes through the writeback guard, which records and writes nothing.
+    let write = |dry_run: bool, log: &StageLogger| -> Result<bool> {
+        if dry_run {
+            return Ok(false);
         }
-        render_and_stage_changelogs(
-            workspace_root,
-            &per_crate_targets,
-            &per_crate_routing,
-            true,
-            log,
-        )?;
-        render_and_stage_changelogs(
-            workspace_root,
-            &root_aggregate_target,
-            &root_routing,
-            true,
-            log,
-        )?;
-        // Preview exactly the heals the real run will make: every member
-        // resolves to the version this bump writes, and the minimums
-        // `apply_plan`'s propagation owns are left to it in both modes.
-        let bumped: std::collections::BTreeMap<String, String> = rows
-            .iter()
-            .filter(|r| r.level != BumpLevel::Skip)
-            .map(|r| (r.crate_name.clone(), r.next.clone()))
-            .collect();
-        heal_dep_minimums(workspace_root, Propagated::EveryTable(&bumped), true, log)?;
-        return Ok(false);
-    }
-
-    super::guard_the_writeback(workspace_root, || {
         // `apply_plan` heals every minimum in this workspace as the last step of its
         // dep-spec propagation, so the real path needs no separate sweep.
         apply_plan(workspace_root, &rows, false, log)?;
@@ -256,7 +221,49 @@ pub(crate) fn apply_workspace_bump(
             false,
             log,
         )
-    })?;
+    };
+    super::refuse_writes_over_edits(workspace_root, dry_run, false, log, |log| write(false, log))?;
+    if dry_run {
+        log.status(&format!(
+            "(dry-run) would bump {} → {}",
+            anodizer_core::text::count_noun(
+                rows.iter().filter(|r| r.level != BumpLevel::Skip).count(),
+                "workspace crate",
+                "workspace crates"
+            ),
+            new_version
+        ));
+        if let Some(old) = vf.old {
+            let plan = shared_version_files_plan(vf.units, old, new_version)?;
+            rewrite_and_stage_version_files(workspace_root, &plan, true, log)?;
+        }
+        render_and_stage_changelogs(
+            workspace_root,
+            &per_crate_targets,
+            &per_crate_routing,
+            true,
+            log,
+        )?;
+        render_and_stage_changelogs(
+            workspace_root,
+            &root_aggregate_target,
+            &root_routing,
+            true,
+            log,
+        )?;
+        // Preview exactly the heals the real run will make: every member
+        // resolves to the version this bump writes, and the minimums
+        // `apply_plan`'s propagation owns are left to it in both modes.
+        let bumped: std::collections::BTreeMap<String, String> = rows
+            .iter()
+            .filter(|r| r.level != BumpLevel::Skip)
+            .map(|r| (r.crate_name.clone(), r.next.clone()))
+            .collect();
+        heal_dep_minimums(workspace_root, Propagated::EveryTable(&bumped), true, log)?;
+        return Ok(false);
+    }
+
+    super::guard_the_writeback(workspace_root, || write(dry_run, log))?;
 
     log.status(&format!(
         "bumped {} → {}",

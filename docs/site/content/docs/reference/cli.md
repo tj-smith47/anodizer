@@ -335,10 +335,10 @@ Bump crate versions (Conventional Commits → semver level)
 | `--exclude` | — | — | Exclude a crate from --workspace (repeatable) |
 | `--pre` | — | — | Append a prerelease identifier (e.g. rc.1) |
 | `--exact` | — | — | Do not rewrite dependents' [dependencies] version specs |
-| `--allow-dirty` | — | — | Proceed even if the working tree has uncommitted changes |
+| `--allow-dirty` | — | — | Proceed even if the working tree has uncommitted changes; with --commit, a file the bump writes must still have none |
 | `--yes` | `-y` | — | Skip confirmation prompt |
 | `--dry-run` | — | — | Print the plan without editing any files |
-| `--commit` | — | — | Stage edits and create a single commit |
+| `--commit` | — | — | Stage edits and create a single commit; without it the rewritten manifests and the refreshed Cargo.lock are left for you to commit |
 | `--changelog` | — | — | Refresh CHANGELOG.md in the bump commit (requires --commit and a `changelog:` config block) |
 | `--sign` | — | — | GPG-sign the commit (requires --commit) |
 | `--commit-message` | — | — | Override the default commit message template |

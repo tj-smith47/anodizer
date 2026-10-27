@@ -462,7 +462,7 @@ pub(crate) fn commit_and_push_with_opts(
     if !head.status.success() {
         anyhow::bail!(
             "{label}: git rev-parse HEAD after push failed: {}",
-            String::from_utf8_lossy(&head.stderr).trim()
+            anodizer_core::git::shown_git_text(String::from_utf8_lossy(&head.stderr).trim())
         );
     }
     Ok(CommitOutcome::Pushed {

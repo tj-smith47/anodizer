@@ -45,6 +45,7 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
     // The changelog heading reads the source date, so a malformed value stops
     // the run before any manifest is written.
     anodizer_core::sde::ambient_epoch_with_env(&anodizer_core::env_source::ProcessEnvSource)?;
+    crate::commands::tag::take_dry_run_stops();
     let log = StageLogger::new(
         "bump",
         Verbosity::from_flags(opts.quiet, opts.verbose, opts.debug),
@@ -129,7 +130,41 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
 
     plan::render_text_table(&rows);
 
+    // A plan pass runs the writes with `dry_run` false: every file write in
+    // it goes through the writeback guard, which records and writes nothing.
+    let write = |dry_run: bool, log: &StageLogger| -> Result<()> {
+        if dry_run {
+            return Ok(());
+        }
+        let dep_edits = cargo_edit::apply_plan(&workspace_root, &rows, opts.exact, log)?;
+        let lockfiles = refresh_cargo_locks(&workspace_root, &rows, log)?;
+        if opts.commit {
+            commit_plan(
+                &workspace_root,
+                &rows,
+                &dep_edits,
+                &lockfiles,
+                &opts,
+                bump_config.as_ref(),
+                bump_workspace.as_ref(),
+                log,
+            )?;
+        }
+        Ok(())
+    };
+    // Without `--commit` the operator commits the rewritten files with
+    // their own edits, so only a bump commit is refused over them.
+    if opts.commit {
+        crate::commands::tag::refuse_writes_over_edits(
+            &workspace_root,
+            opts.dry_run,
+            opts.allow_dirty,
+            &log,
+            |log| write(false, log),
+        )?;
+    }
     if opts.dry_run {
+        crate::commands::tag::repeat_dry_run_stops(&log);
         return Ok(());
     }
 
@@ -146,23 +181,7 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
         }
     }
 
-    crate::commands::tag::guard_the_writeback(&workspace_root, || {
-        let dep_edits = cargo_edit::apply_plan(&workspace_root, &rows, opts.exact, &log)?;
-        let lockfiles = refresh_cargo_locks(&workspace_root, &rows, &log)?;
-        if opts.commit {
-            commit_plan(
-                &workspace_root,
-                &rows,
-                &dep_edits,
-                &lockfiles,
-                &opts,
-                bump_config.as_ref(),
-                bump_workspace.as_ref(),
-                &log,
-            )?;
-        }
-        Ok(())
-    })?;
+    crate::commands::tag::guard_the_writeback(&workspace_root, || write(opts.dry_run, &log))?;
 
     log.status(&format!(
         "bumped {}",

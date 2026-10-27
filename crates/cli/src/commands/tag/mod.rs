@@ -277,6 +277,11 @@ pub(crate) fn refresh_cargo_lock(
     }
     let shown = anodizer_core::path_util::display_resolved(&lockfile);
     git::record_before_write(&lockfile)?;
+    if git::planning() {
+        return Ok(Some(anodizer_core::path_util::display_under_root(
+            root, &lockfile,
+        )));
+    }
     match anodizer_core::cargo_lock::cargo_update_workspace(&lock_dir) {
         Ok(Ok(())) => {}
         Ok(Err(message)) => bail!(
@@ -313,6 +318,60 @@ pub(crate) fn refresh_cargo_lock(
 /// records nothing and puts nothing back.
 pub(crate) fn guard_the_writeback<T>(root: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
     git::TreeGuard::take(root).on_error(write)
+}
+
+thread_local! {
+    /// The refusals a dry run warned about, repeated as the command ends.
+    static DRY_RUN_STOPS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Before a version writeback writes anything, refuse it when it would
+/// write over the operator's uncommitted changes, naming each file and
+/// whether its change is staged, unstaged or unmerged.
+///
+/// `write` is the real writeback; it is run once as a plan pass
+/// ([`git::TreeGuard::plan`]), which records every file it would write and
+/// writes none, runs no `cargo update` and commits nothing, with its output
+/// silenced. An error of the plan pass is left to the real run, which meets
+/// it again. A real run (`dry_run` false) stops with the refusal; a dry run
+/// warns `would stop: <refusal>` and repeats it as the command ends
+/// ([`repeat_dry_run_stops`]). `dirty_flag` (a `bump` run given
+/// `--allow-dirty`) adds that the flag does not cover such a file.
+pub(crate) fn refuse_writes_over_edits<T>(
+    root: &Path,
+    dry_run: bool,
+    dirty_flag: bool,
+    log: &StageLogger,
+    mut write: impl FnMut(&StageLogger) -> Result<T>,
+) -> Result<()> {
+    let quiet = StageLogger::new("writeback plan", anodizer_core::log::Verbosity::Quiet);
+    let (_, edits) = git::TreeGuard::plan(root, || write(&quiet));
+    let Some(mut refusal) = git::uncommitted_edits_refusal(&edits) else {
+        return Ok(());
+    };
+    if dirty_flag {
+        refusal.push_str(" (`--allow-dirty` does not cover a file the writeback writes)");
+    }
+    if dry_run {
+        let line = format!("would stop: {refusal}");
+        log.warn(&line);
+        DRY_RUN_STOPS.with(|s| s.borrow_mut().push(line));
+        return Ok(());
+    }
+    Err(anodizer_core::error_class::deterministic_msg(refusal))
+}
+
+/// Repeat, as the command ends, each refusal its dry run warned about, so
+/// it is not lost above the preview; clears them.
+pub(crate) fn repeat_dry_run_stops(log: &StageLogger) {
+    for line in take_dry_run_stops() {
+        log.warn(&line);
+    }
+}
+
+/// The refusals a dry run warned about so far on this thread; clears them.
+pub(crate) fn take_dry_run_stops() -> Vec<String> {
+    DRY_RUN_STOPS.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
 
 /// `[skip ci]` suffix appended to a bump-commit subject, or empty when

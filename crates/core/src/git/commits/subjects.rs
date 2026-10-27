@@ -100,7 +100,7 @@ pub fn changelog_regenerated_recorded_in(
         .recorded_output()
         .context("failed to invoke git log for the changelog provenance marker")?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = crate::git::shown_git_text(&String::from_utf8_lossy(&out.stderr));
         // A repo with no commits yet trivially records no marker.
         if stderr.contains("does not have any commits yet") {
             return Ok(false);

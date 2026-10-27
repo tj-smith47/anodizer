@@ -20,6 +20,8 @@ mod tree_guard;
 pub mod worktree;
 
 #[cfg(test)]
+mod pathspec_tests;
+#[cfg(test)]
 mod tests;
 
 pub use commits::{
@@ -99,8 +101,9 @@ pub use tags::{
     tag_in_family, tag_in_family_excluding_siblings, tag_points_at_head_in, tag_position_in,
 };
 pub use tree_guard::{
-    PutBack, TreeGuard, put_back_open_writebacks, record_before_write,
-    recorded_over_uncommitted_edits, write_recorded, write_recorded_with,
+    EditState, PutBack, TreeGuard, planning, put_back_open_writebacks, record_before_write,
+    recorded_over_uncommitted_edits, uncommitted_edits_refusal, write_recorded,
+    write_recorded_with,
 };
 pub use worktree::Worktree;
 
@@ -188,8 +191,41 @@ pub fn literal_pathspec(path: impl AsRef<str>) -> String {
     if path.is_empty() {
         return String::new();
     }
-    format!(":(literal){path}")
+    format!("{LITERAL_MAGIC}{path}")
 }
+
+/// `args` as a message shows a git command: each argument as the operator
+/// wrote the path, without the `:(literal)` prefix [`literal_pathspec`]
+/// puts on it.
+///
+/// ```
+/// let spec = anodizer_core::git::literal_pathspec("Cargo.toml");
+/// assert_eq!(anodizer_core::git::shown_git_args(&["add", "--", &spec]), "add -- Cargo.toml");
+/// ```
+pub fn shown_git_args(args: &[&str]) -> String {
+    args.iter()
+        .map(|a| a.strip_prefix(LITERAL_MAGIC).unwrap_or(a))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Text git wrote (its stderr or stdout) as a message shows it: git
+/// quotes a pathspec it could not match as it was handed, so the
+/// `:(literal)` prefix [`literal_pathspec`] puts on a path is taken out.
+///
+/// ```
+/// let err = "fatal: pathspec ':(literal)crates/[a]' did not match any files";
+/// assert_eq!(
+///     anodizer_core::git::shown_git_text(err),
+///     "fatal: pathspec 'crates/[a]' did not match any files"
+/// );
+/// ```
+pub fn shown_git_text(text: &str) -> String {
+    text.replace(LITERAL_MAGIC, "")
+}
+
+/// The pathspec magic that makes git read a path as written.
+const LITERAL_MAGIC: &str = ":(literal)";
 
 /// [`git_command`] with its working directory set to `dir`.
 ///
@@ -256,7 +292,7 @@ fn git_capture_limited(
             crate::run::run_capture_timeout(
                 &mut cmd,
                 &quiet,
-                &format!("git {}", args.join(" ")),
+                &format!("git {}", shown_git_args(args)),
                 limit,
             )
         }
@@ -281,18 +317,18 @@ fn git_capture_limited(
 pub(crate) fn git_output_in(cwd: &Path, args: &[&str]) -> Result<String> {
     let output = git_capture_in(cwd, args)?;
     if !output.status.success() {
-        let stderr_raw = String::from_utf8_lossy(&output.stderr);
+        let stderr_raw = shown_git_text(&String::from_utf8_lossy(&output.stderr));
         let stderr_trim = stderr_raw.trim();
         // Some git failure paths print only on stdout (notably `git commit`
         // with "nothing to commit, working tree clean"). When stderr is
         // empty, fall back to stdout so the bail message is diagnostic
         // instead of `failed: ` with no further detail.
         let detail = if stderr_trim.is_empty() {
-            String::from_utf8_lossy(&output.stdout).trim().to_string()
+            shown_git_text(String::from_utf8_lossy(&output.stdout).trim())
         } else {
             stderr_trim.to_string()
         };
-        let raw = format!("git {} failed: {}", args.join(" "), detail);
+        let raw = format!("git {} failed: {}", shown_git_args(args), detail);
         bail!("{}", crate::redact::redact_process_env(&raw));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())

@@ -1177,6 +1177,8 @@ mod tests {
             "{ let mut o = tokio::fs::OpenOptions::new(); o.write(true); o.open(p).await }",
             "{ let mut o = OpenOptions::new().read(true).clone(); o.append(true); o.open(p) }",
             "{ let mut o = std::fs::File::options(); o.create(true); o.open(p) }",
+            "tmp.persist(p)",
+            "tmp.into_temp_path().persist_noclobber(p)",
         ] {
             let text = format!("pub fn w(p: &Path) {{\n    let _ = {write};\n}}\n");
             assert_eq!(scan(&text), bare("w"), "{write}");
