@@ -5,7 +5,7 @@ pub(crate) mod inference;
 pub(crate) mod plan;
 
 use anodizer_core::log::{StageLogger, Verbosity};
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use std::path::PathBuf;
 
 pub use plan::PlanRow;
@@ -52,7 +52,7 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
     );
 
     if opts.output != "text" && opts.output != "json" {
-        bail!("--output must be 'text' or 'json', got '{}'", opts.output);
+        refuse!("--output must be 'text' or 'json', got '{}'", opts.output);
     }
 
     // `--changelog` only takes effect inside the `--commit` path (the changelog
@@ -60,10 +60,10 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
     // than silently ignoring `--changelog`, mirroring the help text
     // ("requires --commit") and `tag rollback`'s hard-fail on a misplaced flag.
     if opts.changelog && !opts.commit {
-        bail!("--changelog requires --commit (the changelog refresh rides in the bump commit)");
+        refuse!("--changelog requires --commit (the changelog refresh rides in the bump commit)");
     }
     if opts.output == "json" && !opts.dry_run {
-        bail!("--output json requires --dry-run");
+        refuse!("--output json requires --dry-run");
     }
 
     let workspace_root =
@@ -75,9 +75,7 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
         crate::commands::tag::stop_or_warn_dry_run(
             opts.dry_run,
             &log,
-            anyhow::anyhow!(
-                "working tree has uncommitted changes — commit them or pass --allow-dirty"
-            ),
+            refusal!("working tree has uncommitted changes — commit them or pass --allow-dirty"),
         )?;
     }
 
@@ -454,7 +452,7 @@ fn load_bump_config(
     let cfg_path = match opts.config_override.as_deref() {
         Some(p) => {
             if !p.is_file() {
-                bail!(
+                refuse!(
                     "config file not found: {}",
                     anodizer_core::path_util::display_path(p)
                 );
@@ -516,7 +514,7 @@ fn enforce_version_pins(
         return Ok(());
     }
     if opts.strict {
-        bail!(
+        refuse!(
             "strict mode: refusing to bump {}:\n  - {}",
             anodizer_core::text::count_noun(violations.len(), "pinned crate", "pinned crates"),
             violations.join("\n  - ")

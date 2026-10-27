@@ -63,15 +63,32 @@ Before the version writeback writes anything, `anodizer tag` and
 When one of those files holds uncommitted changes, the bump commit would
 carry them, so the run stops, writes nothing and names each file with the
 state git reports for it (`staged`, `unstaged`, `staged and unstaged`,
-`intent-to-add`, `newly staged`, or `unmerged: a merge conflict`):
+`intent-to-add`, `newly staged`, `renamed`, `untracked`, or
+`unmerged: a merge conflict`). An enrolled version file git does not track
+yet holds your draft, so it is refused as `untracked`, the same as after
+`git add`; commit it first. An untracked `Cargo.lock` is not refused: it is
+refreshed and left out of the bump commit.
 
 ```text
        Error the version writeback would write over uncommitted changes, so nothing was written: Cargo.toml (unstaged); commit or stash them, then run again
 ```
 
-A file the writeback wrote and something else changed before the bump
-commit (a hook, a `cargo` on `PATH`, an editor) stops the run the same way,
-and that change is left in the file.
+A file something else changed while the run went on (a hook, a `cargo` on
+`PATH`, an editor) stops the run before the bump commit, naming the file as
+`changed during the run`. The run takes its own rewrite out of that file
+and keeps the change: a change on other lines than the version leaves the
+file as it was before the run plus that change, and stays staged when it
+was staged; a change on the same lines leaves the file as it is, and the
+note names the version line it still holds. The note names one outcome for
+each file:
+
+```text
+the run put back Cargo.toml; undid its rewrite of docs/install.md and kept the change made after it; see `git status`
+```
+
+Without a git identity (`user.name` and `user.email`) the bump commit
+cannot be made, so the run stops before writing anything with
+`git has no committer identity, so the bump commit cannot be made: …; set user.name and user.email, then run again`.
 
 A dry run (`anodizer tag --dry-run`, `anodizer bump --commit --dry-run`)
 warns with the refusal the real run would stop on first, goes on with the
@@ -98,6 +115,13 @@ cover a file the bump commit would write, and the refusal says so:
 `anodizer bump` without `--commit` makes no commit, so it is not refused: it
 rewrites the manifests, refreshes `Cargo.lock`, and leaves both modified for
 you to commit with your own edits.
+
+Every refusal made before the writeback writes anything (an uncommitted
+edit in a file it writes, a dirty tree for `bump`, a missing git identity,
+an enrolled version file that is missing or whose `match` selects nothing)
+exits `2` with the `anodizer-error-class: deterministic` line, since running
+again without a change fails the same way. A `cargo update` that fails
+after the writeback wrote exits `1`, with the files put back.
 
 ### Refreshing `CHANGELOG.md` (`--changelog`)
 

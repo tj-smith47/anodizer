@@ -21,8 +21,13 @@ const NOT_A_LITERAL_PATH: &[(&str, &str, &str, &str)] = &[];
 /// them without `--` is one too.
 const PATHSPEC_OPERANDS: &[&str] = &["add", "rm", "ls-files", "status", "clean", "mv", "stage"];
 
-/// Subcommands that read paths as they are, never as pathspecs.
-const READS_PLAIN_PATHS: &[&str] = &["check-ignore", "update-index", "hash-object", "check-attr"];
+/// Subcommands that read paths as they are, never as pathspecs: a name
+/// starting with `:` is read as that file.
+const READS_PLAIN_PATHS: &[&str] = &["update-index", "hash-object", "check-attr"];
+
+/// Subcommands that read pathspec magic (`:a.md` names `a.md`) but refuse
+/// `:(literal)`: every path handed to one goes through `magic_free_path`.
+const READS_MAGIC_ONLY: &[&str] = &["check-ignore"];
 
 /// Git subcommands that read the operands after `--` as pathspecs. A body
 /// that never reaches a spawn helper is still read when it builds an
@@ -224,8 +229,14 @@ impl Bindings<'_> {
     /// an argument list of this body, whose own elements are read where
     /// they are written).
     fn literal(&self, arg: &str, at: usize, hops: usize) -> bool {
+        self.spelled_through("literal_pathspec", arg, at, hops)
+    }
+
+    /// Whether `arg` is a call of `helper`, a string literal anodizer
+    /// wrote, or a name bound to one.
+    fn spelled_through(&self, helper: &str, arg: &str, at: usize, hops: usize) -> bool {
         let arg = arg.trim();
-        if arg.contains("literal_pathspec") || string_literal(arg).is_some() {
+        if arg.contains(helper) || string_literal(arg).is_some() {
             return true;
         }
         let Some(c) =
@@ -240,20 +251,27 @@ impl Bindings<'_> {
             return false;
         };
         let value = value.trim();
-        if value.contains("literal_pathspec")
+        if value.contains(helper)
             || cached_regex(r"^(?:vec!\s*\[|\[|&\[|Vec::(?:new|with_capacity)\()").is_match(value)
         {
             return true;
         }
-        self.literal(value, at, hops - 1)
+        self.spelled_through(helper, value, at, hops - 1)
     }
 }
 
 /// Whether `text` calls one of the spawn helpers.
 fn calls_a_spawner(text: &str, spawners: &Spawners) -> bool {
-    spawners
-        .keys()
-        .any(|s| cached_regex(format!(r"\b{}\s*\(", regex::escape(s))).is_match(text))
+    spawners.keys().any(|s| call_pattern(s).is_match(text))
+}
+
+/// The pattern of a call of the spawner keyed `key`: a free function by its
+/// name, a method (keyed `.name`) by `.name(`.
+fn call_pattern(key: &str) -> &'static regex::Regex {
+    match key.strip_prefix('.') {
+        Some(method) => cached_regex(format!(r"\.\s*{}\s*\(", regex::escape(method))),
+        None => cached_regex(format!(r"\b{}\s*\(", regex::escape(key))),
+    }
 }
 
 /// Every argument of `body` handed to git as a pathspec and not spelled
@@ -292,9 +310,9 @@ fn raw_pathspecs(body: &str, spawners: &Spawners, builders: &BTreeSet<String>) -
         // `docker rm -f <id>` hand no pathspec.
         let sep = args.iter().any(|a| is_separator(a));
         let plain = (!git_body && !(names_git && sep))
-            || sub
-                .as_ref()
-                .is_some_and(|(_, s)| READS_PLAIN_PATHS.contains(&s.as_str()));
+            || sub.as_ref().is_some_and(|(_, s)| {
+                READS_PLAIN_PATHS.contains(&s.as_str()) || READS_MAGIC_ONLY.contains(&s.as_str())
+            });
         let operands = sub
             .as_ref()
             .filter(|(_, s)| PATHSPEC_OPERANDS.contains(&s.as_str()))
@@ -307,6 +325,25 @@ fn raw_pathspecs(body: &str, spawners: &Spawners, builders: &BTreeSet<String>) -
         let args: Vec<&str> = elements.iter().map(|r| text.slice(r)).collect();
         subcommand(&args).is_some_and(|(_, s)| GIT_PATHSPEC_SUBCOMMANDS.contains(&s.as_str()))
     };
+    // A list for a subcommand that reads magic but refuses the literal
+    // prefix: each path after `--` must go through `magic_free_path`.
+    for (_, _, elements) in &lists {
+        let args: Vec<&str> = elements.iter().map(|r| text.slice(r)).collect();
+        let magic_only =
+            subcommand(&args).is_some_and(|(_, s)| READS_MAGIC_ONLY.contains(&s.as_str()));
+        let Some(sep) = args
+            .iter()
+            .position(|a| is_separator(a))
+            .filter(|_| magic_only)
+        else {
+            continue;
+        };
+        for r in &elements[sep + 1..] {
+            if !bindings.spelled_through("magic_free_path", text.slice(r), r.start, 4) {
+                raw.push(text.slice(r).to_string());
+            }
+        }
+    }
     for (_, _, elements) in &lists {
         let (plain, operands, _) = list_mode(elements);
         if plain {
@@ -474,16 +511,18 @@ fn params(text: &Text) -> Vec<String> {
         .collect()
 }
 
-/// The argument expressions of every call of the free function `callee`
-/// in `text`. A method call `.callee(` is another function of the same
-/// name.
+/// The argument expressions of every call of `callee` in `text`: a free
+/// function by its name, where a method call `.callee(` is another function
+/// of the same name, and a method keyed `.callee` by its method calls,
+/// the receiver left out.
 fn call_args(text: &Text, callee: &str) -> Vec<Vec<Range<usize>>> {
-    cached_regex(format!(r"\b{}\s*\(", regex::escape(callee)))
+    let method = callee.starts_with('.');
+    call_pattern(callee)
         .find_iter(&text.text)
         .filter(|m| {
             let before = text.text[..m.start()].trim_end();
             // A definition `fn callee(` is no call.
-            !before.ends_with("fn") && !before.ends_with('.')
+            method || (!before.ends_with("fn") && !before.ends_with('.'))
         })
         .filter_map(|m| text.group(m.end() - 1).map(|(e, _)| e))
         .collect()
@@ -504,22 +543,35 @@ fn leading_name(arg: &str) -> Option<String> {
     }
 }
 
-/// The position of the parameter of `body` that reaches git's argument
-/// list: handed to `.args(` in a body that builds a git command, or as the
-/// list argument of another spawn helper, directly or through a `let` that
-/// names it.
-fn list_param(body: &str, spawners: &Spawners) -> Option<usize> {
+/// Whether `body` is a method taking `self`: its callers name it
+/// `.name(`, and its parameter list after `self` lines up with the
+/// arguments of such a call.
+fn is_method(body: &str) -> bool {
     let text = Text::new(body);
-    // A method's callers name it `.name(`, which a call scan reads as
-    // another function; the spawn helpers are free functions.
     let head = text
         .masked
         .iter()
         .position(|&b| b == b'{')
         .map_or("", |i| &text.text[..i]);
-    if cached_regex(r"\(\s*&?\s*(?:'\w+\s+)?(?:mut\s+)?self\b").is_match(head) {
-        return None;
+    cached_regex(r"\(\s*&?\s*(?:'\w+\s+)?(?:mut\s+)?self\b").is_match(head)
+}
+
+/// The key a spawner is held under: its name, or `.name` for a method.
+fn spawner_key(body: &str) -> String {
+    let name = fn_name(body);
+    if is_method(body) {
+        format!(".{name}")
+    } else {
+        name
     }
+}
+
+/// The position of the parameter of `body` that reaches git's argument
+/// list: handed to `.args(` in a body that builds a git command, or as the
+/// list argument of another spawn helper, directly or through a `let` that
+/// names it. A method's `self` is not counted.
+fn list_param(body: &str, spawners: &Spawners) -> Option<usize> {
+    let text = Text::new(body);
     let inner_at = text.masked.iter().position(|&b| b == b'{')?;
     let inner = &text.text[inner_at..];
     let git_ctor = cached_regex(r"\bgit_command(?:_in)?\s*\(");
@@ -592,7 +644,7 @@ fn derive_spawners<'a>(bodies: impl Fn() -> Vec<&'a str>) -> Spawners {
     loop {
         let before = spawners.len();
         for body in bodies() {
-            let name = fn_name(body);
+            let name = spawner_key(body);
             if spawners.contains_key(&name) {
                 continue;
             }
@@ -846,6 +898,15 @@ fn a_raw_pathspec_is_told_from_a_literal_one_argument_by_argument() {
             "fn f(p: &str) -> Vec<String> { vec![\"log\".into(), \"--\".into(), p.to_string()] }",
             vec!["p.to_string()"],
         ),
+        // `check-ignore` reads `:a.md` as magic naming `a.md`.
+        (
+            "fn f(t: &Path, p: &str) { git_capture_in(t, &[\"check-ignore\", \"-q\", \"--\", p]); }",
+            vec!["p"],
+        ),
+        (
+            "fn f(t: &Path, p: &str) { git_capture_in(t, &[\"check-ignore\", \"-q\", \"--\", &literal_pathspec(p)]); }",
+            vec!["&literal_pathspec(p)"],
+        ),
     ] {
         assert_eq!(found(body), want, "in: {body}");
     }
@@ -853,7 +914,7 @@ fn a_raw_pathspec_is_told_from_a_literal_one_argument_by_argument() {
         "fn f(r: &Path, p: &str) { git_command_in(r).args([\"log\", \"--\"]).arg(literal_pathspec(p)); }",
         "fn f(r: &Path, ps: &[&str]) { let s: Vec<String> = ps.iter().map(crate::git::literal_pathspec).collect(); git_command_in(r).args([\"add\", \"--\"]).args(&s); }",
         "fn f(t: &Path, p: &str) { git(t, &[\"update-index\", \"--force-remove\", \"--\", p]); }",
-        "fn f(t: &Path, p: &str) { git_capture_in(t, &[\"check-ignore\", \"-q\", \"--\", p]); }",
+        "fn f(t: &Path, p: &str) { let path = magic_free_path(p); let args = [\"check-ignore\", \"-q\", \"--\", path.as_str()]; git_capture_in(t, &args); }",
         "fn f() { cargo().args([\"test\", \"--\", \"x\"]); }",
         "fn f(r: &Path) { git_command_in(r).args([\"log\", \"--oneline\"]); }",
         "fn f(r: &Path, p: &str) { // git(r, &[\"add\", \"--\", p])\n }",
@@ -970,6 +1031,110 @@ fn every_git_spawn_reads_the_literal_prefix_as_magic() {
         String::from_utf8_lossy(&staged.stdout),
         "app/[v]/version.txt\n"
     );
+}
+
+/// Each subcommand the scan lets take a bare path reads `:a.md` as that
+/// file, and `check-ignore`, which reads the colon as magic, reads it so
+/// only through `magic_free_path`. A file name holding `:` cannot exist on
+/// Windows.
+#[cfg(unix)]
+#[test]
+fn every_subcommand_read_as_taking_plain_paths_reads_a_colon_name_as_that_file() {
+    let repo = tempfile::tempdir().unwrap();
+    let dir = repo.path();
+    crate::test_helpers::git_test_ok(dir, &["init", "-q"]);
+    std::fs::write(dir.join("a.md"), "plain\n").unwrap();
+    std::fs::write(dir.join(":a.md"), "colon\n").unwrap();
+    std::fs::write(dir.join(".gitignore"), "/a.md\n").unwrap();
+    std::fs::write(dir.join(".gitattributes"), "/a.md marker\n").unwrap();
+    let git = |args: &[&str]| crate::git::git_command_in(dir).args(args).output().unwrap();
+    let stdout = |args: &[&str]| {
+        String::from_utf8_lossy(&git(args).stdout)
+            .trim()
+            .to_string()
+    };
+    for sub in READS_PLAIN_PATHS {
+        match *sub {
+            "hash-object" => {
+                let colon = crate::run::ending_tool_output_with_input(
+                    crate::git::git_command_in(dir).args(["hash-object", "--stdin"]),
+                    b"colon\n",
+                )
+                .unwrap();
+                assert_eq!(
+                    stdout(&["hash-object", "--", ":a.md"]),
+                    String::from_utf8_lossy(&colon.stdout).trim(),
+                    "hash-object read another file than `:a.md`"
+                );
+            }
+            "check-attr" => assert_eq!(
+                stdout(&["check-attr", "marker", "--", ":a.md"]),
+                ":a.md: marker: unspecified"
+            ),
+            "update-index" => {
+                assert!(
+                    git(&["update-index", "--add", "--", ":a.md"])
+                        .status
+                        .success()
+                );
+                assert_eq!(
+                    stdout(&["ls-files", "--", &crate::git::literal_pathspec(":a.md")]),
+                    ":a.md"
+                );
+            }
+            other => panic!("no check written for {other}"),
+        }
+    }
+    for sub in READS_MAGIC_ONLY {
+        assert_eq!(*sub, "check-ignore", "no check written for {sub}");
+        // Bare, the colon is magic and git answers for `a.md`.
+        assert_eq!(
+            git(&["check-ignore", "-q", "--", ":a.md"]).status.code(),
+            Some(0)
+        );
+        let path = crate::git::magic_free_path(":a.md");
+        assert_eq!(path, "./:a.md");
+        assert_eq!(
+            git(&["check-ignore", "-q", "--", &path]).status.code(),
+            Some(1)
+        );
+        assert_eq!(
+            git(&[
+                "check-ignore",
+                "-q",
+                "--",
+                &crate::git::literal_pathspec(":a.md")
+            ])
+            .status
+            .code(),
+            Some(128),
+            "check-ignore refuses the literal prefix"
+        );
+    }
+}
+
+/// A method that hands its list parameter to git is a spawn helper too,
+/// keyed `.name`, and a path its callers pass is read like any other.
+#[test]
+fn a_method_that_hands_its_list_to_git_is_a_spawn_helper() {
+    let bodies = [
+        "fn run(&self, args: &[&str]) { git_command_in(&self.dir).args(args).output(); }",
+        "fn run_free(dir: &Path, args: &[&str]) { git_command_in(dir).args(args).output(); }",
+        "fn caller(r: &Repo, p: &str) { r.run(&[\"add\", p]); }",
+        "fn free_caller(d: &Path, p: &str) { run_free(d, &[\"add\", p]); }",
+        "fn clean(r: &Repo, p: &str) { r.run(&[\"add\", \"--\", &literal_pathspec(p)]); }",
+    ];
+    let spawners = derive_spawners(|| bodies.to_vec());
+    assert_eq!(spawners.get(".run").copied(), Some(Some(0)), "{spawners:?}");
+    assert_eq!(
+        spawners.get("run_free").copied(),
+        Some(Some(1)),
+        "{spawners:?}"
+    );
+    let builders = BTreeSet::new();
+    assert_eq!(raw_pathspecs(bodies[2], &spawners, &builders), vec!["p"]);
+    assert_eq!(raw_pathspecs(bodies[3], &spawners, &builders), vec!["p"]);
+    assert!(raw_pathspecs(bodies[4], &spawners, &builders).is_empty());
 }
 
 /// A crate directory named like a glob reads only its own history: the

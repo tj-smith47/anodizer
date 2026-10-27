@@ -290,7 +290,8 @@ pub(crate) fn refuse_a_layout_cargo_refuses<'a>(
 ) -> Result<()> {
     for c in crates {
         anodizer_core::config::check_cargo_layout(&root.join(&c.path))
-            .with_context(|| format!("cannot {verb} crate '{}'", c.name))?;
+            .with_context(|| format!("cannot {verb} crate '{}'", c.name))
+            .map_err(anodizer_core::error_class::deterministic)?;
     }
     Ok(())
 }
@@ -332,7 +333,7 @@ pub(crate) fn refuse_a_workspace_version_above_the_root(
     for crate_cfg in config.crate_universe() {
         let crate_dir = root.join(&crate_cfg.path);
         if let Some(inherited) = anodizer_core::config::inherited_package_version(&crate_dir) {
-            bail!(
+            refuse!(
                 "cannot {verb} crate '{}': {}",
                 crate_cfg.name,
                 anodizer_core::config::inherited_version_conflict(

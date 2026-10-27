@@ -4,7 +4,7 @@
 //! next version from `BumpOpts`, and emits one `PlanRow` per crate. No IO,
 //! no filesystem writes; `run()` handles both.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use semver::Version;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -86,7 +86,8 @@ fn parse_positional(arg: &Option<String>) -> Result<Positional> {
                     "unrecognized bump argument '{}': expected patch|minor|major|release or a semver version",
                     other
                 )
-            })?;
+            })
+    .map_err(anodizer_core::error_class::deterministic)?;
             Ok(Positional::Explicit(v))
         }
     }
@@ -104,12 +105,14 @@ pub fn build_plan(
     opts: &BumpOpts,
     anodizer_cfg: Option<&anodizer_core::config::Config>,
 ) -> Result<Vec<PlanRow>> {
-    let ws = cargo_edit::load_workspace(workspace_root)?.with_context(|| {
-        format!(
-            "no Cargo workspace at {}",
-            anodizer_core::path_util::display_path(workspace_root)
-        )
-    })?;
+    let ws = cargo_edit::load_workspace(workspace_root)?
+        .with_context(|| {
+            format!(
+                "no Cargo workspace at {}",
+                anodizer_core::path_util::display_path(workspace_root)
+            )
+        })
+        .map_err(anodizer_core::error_class::deterministic)?;
     let positional = parse_positional(&opts.level_or_version)?;
 
     // Filter set of crates to consider.
@@ -117,7 +120,7 @@ pub fn build_plan(
     if !opts.package.is_empty() {
         for name in &opts.package {
             let Some(m) = ws.members.iter().find(|m| &m.name == name) else {
-                bail!("crate '{}' not found in workspace", name);
+                refuse!("crate '{}' not found in workspace", name);
             };
             targets.push(m);
         }
@@ -135,19 +138,21 @@ pub fn build_plan(
         if pubs.len() == 1 {
             targets.push(pubs[0]);
         } else {
-            bail!("multi-crate workspace: specify `-p <name>` (repeatable) or `--workspace`");
+            refuse!("multi-crate workspace: specify `-p <name>` (repeatable) or `--workspace`");
         }
     }
 
     let mut rows: Vec<PlanRow> = Vec::new();
     for m in targets {
         let current_ver_str = resolve_member_version(m, &ws)?;
-        let current = Version::parse(&current_ver_str).with_context(|| {
-            format!(
-                "crate '{}' has un-parseable version '{}'",
-                m.name, current_ver_str
-            )
-        })?;
+        let current = Version::parse(&current_ver_str)
+            .with_context(|| {
+                format!(
+                    "crate '{}' has un-parseable version '{}'",
+                    m.name, current_ver_str
+                )
+            })
+            .map_err(anodizer_core::error_class::deterministic)?;
 
         let (level, next, reason) = match &positional {
             Positional::Explicit(v) => {
@@ -256,6 +261,7 @@ pub(crate) fn resolve_member_version(
             )
         }
     })
+    .map_err(anodizer_core::error_class::deterministic)
 }
 
 fn apply_level(cur: &Version, level: BumpLevel, pre: Option<&str>) -> Version {

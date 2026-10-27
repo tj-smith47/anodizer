@@ -326,8 +326,10 @@ thread_local! {
     static DRY_RUN_STOPS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Before a version writeback writes anything, refuse it when it would
-/// write over the operator's uncommitted changes, naming each file with its
+/// Before a version writeback writes anything, refuse it when git has no
+/// identity to make its bump commit with
+/// ([`git::missing_commit_identity_in`]), then when it would write over the
+/// operator's uncommitted changes, naming each file with its
 /// [`git::EditState`].
 ///
 /// `write` is the real writeback; it is run once as a plan pass
@@ -345,6 +347,15 @@ pub(crate) fn refuse_writes_over_edits<T>(
     log: &StageLogger,
     mut write: impl FnMut(&StageLogger) -> Result<T>,
 ) -> Result<()> {
+    if let Some(why) = git::missing_commit_identity_in(root) {
+        stop_or_warn_dry_run(
+            dry_run,
+            log,
+            anodizer_core::error_class::deterministic_msg(format!(
+                "git has no committer identity, so the bump commit cannot be made: {why}; set user.name and user.email, then run again"
+            )),
+        )?;
+    }
     let quiet = StageLogger::new("writeback plan", anodizer_core::log::Verbosity::Quiet);
     let (_, edits) = git::TreeGuard::plan(root, || write(&quiet));
     let Some(mut refusal) = git::uncommitted_edits_refusal(&edits) else {
@@ -474,7 +485,7 @@ fn load_config_at(opts: &TagOpts, root: &Path) -> Result<anodizer_core::config::
             // operator error, not a silent fall-through to the repo config
             // (which would read a DIFFERENT config than the one named).
             if !p.exists() {
-                anyhow::bail!(
+                refuse!(
                     "--config path does not exist: {}",
                     anodizer_core::path_util::display_path(p)
                 );

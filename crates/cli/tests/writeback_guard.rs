@@ -164,9 +164,19 @@ fn anodizer_command(
 }
 
 fn anodizer(cwd: &Path, args: &[String], path: Option<&std::ffi::OsStr>) -> (bool, String) {
+    let (code, out) = anodizer_status(cwd, args, path);
+    (code == Some(0), out)
+}
+
+/// The exit code and the output of a run.
+fn anodizer_status(
+    cwd: &Path,
+    args: &[String],
+    path: Option<&std::ffi::OsStr>,
+) -> (Option<i32>, String) {
     let out = anodizer_command(cwd, args, path).output().unwrap();
     (
-        out.status.success(),
+        out.status.code(),
         format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -581,10 +591,13 @@ fn a_version_file_named_like_a_glob_is_committed_alone_in_every_config_mode() {
     }
 }
 
-/// An enrolled version file git does not track yet is rewritten and
-/// committed with the bump; an untracked `Cargo.lock` is not.
+/// An enrolled version file git does not track holds the operator's draft,
+/// so `tag` refuses it as untracked before any write, as it refuses the
+/// same file after `git add`; once committed it rides in the bump commit.
+/// An untracked `Cargo.lock` is no edit: it is refreshed and left out of
+/// the commit.
 #[test]
-fn an_untracked_version_file_rides_in_the_bump_commit_and_an_untracked_lockfile_does_not_in_every_config_mode()
+fn an_untracked_version_file_is_refused_and_an_untracked_lockfile_stays_out_of_the_bump_commit_in_every_config_mode()
  {
     assert!(
         tool_on_path("git") && tool_on_path("cargo"),
@@ -594,6 +607,20 @@ fn an_untracked_version_file_rides_in_the_bump_commit_and_an_untracked_lockfile_
         let (_top, repo, proj, name) = fixture(mode, Lock::Untracked, "");
         enroll(&repo, &proj, "version_files:\n  - docs/install.md\n");
         write(&proj.join("docs/install.md"), "install 1.0.0\n");
+        let head = git_out(&repo, &["rev-parse", "HEAD"]);
+        let before = tree_state(&repo);
+        let (code, out) = anodizer_status(&proj, &tag_args(mode, name), None);
+        assert_eq!(code, Some(2), "{mode}: {out}");
+        let refusal = "Error the version writeback would write over uncommitted changes, so nothing was written: docs/install.md (untracked); commit or stash them, then run again";
+        assert!(
+            out.lines().any(|l| l.trim_start() == refusal),
+            "{mode}: {out}"
+        );
+        assert_eq!(tree_state(&repo), before, "{mode}: {out}");
+        assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), head, "{mode}");
+
+        run_git(&repo, &["add", "--", "docs/install.md"]);
+        run_git(&repo, &["commit", "-q", "-m", "docs: install"]);
         let (ok, text) = anodizer(&proj, &tag_args(mode, name), None);
         assert!(ok, "{mode}: {text}");
         let committed = git_out(&repo, &["show", "--name-only", "--pretty=format:", "HEAD"]);
@@ -615,6 +642,266 @@ fn an_untracked_version_file_rides_in_the_bump_commit_and_an_untracked_lockfile_
             "install 1.1.0\n",
             "{mode}"
         );
+    }
+}
+
+/// A version file named `:v.md` beside a `.gitignore` that names `v.md` is
+/// read by git as the file it is, never as pathspec magic naming the
+/// ignored `v.md`: untracked it is refused as untracked, and committed it is
+/// rewritten and rides in the bump commit.
+#[cfg(unix)]
+#[test]
+fn a_version_file_named_with_a_leading_colon_is_read_as_that_file_in_every_config_mode() {
+    assert!(
+        tool_on_path("git") && tool_on_path("cargo"),
+        "this test runs git and cargo"
+    );
+    for mode in MODES {
+        let (_top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
+        let ignore = repo.join(".gitignore");
+        let text = std::fs::read_to_string(&ignore).unwrap();
+        write(&ignore, &format!("{text}v.md\n"));
+        run_git(&repo, &["commit", "-q", "-a", "-m", "chore: ignore v.md"]);
+        enroll(&repo, &proj, "version_files:\n  - \":v.md\"\n");
+        write(&proj.join(":v.md"), "v 1.0.0\n");
+        let before = tree_state(&repo);
+        let (code, out) = anodizer_status(&proj, &tag_args(mode, name), None);
+        assert_eq!(code, Some(2), "{mode}: {out}");
+        assert!(out.contains(":v.md (untracked)"), "{mode}: {out}");
+        assert!(!out.contains("ignores"), "{mode}: {out}");
+        assert_eq!(tree_state(&repo), before, "{mode}: {out}");
+
+        let rel = proj
+            .join(":v.md")
+            .strip_prefix(&repo)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        run_git(&repo, &["add", "--", &format!(":(literal){rel}")]);
+        run_git(&repo, &["commit", "-q", "-m", "docs: v"]);
+        let (ok, out) = anodizer(&proj, &tag_args(mode, name), None);
+        assert!(ok, "{mode}: {out}");
+        assert!(!out.contains("ignores"), "{mode}: {out}");
+        let committed = git_out(&repo, &["show", "--name-only", "--pretty=format:", "HEAD"]);
+        assert!(committed.lines().any(|l| l == rel), "{mode}: {committed}");
+        assert_eq!(
+            std::fs::read_to_string(proj.join(":v.md")).unwrap(),
+            "v 1.1.0\n",
+            "{mode}"
+        );
+        assert_eq!(git_out(&repo, &["status", "--porcelain"]), "", "{mode}");
+    }
+}
+
+/// A version file the operator renamed into place (`git mv`) is refused
+/// naming it as renamed.
+#[test]
+fn a_renamed_version_file_is_refused_as_renamed_in_every_config_mode() {
+    assert!(
+        tool_on_path("git") && tool_on_path("cargo"),
+        "this test runs git and cargo"
+    );
+    for mode in MODES {
+        let (_top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
+        write(&proj.join("docs/old.md"), "install 1.0.0\n");
+        run_git(&repo, &["add", "-A"]);
+        run_git(&repo, &["commit", "-q", "-m", "docs: old"]);
+        enroll(&repo, &proj, "version_files:\n  - docs/install.md\n");
+        let rel = |f: &str| {
+            proj.join(f)
+                .strip_prefix(&repo)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+        run_git(&repo, &["mv", &rel("docs/old.md"), &rel("docs/install.md")]);
+        let before = tree_state(&repo);
+        let (code, out) = anodizer_status(&proj, &tag_args(mode, name), None);
+        assert_eq!(code, Some(2), "{mode}: {out}");
+        let refusal = "Error the version writeback would write over uncommitted changes, so nothing was written: docs/install.md (renamed); commit or stash them, then run again";
+        assert!(
+            out.lines().any(|l| l.trim_start() == refusal),
+            "{mode}: {out}"
+        );
+        assert_eq!(tree_state(&repo), before, "{mode}: {out}");
+    }
+}
+
+/// The repository's config holds no identity and `user.useConfigOnly`
+/// keeps git from guessing one; the global and system configs are not read.
+fn without_identity(repo: &Path) -> TempDir {
+    run_git(repo, &["config", "--unset", "user.name"]);
+    run_git(repo, &["config", "--unset", "user.email"]);
+    run_git(repo, &["config", "user.useConfigOnly", "true"]);
+    let home = TempDir::new().unwrap();
+    write(&home.path().join(".gitconfig"), "");
+    home
+}
+
+fn anodizer_without_identity(home: &Path, cwd: &Path, args: &[String]) -> (Option<i32>, String) {
+    let mut cmd = anodizer_command(cwd, args, None);
+    cmd.env("HOME", home)
+        .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    for var in [
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "EMAIL",
+    ] {
+        cmd.env_remove(var);
+    }
+    let out = cmd.output().unwrap();
+    (
+        out.status.code(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+/// With no git identity the bump commit cannot be made, so `tag` and `bump
+/// --commit` refuse before writing anything, and their dry runs warn with
+/// the same text.
+#[test]
+fn a_run_without_a_git_identity_is_refused_before_any_write_in_every_config_mode() {
+    assert!(
+        tool_on_path("git") && tool_on_path("cargo"),
+        "this test runs git and cargo"
+    );
+    const STOP: &str = "git has no committer identity, so the bump commit cannot be made: ";
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/auto-tagging.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for mode in MODES {
+        for command in ["tag", "bump"] {
+            let case = format!("{mode} {command}");
+            let (_top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
+            let home = without_identity(&repo);
+            let args = if command == "tag" {
+                tag_args(mode, name)
+            } else {
+                bump_args(mode, name)
+            };
+            let before = tree_state(&repo);
+            let head = git_out(&repo, &["rev-parse", "HEAD"]);
+            let mut dry = args.clone();
+            dry.push("--dry-run".to_string());
+            let (code, out) = anodizer_without_identity(home.path(), &proj, &dry);
+            assert_eq!(code, Some(0), "{case}: {out}");
+            let warned: Vec<&str> = out
+                .lines()
+                .map(str::trim_start)
+                .filter(|l| l.starts_with("Warning would stop: "))
+                .collect();
+            assert_eq!(warned.len(), 2, "{case}: {out}");
+            let stop = warned[0].strip_prefix("Warning would stop: ").unwrap();
+            assert!(stop.starts_with(STOP), "{case}: {out}");
+            assert!(
+                page.contains(&format!(
+                    "`{STOP}…; set user.name and user.email, then run again`"
+                )),
+                "advanced/auto-tagging.md quotes the identity refusal"
+            );
+            assert!(
+                stop.ends_with("; set user.name and user.email, then run again"),
+                "{case}: {out}"
+            );
+            assert_eq!(tree_state(&repo), before, "{case}: {out}");
+            let (code, out) = anodizer_without_identity(home.path(), &proj, &args);
+            assert_eq!(code, Some(2), "{case}: {out}");
+            assert!(
+                out.lines()
+                    .map(str::trim_start)
+                    .any(|l| l == format!("Error {stop}")),
+                "{case}: {out}"
+            );
+            assert!(
+                !out.contains("put back"),
+                "{case}: nothing was written: {out}"
+            );
+            assert_eq!(tree_state(&repo), before, "{case}: {out}");
+            assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), head, "{case}");
+        }
+    }
+}
+
+/// Every refusal `tag` and `bump --commit` make before writing anything
+/// exits 2 and carries the deterministic class marker; a lock refresh
+/// cargo refuses, which comes after the writeback wrote, exits 1. The
+/// auto-tagging page states both.
+#[test]
+fn every_pre_write_refusal_of_tag_and_bump_exits_2_in_every_config_mode() {
+    assert!(
+        tool_on_path("git") && tool_on_path("cargo"),
+        "this test runs git and cargo"
+    );
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/auto-tagging.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for sentence in [
+        "Every refusal made before the writeback writes anything (an uncommitted edit in a file it writes, a dirty tree for `bump`, a missing git identity, an enrolled version file that is missing or whose `match` selects nothing) exits `2` with the `anodizer-error-class: deterministic` line",
+        "A `cargo update` that fails after the writeback wrote exits `1`, with the files put back.",
+    ] {
+        assert!(
+            page.contains(sentence),
+            "advanced/auto-tagging.md: {sentence}"
+        );
+    }
+    for mode in MODES {
+        let edited = |command: &str, allow_dirty: bool| {
+            let (top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
+            edit_manifest_staged_and_unstaged(&repo, &proj, mode);
+            let mut args = if command == "tag" {
+                tag_args(mode, name)
+            } else {
+                bump_args(mode, name)
+            };
+            if allow_dirty {
+                args.push("--allow-dirty".to_string());
+            }
+            let (code, out) = anodizer_status(&proj, &args, None);
+            drop(top);
+            (code, out)
+        };
+        let missing = {
+            let (top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
+            enroll(&repo, &proj, "version_files:\n  - docs/missing.md\n");
+            let before = git_out(&repo, &["rev-parse", "HEAD"]);
+            let (code, out) = anodizer_status(&proj, &tag_args(mode, name), None);
+            assert!(
+                out.contains("failed to read version file docs/missing.md"),
+                "{mode} missing version file: {out}"
+            );
+            assert_eq!(
+                git_out(&repo, &["rev-parse", "HEAD"]),
+                before,
+                "{mode} missing version file"
+            );
+            drop(top);
+            (code, out)
+        };
+        for (case, (code, out)) in [
+            ("tag over an edit", edited("tag", false)),
+            ("bump over a dirty tree", edited("bump", false)),
+            ("bump --allow-dirty over an edit", edited("bump", true)),
+            ("tag with a missing version file", missing),
+        ] {
+            assert_eq!(code, Some(2), "{mode} {case}: {out}");
+            assert!(
+                out.contains(anodizer_core::error_class::CLASS_MARKER),
+                "{mode} {case}: {out}"
+            );
+        }
+        let (_top, _repo, proj, name) = fixture(mode, Lock::Tracked, "");
+        let (_tools, path) = refusing_cargo();
+        let (code, out) = anodizer_status(&proj, &tag_args(mode, name), Some(&path));
+        assert_eq!(code, Some(1), "{mode} refused lock refresh: {out}");
     }
 }
 
@@ -1070,13 +1357,15 @@ fn an_intent_to_add_or_newly_staged_version_file_is_refused_in_every_config_mode
     }
 }
 
-/// A file the writeback wrote that changes before the bump commit (here a
-/// `cargo` on `PATH` that appends to the enrolled version file while it
-/// refreshes the lockfile) stops the commit in every config mode through
-/// the one check, and the change stays in the file. Single crate and
-/// per-crate write the version file before the lock refresh, so the change
-/// comes after the run wrote it; lockstep writes it after, so the file
-/// already held the change when the writeback recorded it.
+/// A file the writeback wrote that changes during the run (here a `cargo`
+/// on `PATH` that appends to the enrolled version file while it refreshes
+/// the lockfile, and in one case stages it) stops the commit in every
+/// config mode through the one check, named as changed during the run. The
+/// put-back takes the run's rewrite out and keeps the change, staged when
+/// it was staged, and the note names one outcome for the file. Single
+/// crate and per-crate write the version file before the lock refresh, so
+/// the run undoes its rewrite around the change; lockstep writes it after,
+/// so the run puts back the bytes it found, change included.
 #[cfg(unix)]
 #[test]
 fn a_file_changed_between_the_writeback_and_the_commit_is_refused_in_every_config_mode() {
@@ -1089,51 +1378,95 @@ fn a_file_changed_between_the_writeback_and_the_commit_is_refused_in_every_confi
         .find(|p| p.is_file())
         .unwrap();
     for mode in MODES {
-        let (_top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
-        enroll(&repo, &proj, "version_files:\n  - docs/install.md\n");
-        let install = proj.join("docs/install.md");
-        write(&install, "install 1.0.0\n");
-        run_git(&repo, &["add", "-A"]);
-        run_git(&repo, &["commit", "-q", "-m", "docs: install"]);
-        let bin = TempDir::new().unwrap();
-        anodizer_core::test_helpers::fake_tool::write_executable_script(
-            &bin.path().join("cargo"),
-            &format!(
-                "#!/bin/sh\nif [ \"$1\" = update ]; then echo 'racing operator edit' >> '{}'; exit 0; fi\nexec '{}' \"$@\"\n",
-                install.display(),
-                real_cargo.display()
-            ),
-        );
-        let path = std::env::join_paths(
-            std::iter::once(bin.path().to_path_buf())
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-        )
-        .unwrap();
-        let head = git_out(&repo, &["rev-parse", "HEAD"]);
-        let tags = git_out(&repo, &["tag"]);
-        let (ok, out) = anodizer(&proj, &tag_args(mode, name), Some(&path));
-        assert!(!ok, "{mode}: {out}");
-        let how = if mode == "lockstep" {
-            "held uncommitted changes before the version writeback"
-        } else {
-            "changed after the run wrote it"
-        };
-        let refusal = format!(
-            "Error the bump commit would carry edits the run did not make: docs/install.md {how}; commit or stash them, then run again"
-        );
-        assert!(
-            out.lines().any(|l| l.trim_start() == refusal),
-            "{mode}: {out}"
-        );
-        assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), head, "{mode}");
-        assert_eq!(git_out(&repo, &["tag"]), tags, "{mode}");
-        let kept = std::fs::read_to_string(&install).unwrap();
-        assert!(kept.ends_with("racing operator edit\n"), "{mode}: {kept}");
-        assert_eq!(
-            git_out(&repo, &["status", "--porcelain"]),
-            "M docs/install.md",
-            "{mode}: only the changed file is left modified: {out}"
-        );
+        for staged in [false, true] {
+            let case = format!("{mode} (staged: {staged})");
+            let (_top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
+            enroll(&repo, &proj, "version_files:\n  - docs/install.md\n");
+            let install = proj.join("docs/install.md");
+            write(&install, "install 1.0.0\n\nnotes\n");
+            run_git(&repo, &["add", "-A"]);
+            run_git(&repo, &["commit", "-q", "-m", "docs: install"]);
+            let bin = TempDir::new().unwrap();
+            let stage = if staged {
+                format!(
+                    "git -C '{}' add -- '{}'; ",
+                    repo.display(),
+                    install.display()
+                )
+            } else {
+                String::new()
+            };
+            anodizer_core::test_helpers::fake_tool::write_executable_script(
+                &bin.path().join("cargo"),
+                &format!(
+                    "#!/bin/sh\nif [ \"$1\" = update ]; then echo 'racing operator edit' >> '{}'; {stage}exit 0; fi\nexec '{}' \"$@\"\n",
+                    install.display(),
+                    real_cargo.display()
+                ),
+            );
+            let path = std::env::join_paths(
+                std::iter::once(bin.path().to_path_buf())
+                    .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+            )
+            .unwrap();
+            let head = git_out(&repo, &["rev-parse", "HEAD"]);
+            let tags = git_out(&repo, &["tag"]);
+            let (ok, out) = anodizer(&proj, &tag_args(mode, name), Some(&path));
+            assert!(!ok, "{case}: {out}");
+            let refusal = "Error the bump commit would carry edits the run did not make: docs/install.md changed during the run; commit or stash them, then run again";
+            assert!(
+                out.lines().any(|l| l.trim_start() == refusal),
+                "{case}: {out}"
+            );
+            assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), head, "{case}");
+            assert_eq!(git_out(&repo, &["tag"]), tags, "{case}");
+            assert_eq!(
+                std::fs::read_to_string(&install).unwrap(),
+                "install 1.0.0\n\nnotes\nracing operator edit\n",
+                "{case}: the run's rewrite is undone and the change kept: {out}"
+            );
+            let expected = if staged {
+                "M  docs/install.md"
+            } else {
+                "M docs/install.md"
+            };
+            assert_eq!(
+                git_out(&repo, &["status", "--porcelain"]),
+                expected,
+                "{case}: only the changed file is left modified, staged as it was: {out}"
+            );
+            assert!(!out.contains("could not put back"), "{case}: {out}");
+            let notes: Vec<&str> = out
+                .lines()
+                .filter(|l| l.contains("the run put back") || l.contains("the run undid"))
+                .collect();
+            assert_eq!(notes.len(), 1, "{case}: one note line: {out}");
+            let named = notes[0].matches("docs/install.md").count();
+            assert_eq!(named, 1, "{case}: the note names the file once: {out}");
+            if mode == "single crate" && !staged {
+                let page = anodizer_core::test_helpers::docs_pages::read_docs_page(
+                    "advanced/auto-tagging.md",
+                );
+                let note = notes[0].trim_start().trim_start_matches("caused by: ");
+                assert!(
+                    page.lines().any(|l| l == note),
+                    "advanced/auto-tagging.md quotes the put-back note as printed: {note}"
+                );
+            }
+            if mode == "lockstep" {
+                assert!(
+                    notes[0].contains("the run put back each file it wrote as it found it: "),
+                    "{case}: {out}"
+                );
+            } else {
+                assert!(
+                    notes[0].contains(
+                        "undid its rewrite of docs/install.md and kept the change made after it"
+                    ),
+                    "{case}: {out}"
+                );
+            }
+        }
     }
 }
 

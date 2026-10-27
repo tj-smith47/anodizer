@@ -1774,7 +1774,7 @@ fn a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refu
             + &String::from_utf8_lossy(&out.stderr);
         assert_eq!(
             out.status.code(),
-            Some(1),
+            Some(2),
             "workspaces={workspaces} {args:?}: {text}"
         );
         assert_eq!(tag_tree(root), before, "workspaces={workspaces} {args:?}");

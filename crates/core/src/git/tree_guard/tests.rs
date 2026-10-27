@@ -103,7 +103,7 @@ fn a_put_back_that_fails_goes_on_and_names_what_it_left() {
     assert_eq!(read(&dir.join("a.txt")), "a0\n");
     let note = outcome.note().unwrap();
     assert!(note.starts_with("the run put back "), "{note}");
-    assert!(note.contains("a.txt and could not put back "), "{note}");
+    assert!(note.contains("a.txt; could not put back "), "{note}");
     assert!(note.contains("c.txt ("), "{note}");
     assert!(note.ends_with("; see `git status`"), "{note}");
 }
@@ -310,7 +310,7 @@ fn a_commit_of_a_file_edited_before_or_after_the_writeback_is_named_and_a_clean_
             (abs("b.txt"), ForeignEdit::BeforeTheWriteback),
             (abs("ita.txt"), ForeignEdit::BeforeTheWriteback),
             (abs("added.txt"), ForeignEdit::BeforeTheWriteback),
-            (abs("later.txt"), ForeignEdit::AfterTheWrite),
+            (abs("later.txt"), ForeignEdit::DuringTheRun),
         ]
     );
     // The put-back leaves the later change where it is and gives every
@@ -529,20 +529,20 @@ fn every_porcelain_code_reads_as_its_edit_state() {
         ("M ", Some(Staged)),
         ("T ", Some(Staged)),
         ("D ", Some(Staged)),
-        ("R ", Some(Staged)),
-        ("C ", Some(Staged)),
+        ("R ", Some(Renamed)),
+        ("C ", Some(NewlyStaged)),
         ("MM", Some(StagedAndUnstaged)),
         ("MT", Some(StagedAndUnstaged)),
         ("MD", Some(StagedAndUnstaged)),
         ("TM", Some(StagedAndUnstaged)),
         ("TT", Some(StagedAndUnstaged)),
         ("TD", Some(StagedAndUnstaged)),
-        ("RM", Some(StagedAndUnstaged)),
-        ("RT", Some(StagedAndUnstaged)),
-        ("RD", Some(StagedAndUnstaged)),
-        ("CM", Some(StagedAndUnstaged)),
-        ("CT", Some(StagedAndUnstaged)),
-        ("CD", Some(StagedAndUnstaged)),
+        ("RM", Some(Renamed)),
+        ("RT", Some(Renamed)),
+        ("RD", Some(Renamed)),
+        ("CM", Some(NewlyStaged)),
+        ("CT", Some(NewlyStaged)),
+        ("CD", Some(NewlyStaged)),
         ("DD", Some(Unmerged)),
         ("AU", Some(Unmerged)),
         ("UD", Some(Unmerged)),
@@ -555,7 +555,7 @@ fn every_porcelain_code_reads_as_its_edit_state() {
         ("AT", Some(NewlyStaged)),
         ("AD", Some(NewlyStaged)),
         (" A", Some(IntentToAdd)),
-        ("??", None),
+        ("??", Some(Untracked)),
         ("!!", None),
         ("  ", None),
         ("", None),
@@ -659,4 +659,227 @@ fn a_path_left_unmerged_by_a_merge_is_an_edit_whatever_its_code() {
             .unwrap()
             .contains("both.txt (unmerged: a merge conflict)")
     );
+}
+
+#[test]
+#[serial(tree_guard)]
+fn an_untracked_or_renamed_file_is_an_edit_and_an_untracked_lockfile_is_not() {
+    let tmp = repo();
+    let dir = tmp.path();
+    std::fs::write(dir.join("u.txt"), "draft\n").unwrap();
+    std::fs::create_dir(dir.join("new")).unwrap();
+    std::fs::write(dir.join("new/deep.txt"), "draft\n").unwrap();
+    std::fs::write(dir.join("Cargo.lock"), "lock\n").unwrap();
+    git_test_ok(dir, &["mv", "a.txt", "renamed.txt"]);
+    std::fs::write(dir.join("copied.txt"), "b0\n").unwrap();
+    git_test_ok(dir, &["add", "copied.txt"]);
+    let (result, edits) = TreeGuard::plan(dir, || -> anyhow::Result<()> {
+        for f in [
+            "u.txt",
+            "new/deep.txt",
+            "Cargo.lock",
+            "renamed.txt",
+            "copied.txt",
+            "created.txt",
+        ] {
+            write_recorded(&dir.join(f), "bumped\n")?;
+        }
+        Ok(())
+    });
+    result.unwrap();
+    let abs = |f: &str| std::path::absolute(dir.join(f)).unwrap();
+    assert_eq!(
+        edits,
+        vec![
+            (abs("u.txt"), EditState::Untracked),
+            (abs("new/deep.txt"), EditState::Untracked),
+            (abs("renamed.txt"), EditState::Renamed),
+            (abs("copied.txt"), EditState::NewlyStaged),
+        ]
+    );
+    let refusal = uncommitted_edits_refusal(&edits).unwrap();
+    assert!(refusal.contains("u.txt (untracked)"), "{refusal}");
+    assert!(refusal.contains("renamed.txt (renamed)"), "{refusal}");
+}
+
+/// A repository with `install.md` committed over five lines, the run's
+/// edit on the first.
+fn install_repo() -> tempfile::TempDir {
+    let tmp = repo();
+    let dir = tmp.path();
+    std::fs::write(dir.join("install.md"), "install 1.0.0 here\n2\n3\n4\n5\n").unwrap();
+    git_test_ok(dir, &["add", "install.md"]);
+    git_test_ok(dir, &["commit", "-q", "-m", "install"]);
+    tmp
+}
+
+fn index_oid(dir: &Path, rel: &str) -> String {
+    git_test_stdout(dir, &["ls-files", "-s", "--", rel])
+        .split(' ')
+        .nth(1)
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[test]
+#[serial(tree_guard)]
+fn a_change_made_after_the_write_is_kept_and_the_runs_rewrite_undone_staged_or_not() {
+    for staged in [false, true] {
+        let tmp = install_repo();
+        let dir = tmp.path();
+        let path = dir.join("install.md");
+        let head_oid = index_oid(dir, "install.md");
+        let guard = TreeGuard::take(dir);
+        write_recorded(&path, "install 1.0.1 here\n2\n3\n4\n5\n").unwrap();
+        // The operator edits a line away from the run's own.
+        std::fs::write(&path, "install 1.0.1 here\n2\n3\n4\n5\nand a note\n").unwrap();
+        if staged {
+            git_test_ok(dir, &["add", "install.md"]);
+        }
+        let outcome = guard.put_back();
+        drop(guard);
+        assert_eq!(read(&path), "install 1.0.0 here\n2\n3\n4\n5\nand a note\n");
+        let abs = std::path::absolute(&path).unwrap();
+        assert_eq!(outcome.merged, vec![abs], "staged {staged}: {outcome:?}");
+        assert!(
+            outcome.restored.is_empty() && outcome.left.is_empty(),
+            "{outcome:?}"
+        );
+        let note = outcome.note().unwrap();
+        assert_eq!(
+            note,
+            format!(
+                "the run undid its rewrite of {} and kept the change made after it; see `git status`",
+                crate::path_util::display_resolved(&path)
+            )
+        );
+        // A staged change stays staged, now without the run's edit; an
+        // unstaged one leaves the index at HEAD.
+        let oid = index_oid(dir, "install.md");
+        if staged {
+            assert_eq!(
+                oid,
+                git_test_stdout(dir, &["hash-object", "install.md"]).trim()
+            );
+            assert_ne!(oid, head_oid);
+        } else {
+            assert_eq!(oid, head_oid);
+        }
+    }
+}
+
+#[test]
+#[serial(tree_guard)]
+fn a_change_beside_the_runs_own_edit_is_left_naming_the_runs_line() {
+    let tmp = install_repo();
+    let dir = tmp.path();
+    let path = dir.join("install.md");
+    std::fs::write(dir.join("one.md"), "install 1.0.0 here\n").unwrap();
+    git_test_ok(dir, &["add", "one.md"]);
+    git_test_ok(dir, &["commit", "-q", "-m", "one"]);
+    let guard = TreeGuard::take(dir);
+    write_recorded(&dir.join("one.md"), "install 1.0.1 here\n").unwrap();
+    write_recorded(&dir.join("created.md"), "made by the run\n").unwrap();
+    write_recorded(&path, "install 1.0.1 here\n2\n3\n4\n5\n").unwrap();
+    std::fs::write(dir.join("one.md"), "install 1.0.1 here\nappended\n").unwrap();
+    std::fs::write(dir.join("created.md"), "made by the run\nedited\n").unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let outcome = guard.put_back();
+    drop(guard);
+    assert_eq!(read(&dir.join("one.md")), "install 1.0.1 here\nappended\n");
+    assert_eq!(read(&dir.join("created.md")), "made by the run\nedited\n");
+    assert!(!path.exists());
+    let why = |f: &str| {
+        let abs = std::path::absolute(dir.join(f)).unwrap();
+        outcome
+            .left
+            .iter()
+            .find(|(p, _)| *p == abs)
+            .map(|(_, w)| w.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        why("one.md"),
+        "changed after the run wrote it beside the run's own edit, so it is kept as it is, still holding the run's `install 1.0.1 here`"
+    );
+    assert_eq!(
+        why("created.md"),
+        "created by the run and changed after it, so it is kept"
+    );
+    assert_eq!(
+        why("install.md"),
+        "removed after the run wrote it, so it stays removed"
+    );
+    assert!(
+        outcome.restored.is_empty() && outcome.merged.is_empty(),
+        "{outcome:?}"
+    );
+    let note = outcome.note().unwrap();
+    assert!(note.starts_with("the run could not put back "), "{note}");
+    assert!(note.ends_with("; see `git status`"), "{note}");
+}
+
+#[test]
+#[serial(tree_guard)]
+fn a_file_the_plan_found_clean_and_the_run_found_edited_changed_during_the_run() {
+    let tmp = repo();
+    let dir = tmp.path();
+    let (result, edits) = TreeGuard::plan(dir, || -> anyhow::Result<()> {
+        write_recorded(&dir.join("a.txt"), "bumped\n")?;
+        Ok(())
+    });
+    result.unwrap();
+    assert!(edits.is_empty());
+    // A tool the run starts edits the file before the writeback reaches it.
+    std::fs::write(dir.join("a.txt"), "edited by cargo\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "edited before\n").unwrap();
+    let guard = TreeGuard::take(dir);
+    write_recorded(&dir.join("a.txt"), "bumped\n").unwrap();
+    write_recorded(&dir.join("b.txt"), "bumped\n").unwrap();
+    let abs = |f: &str| std::path::absolute(dir.join(f)).unwrap();
+    assert_eq!(
+        edits_the_run_did_not_make(&[dir.join("a.txt"), dir.join("b.txt")]),
+        vec![
+            (abs("a.txt"), ForeignEdit::DuringTheRun),
+            (abs("b.txt"), ForeignEdit::BeforeTheWriteback),
+        ]
+    );
+    drop(guard);
+}
+
+/// A file staged while the run went on, before the run first wrote it,
+/// keeps that staging when the run puts it back: the run changes the
+/// index only by staging what it wrote.
+#[test]
+#[serial(tree_guard)]
+fn a_file_staged_during_the_run_before_its_write_keeps_its_staging() {
+    let tmp = install_repo();
+    let dir = tmp.path();
+    std::fs::write(dir.join("first.md"), "first 1.0.0\n").unwrap();
+    git_test_ok(dir, &["add", "first.md"]);
+    git_test_ok(dir, &["commit", "-q", "-m", "first"]);
+    let path = dir.join("install.md");
+    let guard = TreeGuard::take(dir);
+    write_recorded(&dir.join("first.md"), "first 1.0.1\n").unwrap();
+    std::fs::write(
+        &path,
+        "install 1.0.0 here\n2\n3\n4\n5\nstaged by the operator\n",
+    )
+    .unwrap();
+    git_test_ok(dir, &["add", "install.md"]);
+    let staged = index_oid(dir, "install.md");
+    write_recorded(
+        &path,
+        "install 1.0.1 here\n2\n3\n4\n5\nstaged by the operator\n",
+    )
+    .unwrap();
+    let outcome = guard.put_back();
+    drop(guard);
+    assert_eq!(
+        read(&path),
+        "install 1.0.0 here\n2\n3\n4\n5\nstaged by the operator\n"
+    );
+    assert_eq!(read(&dir.join("first.md")), "first 1.0.0\n");
+    assert_eq!(index_oid(dir, "install.md"), staged, "{outcome:?}");
+    assert!(outcome.left.is_empty(), "{outcome:?}");
 }

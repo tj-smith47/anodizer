@@ -46,7 +46,7 @@ pub(crate) fn tag_version(cfg: &ResolvedConfig, tag: &str) -> Option<git::SemVer
 /// carries no version of the family.
 pub(crate) fn tag_base_version(cfg: &ResolvedConfig, tag: &str) -> Result<git::SemVer> {
     tag_version(cfg, tag).ok_or_else(|| {
-        anyhow::anyhow!(
+        refusal!(
             "previous tag '{tag}' is not a version tag of '{}'",
             git::prefix_tag_template(&cfg.tag_prefix)
         )

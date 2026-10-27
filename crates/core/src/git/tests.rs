@@ -3668,7 +3668,7 @@ mod git_command_one_home {
     #[test]
     fn every_production_git_spawn_is_built_by_git_command() {
         use crate::test_helpers::test_sources::production_corpus;
-        const CALL_SITES: usize = 44;
+        const CALL_SITES: usize = 43;
         const RUNNER_CALL_SITES: usize = 17;
         const RUNNERS: [&str; 4] = [
             "run_git_in(",

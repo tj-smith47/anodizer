@@ -508,7 +508,7 @@ pub(crate) fn check_shared_prefix_version_coherence(
             .map(|n| format!("'{n}'"))
             .collect::<Vec<_>>()
             .join(", ");
-        bail!(
+        refuse!(
             "{} {} {} own version but {} the tag prefix '{prefix}' with {inheritors}, which \
              {} [workspace.package].version ({shared}); one tag can't carry two versions. \
              Write `version.workspace = true` to release {} with the workspace, or give {} a \
@@ -550,7 +550,7 @@ pub(crate) fn check_shared_prefix_version_coherence(
             ),
             None => String::new(),
         };
-        bail!(
+        refuse!(
             "crates {listing} share tag prefix '{prefix}' but set different [package].version \
              values; one tag can't carry two versions. For lockstep set \
              [workspace.package].version; for independent releases give each crate a distinct \

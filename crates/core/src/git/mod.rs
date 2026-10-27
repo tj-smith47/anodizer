@@ -84,7 +84,7 @@ pub use snapshot_sde::{resolve_snapshot_sde, resolve_snapshot_sde_with_env};
 pub use status::{
     check_git_available, git_status_porcelain_in, git_status_porcelain_result_in, is_git_dirty_in,
     is_git_repo_in, is_shallow_clone_in, list_tracked_files_in, local_git_user_email_in,
-    local_git_user_name_in,
+    local_git_user_name_in, missing_commit_identity_in,
 };
 pub(crate) use tags::per_crate_tag_family_template;
 pub use tags::{
@@ -175,8 +175,10 @@ pub fn git_command() -> Command {
 /// name (`app/[locale]/version.txt`) are read as themselves, never as a glob
 /// that also matches a sibling (`app/l/version.txt`). Every path anodizer
 /// hands to a command that reads pathspecs (`add`, `commit`, `diff`, `log`,
-/// `ls-files`, `rm`) goes through it, after `--`. `check-ignore` and
-/// `update-index` read paths, not pathspecs, and take the path as it is.
+/// `ls-files`, `rm`) goes through it, after `--`. `update-index`,
+/// `hash-object` and `check-attr` read paths and take the path as it is;
+/// `check-ignore` reads pathspec magic but refuses `:(literal)`, so its
+/// path goes through [`magic_free_path`].
 ///
 /// ```
 /// assert_eq!(
@@ -192,6 +194,25 @@ pub fn literal_pathspec(path: impl AsRef<str>) -> String {
         return String::new();
     }
     format!("{LITERAL_MAGIC}{path}")
+}
+
+/// `path` as a command that reads pathspec magic but refuses `:(literal)`
+/// (`check-ignore`) must be handed it: a relative path is prefixed `./`, so
+/// a name that starts with `:` (`:v.md`) is read as that file instead of as
+/// magic naming `v.md`. Such a command reads no glob, so `[`, `*` and `?`
+/// already stand for themselves. An empty or absolute path is returned as
+/// it is.
+///
+/// ```
+/// assert_eq!(anodizer_core::git::magic_free_path(":v.md"), "./:v.md");
+/// assert_eq!(anodizer_core::git::magic_free_path("/abs/:v.md"), "/abs/:v.md");
+/// ```
+pub fn magic_free_path(path: impl AsRef<str>) -> String {
+    let path = path.as_ref();
+    if path.is_empty() || std::path::Path::new(path).is_absolute() || path.starts_with("./") {
+        return path.to_string();
+    }
+    format!("./{path}")
 }
 
 /// `args` as a message shows a git command: each argument as the operator

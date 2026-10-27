@@ -3339,3 +3339,80 @@ fn the_workspace_shapes_table_is_the_same_on_the_monorepo_and_changelog_pages() 
         "{monorepo:#?}"
     );
 }
+
+/// Bodies of `tag` and `bump` that may fail with an unclassed error, each as
+/// (path suffix, function, reason).
+const UNCLASSED_FAILURES: &[(&str, &str, &str)] = &[(
+    "cli/src/commands/tag/mod.rs",
+    "refresh_cargo_lock",
+    "`cargo update` failing after the writeback wrote the manifests: a network or registry failure may pass on a second run",
+)];
+
+/// Every bare `bail!` / `anyhow!` among `bodies`, as (function, the call).
+fn unclassed_failures(bodies: &[String]) -> Vec<(String, String)> {
+    let call = anodizer_core::test_helpers::test_sources::cached_regex(
+        r"(?:^|[^\w:.])(?:anyhow::)?(bail|anyhow)!\(",
+    );
+    let name = anodizer_core::test_helpers::test_sources::cached_regex(r"\bfn\s+(\w+)");
+    let mut found = Vec::new();
+    for body in bodies {
+        let code = anodizer_core::test_helpers::test_sources::without_comments_or_literals(body);
+        let Some(fn_name) = name.captures(&code).map(|c| c[1].to_string()) else {
+            continue;
+        };
+        for c in call.captures_iter(&code) {
+            found.push((fn_name.clone(), format!("{}!", &c[1])));
+        }
+    }
+    found
+}
+
+#[test]
+fn every_tag_and_bump_refusal_exits_deterministic() {
+    use anodizer_core::test_helpers::test_sources::{function_bodies, production_corpus};
+    let mut seen = std::collections::BTreeSet::new();
+    let mut offenders = Vec::new();
+    let mut read = 0;
+    for source in production_corpus() {
+        let path = source.path.to_string_lossy().replace('\\', "/");
+        let in_scope = (path.contains("cli/src/commands/tag/") && !path.contains("/rollback/"))
+            || path.contains("cli/src/commands/bump/");
+        if !in_scope {
+            continue;
+        }
+        read += 1;
+        for (func, call) in unclassed_failures(&source.bodies) {
+            match UNCLASSED_FAILURES
+                .iter()
+                .find(|(p, f, _)| path.ends_with(p) && *f == func)
+            {
+                Some(entry) => {
+                    seen.insert(entry.1);
+                }
+                None => offenders.push(format!("{path}: {func}: {call}")),
+            }
+        }
+    }
+    assert!(read >= 15, "read only {read} tag and bump sources");
+    assert!(
+        offenders.is_empty(),
+        "a refusal of tag or bump stops the run before anything is written, so it exits 2: \
+         write it with refuse!/refusal! (crates/cli/src/commands/mod.rs), or list it in \
+         UNCLASSED_FAILURES with its reason:\n{}",
+        offenders.join("\n")
+    );
+    for (p, f, _) in UNCLASSED_FAILURES {
+        assert!(seen.contains(f), "stale UNCLASSED_FAILURES entry {p} {f}");
+    }
+    // The matcher, both ways.
+    let fixture = function_bodies(
+        "fn a() {\n    bail!(\"x\")\n}\nfn b() {\n    anyhow::anyhow!(\"y\");\n}\nfn c() {\n    refuse!(\"z\");\n    let s = \"bail!(\";\n}\nfn d() {\n    x.bail!(1)\n}\n",
+    );
+    assert_eq!(
+        unclassed_failures(&fixture),
+        vec![
+            ("a".to_string(), "bail!".to_string()),
+            ("b".to_string(), "anyhow!".to_string())
+        ]
+    );
+}

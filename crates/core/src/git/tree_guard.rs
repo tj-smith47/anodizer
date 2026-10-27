@@ -1,9 +1,15 @@
 //! The files a version writeback wrote, each recorded before its first
 //! write, put back when the writeback stops before its commit.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
+
+mod state;
+
+pub use state::EditState;
+#[cfg(test)]
+use state::parse_index;
+use state::{Checkout, IndexEntry, path_edit_state, read_checkout, read_index, rel_in};
 
 /// A version writeback's record of every file it wrote, with the bytes and
 /// the index entry each held before the first write.
@@ -48,98 +54,20 @@ struct Entry {
 pub enum ForeignEdit {
     /// The file differed from `HEAD` when the writeback first recorded it.
     BeforeTheWriteback,
-    /// The file changed after the writeback wrote it.
-    AfterTheWrite,
+    /// The file changed while the run went on: after the writeback wrote
+    /// it, or after the plan pass found it clean and before the writeback
+    /// first wrote it (a lockstep run writes its version files after
+    /// `cargo update`).
+    DuringTheRun,
 }
 
 impl std::fmt::Display for ForeignEdit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::BeforeTheWriteback => "held uncommitted changes before the version writeback",
-            Self::AfterTheWrite => "changed after the run wrote it",
+            Self::DuringTheRun => "changed during the run",
         })
     }
-}
-
-/// How a file differs from `HEAD` before the writeback writes it, read
-/// from its two-letter `git status --porcelain` code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EditState {
-    /// The index differs from `HEAD`; the working tree matches the index.
-    Staged,
-    /// The working tree differs from the index; the index matches `HEAD`.
-    Unstaged,
-    /// Both differ.
-    StagedAndUnstaged,
-    /// `HEAD` does not hold the path and the index marks it to be added
-    /// (`git add -N`); its content is the operator's.
-    IntentToAdd,
-    /// `HEAD` does not hold the path and the index does (`git add`).
-    NewlyStaged,
-    /// A merge left the path with conflict stages.
-    Unmerged,
-}
-
-impl EditState {
-    /// The state a porcelain code names, `None` for a path that holds no
-    /// operator change git knows of: untracked (`??`), ignored (`!!`) or
-    /// unchanged. A path added in the index (`A` first, `AM` and `AD`
-    /// included) is [`EditState::NewlyStaged`], an intent-to-add one (` A`)
-    /// [`EditState::IntentToAdd`], and every unmerged pair (`DD`, `AU`,
-    /// `UD`, `UA`, `DU`, `AA`, `UU`) [`EditState::Unmerged`].
-    ///
-    /// ```
-    /// use anodizer_core::git::EditState;
-    /// assert_eq!(EditState::from_porcelain(" M"), Some(EditState::Unstaged));
-    /// assert_eq!(EditState::from_porcelain("AA"), Some(EditState::Unmerged));
-    /// assert_eq!(EditState::from_porcelain("A "), Some(EditState::NewlyStaged));
-    /// assert_eq!(EditState::from_porcelain(" A"), Some(EditState::IntentToAdd));
-    /// assert_eq!(EditState::from_porcelain("??"), None);
-    /// ```
-    pub fn from_porcelain(code: &str) -> Option<Self> {
-        let mut chars = code.chars();
-        let (x, y) = (chars.next()?, chars.next()?);
-        match (x, y) {
-            ('D', 'D') | ('A', 'U') | ('U', _) | ('D', 'U') | ('A', 'A') => Some(Self::Unmerged),
-            ('?', '?') | ('!', '!') | (' ', ' ') => None,
-            ('A', _) => Some(Self::NewlyStaged),
-            (' ', 'A') => Some(Self::IntentToAdd),
-            (' ', _) => Some(Self::Unstaged),
-            (_, ' ') => Some(Self::Staged),
-            _ => Some(Self::StagedAndUnstaged),
-        }
-    }
-}
-
-impl std::fmt::Display for EditState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Staged => "staged",
-            Self::Unstaged => "unstaged",
-            Self::StagedAndUnstaged => "staged and unstaged",
-            Self::IntentToAdd => "intent-to-add",
-            Self::NewlyStaged => "newly staged",
-            Self::Unmerged => "unmerged: a merge conflict",
-        })
-    }
-}
-
-/// One index entry of a path: an unmerged path has one per stage, and an
-/// intent-to-add entry (`git add -N`) is restored with `git add -N`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct IndexEntry {
-    mode: String,
-    oid: String,
-    stage: String,
-    intent_to_add: bool,
-}
-
-/// The checkout holding the guard's directory and its index, read at the
-/// first recorded write.
-struct Checkout {
-    top: PathBuf,
-    /// The whole index: path → its entries, every stage.
-    index: BTreeMap<String, Vec<IndexEntry>>,
 }
 
 struct Journal {
@@ -153,11 +81,19 @@ struct Journal {
     /// writeback still running as the run ends cannot write over a file
     /// the exit path has just put back.
     closed: bool,
+    /// The files the plan pass before this writeback recorded clean: one of
+    /// them found edited when the writeback records it changed during the
+    /// run.
+    planned_clean: Vec<PathBuf>,
 }
 
 thread_local! {
     /// The guards taken on this thread, innermost last.
     static CURRENT: std::cell::RefCell<Vec<Arc<Mutex<Journal>>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The directory of the last plan pass on this thread and the files it
+    /// recorded clean, taken by the next [`TreeGuard::take`] of that
+    /// directory.
+    static PLANNED: std::cell::RefCell<Option<(PathBuf, Vec<PathBuf>)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Every guard not yet finished, on any thread, for the exit path.
@@ -170,12 +106,18 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl TreeGuard {
     /// Start recording the writes of a writeback rooted at `dir`.
     pub fn take(dir: &Path) -> Self {
+        let planned_clean = PLANNED
+            .with(|p| p.borrow_mut().take())
+            .filter(|(planned, _)| planned == dir)
+            .map(|(_, clean)| clean)
+            .unwrap_or_default();
         let journal = Arc::new(Mutex::new(Journal {
             dir: dir.to_path_buf(),
             checkout: None,
             entries: Vec::new(),
             planning: false,
             closed: false,
+            planned_clean,
         }));
         CURRENT.with(|c| c.borrow_mut().push(journal.clone()));
         let mut open = lock(&OPEN);
@@ -203,16 +145,26 @@ impl TreeGuard {
             entries: Vec::new(),
             planning: true,
             closed: false,
+            planned_clean: Vec::new(),
         }));
         CURRENT.with(|c| c.borrow_mut().push(journal.clone()));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write));
         CURRENT.with(|c| c.borrow_mut().retain(|j| !Arc::ptr_eq(j, &journal)));
         let result = result.unwrap_or_else(|p| std::panic::resume_unwind(p));
-        let edits = lock(&journal)
+        let j = lock(&journal);
+        let edits = j
             .entries
             .iter()
             .filter_map(|e| e.edited.map(|state| (e.path.clone(), state)))
             .collect();
+        let clean = j
+            .entries
+            .iter()
+            .filter(|e| e.edited.is_none())
+            .map(|e| e.path.clone())
+            .collect();
+        drop(j);
+        PLANNED.with(|p| *p.borrow_mut() = Some((dir.to_path_buf(), clean)));
         (result, edits)
     }
 
@@ -410,7 +362,8 @@ pub fn uncommitted_edits_refusal(edits: &[(PathBuf, EditState)]) -> Option<Strin
 
 /// The files among `paths` a commit would carry with edits the run did
 /// not make, each with how: recorded by the writeback guard of this thread
-/// while it differed from `HEAD`, staged or not, or changed since the
+/// while it differed from `HEAD`, staged or not, before the run (or after
+/// the plan pass found it clean, during the run), or changed since the
 /// writeback last wrote it.
 pub fn edits_the_run_did_not_make(paths: &[PathBuf]) -> Vec<(PathBuf, ForeignEdit)> {
     let Some(journal) = CURRENT.with(|c| c.borrow().last().cloned()) else {
@@ -423,11 +376,16 @@ pub fn edits_the_run_did_not_make(paths: &[PathBuf]) -> Vec<(PathBuf, ForeignEdi
             let p = std::path::absolute(p).unwrap_or_else(|_| p.clone());
             let entry = j.entries.iter().find(|e| e.path == p)?;
             if entry.edited.is_some() {
-                return Some((p, ForeignEdit::BeforeTheWriteback));
+                let how = if j.planned_clean.contains(&p) {
+                    ForeignEdit::DuringTheRun
+                } else {
+                    ForeignEdit::BeforeTheWriteback
+                };
+                return Some((p, how));
             }
             let written = entry.written.as_ref()?;
             (std::fs::read(&p).ok().as_ref() != Some(written))
-                .then_some((p, ForeignEdit::AfterTheWrite))
+                .then_some((p, ForeignEdit::DuringTheRun))
         })
         .collect()
 }
@@ -444,11 +402,16 @@ pub fn put_back_open_writebacks() {
     }
 }
 
-/// What a put-back did: every file put back and every one left as it is,
-/// with the reason.
+/// What a put-back did: every file put back, every one changed after the
+/// run wrote it whose rewrite was undid around that change, and every one
+/// left as it is, with the reason. A file is named in one list only.
 #[derive(Debug, Default)]
 pub struct PutBack {
     pub restored: Vec<PathBuf>,
+    /// Changed after the run wrote it: the run's own edit is taken out and
+    /// the later change kept (`git merge-file` of the current bytes, the
+    /// run's and the bytes before the run).
+    pub merged: Vec<PathBuf>,
     pub left: Vec<(PathBuf, String)>,
 }
 
@@ -465,22 +428,30 @@ impl PutBack {
             .map(|(p, why)| format!("{} ({why})", shown(p)))
             .collect();
         left.sort();
-        match (restored.is_empty(), left.is_empty()) {
-            (true, true) => None,
-            (false, true) => Some(format!(
-                "the run put back each file it wrote as it found it: {}",
-                restored.join(", ")
-            )),
-            (true, false) => Some(format!(
-                "the run could not put back the files it wrote: {}; see `git status`",
-                left.join(", ")
-            )),
-            (false, false) => Some(format!(
-                "the run put back {} and could not put back {}; see `git status`",
-                restored.join(", "),
-                left.join(", ")
-            )),
+        let mut merged: Vec<String> = self.merged.iter().map(|p| shown(p)).collect();
+        merged.sort();
+        if merged.is_empty() && left.is_empty() {
+            return (!restored.is_empty()).then(|| {
+                format!(
+                    "the run put back each file it wrote as it found it: {}",
+                    restored.join(", ")
+                )
+            });
         }
+        let mut clauses = Vec::new();
+        if !restored.is_empty() {
+            clauses.push(format!("put back {}", restored.join(", ")));
+        }
+        if !merged.is_empty() {
+            clauses.push(format!(
+                "undid its rewrite of {} and kept the change made after it",
+                merged.join(", ")
+            ));
+        }
+        if !left.is_empty() {
+            clauses.push(format!("could not put back {}", left.join(", ")));
+        }
+        Some(format!("the run {}; see `git status`", clauses.join("; ")))
     }
 
     /// `error` with this note under its first line.
@@ -539,7 +510,18 @@ impl std::error::Error for NoteLink {
     }
 }
 
-/// Why a put-back left a file the writeback wrote as it is.
+/// How a put-back ended for one recorded file.
+enum Fate {
+    /// The file already held its bytes from before the run.
+    Unchanged,
+    Restored,
+    /// Changed after the run wrote it; the run's own edit was taken out.
+    Merged,
+    Left(String),
+}
+
+/// Why a put-back left a file changed after the run wrote it as it is,
+/// when there is no checkout to merge in.
 const KEPT: &str = "changed after the run wrote it, so the change is kept";
 
 fn put_back_journal(journal: &Mutex<Journal>) -> PutBack {
@@ -553,44 +535,58 @@ fn put_back_journal(journal: &Mutex<Journal>) -> PutBack {
         j.closed = true;
         (std::mem::take(&mut j.entries), j.checkout.take().flatten())
     };
+    let top = checkout.as_ref().map(|c| c.top.as_path());
     let mut outcome = PutBack::default();
-    let mut index_paths: Vec<(PathBuf, String)> = Vec::new();
+    let mut index_paths: Vec<IndexWork> = Vec::new();
     // Latest first, so a file recorded under two spellings ends with the
     // bytes its first record read.
     for entry in entries.iter().rev() {
         let current = std::fs::read(&entry.path).ok();
-        let result = match &entry.before {
-            Before::Unreadable(why) => Err(format!("unreadable before the run: {why}")),
-            Before::Absent if current.is_none() => Ok(false),
-            Before::Bytes(bytes) if current.as_ref() == Some(bytes) => Ok(false),
-            // Something changed the file after the writeback wrote it: its
-            // bytes are no longer the run's to put back.
-            _ if entry.written.is_some() && current != entry.written => Err(KEPT.to_string()),
-            Before::Absent => std::fs::remove_file(&entry.path)
-                .map(|()| true)
-                .map_err(|e| e.to_string()),
-            Before::Bytes(bytes) => std::fs::write(&entry.path, bytes)
-                .map(|()| true)
-                .map_err(|e| e.to_string()),
+        let changed_after = entry.written.is_some() && current != entry.written;
+        let fate = match &entry.before {
+            Before::Unreadable(why) => Fate::Left(format!("unreadable before the run: {why}")),
+            Before::Absent if current.is_none() => Fate::Unchanged,
+            Before::Bytes(bytes) if current.as_ref() == Some(bytes) => Fate::Unchanged,
+            // Something changed the file after the writeback wrote it: the
+            // change is the operator's (or a hook's) and is kept.
+            _ if changed_after => keep_the_later_change(entry, current.as_deref(), top),
+            Before::Absent => match std::fs::remove_file(&entry.path) {
+                Ok(()) => Fate::Restored,
+                Err(e) => Fate::Left(e.to_string()),
+            },
+            Before::Bytes(bytes) => match std::fs::write(&entry.path, bytes) {
+                Ok(()) => Fate::Restored,
+                Err(e) => Fate::Left(e.to_string()),
+            },
         };
-        match result {
-            Ok(changed) => {
-                if changed {
-                    outcome.restored.push(entry.path.clone());
-                }
-                if let Some(rel) = checkout.as_ref().and_then(|c| rel_in(&c.top, &entry.path)) {
-                    index_paths.push((entry.path.clone(), rel));
-                }
-            }
-            Err(why) => {
-                if why == KEPT
-                    && let Some(rel) = checkout.as_ref().and_then(|c| rel_in(&c.top, &entry.path))
-                {
-                    index_paths.push((entry.path.clone(), rel));
-                }
-                outcome.left.push((entry.path.clone(), why));
-            }
+        let rel = checkout.as_ref().and_then(|c| rel_in(&c.top, &entry.path));
+        let index = match (&fate, rel) {
+            (Fate::Left(why), _) if why.starts_with("unreadable") => None,
+            (_, None) => None,
+            (_, Some(rel)) if changed_after => Some(IndexWork {
+                path: entry.path.clone(),
+                rel,
+                written: entry.written.clone(),
+                after: Some(AfterChange {
+                    current: current.clone(),
+                    merged: matches!(fate, Fate::Merged),
+                }),
+            }),
+            (Fate::Left(_), _) => None,
+            (_, Some(rel)) => Some(IndexWork {
+                path: entry.path.clone(),
+                rel,
+                written: entry.written.clone(),
+                after: None,
+            }),
+        };
+        match fate {
+            Fate::Unchanged => {}
+            Fate::Restored => outcome.restored.push(entry.path.clone()),
+            Fate::Merged => outcome.merged.push(entry.path.clone()),
+            Fate::Left(why) => outcome.left.push((entry.path.clone(), why)),
         }
+        index_paths.extend(index);
     }
     if let Some(checkout) = checkout {
         restore_index(&checkout, &index_paths, &mut outcome);
@@ -600,45 +596,227 @@ fn put_back_journal(journal: &Mutex<Journal>) -> PutBack {
     outcome
 }
 
-/// Give each path its recorded index entry back.
-fn restore_index(checkout: &Checkout, paths: &[(PathBuf, String)], outcome: &mut PutBack) {
+/// A file changed after the run wrote it: take the run's own edit out and
+/// keep the later change (`git merge-file`, the current bytes against the
+/// run's with the bytes from before the run as the other side). When the
+/// two touch the same lines, the file is left as it is.
+fn keep_the_later_change(entry: &Entry, current: Option<&[u8]>, top: Option<&Path>) -> Fate {
+    let (Before::Bytes(before), Some(written)) = (&entry.before, entry.written.as_deref()) else {
+        return Fate::Left("created by the run and changed after it, so it is kept".to_string());
+    };
+    let Some(current) = current else {
+        return Fate::Left("removed after the run wrote it, so it stays removed".to_string());
+    };
+    let Some(top) = top else {
+        return Fate::Left(KEPT.to_string());
+    };
+    let merged = match merge_out_the_run(top, current, written, before) {
+        Ok(Some(merged)) => merged,
+        Ok(None) => {
+            let held = first_rewritten_line(before, written)
+                .map(|line| format!(", still holding the run's `{line}`"))
+                .unwrap_or_default();
+            return Fate::Left(format!(
+                "changed after the run wrote it beside the run's own edit, so it is kept as it is{held}"
+            ));
+        }
+        Err(why) => return Fate::Left(format!("{KEPT}; undoing the run's edit failed: {why}")),
+    };
+    match std::fs::write(&entry.path, merged) {
+        Ok(()) => Fate::Merged,
+        Err(e) => Fate::Left(format!("{KEPT}; undoing the run's edit failed: {e}")),
+    }
+}
+
+/// `current` with the change from `written` back to `before` applied:
+/// `None` when that change and the one made after the run wrote the file
+/// touch the same lines.
+fn merge_out_the_run(
+    top: &Path,
+    current: &[u8],
+    written: &[u8],
+    before: &[u8],
+) -> Result<Option<Vec<u8>>, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    for (name, bytes) in [
+        ("current", current),
+        ("written", written),
+        ("before", before),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        files.push(path.to_string_lossy().into_owned());
+    }
+    let mut args = vec!["merge-file", "-p", "-q"];
+    args.extend(files.iter().map(String::as_str));
+    let out = git_output(top, &args, None)?;
+    match out.status.code() {
+        Some(0) => Ok(Some(out.stdout)),
+        // A positive status counts the conflicts; git reports an error
+        // with a negative one, read as 255 or above.
+        Some(n) if (1..=127).contains(&n) => Ok(None),
+        _ => Err(super::shown_git_text(
+            String::from_utf8_lossy(&out.stderr).trim(),
+            &args,
+        )),
+    }
+}
+
+/// The first line the run's write changed, as the run wrote it.
+fn first_rewritten_line(before: &[u8], written: &[u8]) -> Option<String> {
+    let before = String::from_utf8_lossy(before);
+    let written = String::from_utf8_lossy(written);
+    let mut old = before.lines();
+    written
+        .lines()
+        .find(|line| old.next() != Some(*line))
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+}
+
+/// A path's stage-0 entry, an intent-to-add one aside.
+fn staged(entries: Option<&Vec<IndexEntry>>) -> Option<&IndexEntry> {
+    entries.and_then(|n| n.iter().find(|e| e.stage == "0" && !e.intent_to_add))
+}
+
+/// A recorded path whose index entries the put-back looks at.
+struct IndexWork {
+    path: PathBuf,
+    rel: String,
+    /// What the run last wrote to the file, when it wrote it.
+    written: Option<Vec<u8>>,
+    /// Set for a file changed after the run wrote it: its index entry is
+    /// given back only when it holds the run's bytes, and pointed at the
+    /// merged file when it held the later change.
+    after: Option<AfterChange>,
+}
+
+struct AfterChange {
+    current: Option<Vec<u8>>,
+    merged: bool,
+}
+
+/// What the index does with a path, read against its entries now.
+enum IndexStep {
+    Keep,
+    Restore,
+    /// `git add` the merged file: the index held the later change.
+    Repoint,
+}
+
+/// The run changes the index only by staging what it wrote for the bump
+/// commit, so an entry is given back when it holds the run's bytes or is
+/// as the run found it, and kept when something else staged it during the
+/// run. A file changed after the run wrote it whose index held that later
+/// change is pointed at the merged file instead.
+fn index_step(
+    top: &Path,
+    work: &IndexWork,
+    was: Option<&Vec<IndexEntry>>,
+    now: Option<&Vec<IndexEntry>>,
+) -> Result<IndexStep, String> {
+    let Some(now) = staged(now) else {
+        return Ok(if work.after.is_some() {
+            IndexStep::Keep
+        } else {
+            IndexStep::Restore
+        });
+    };
+    if let Some(written) = &work.written
+        && now.oid == hash_object(top, &work.rel, written)?
+    {
+        return Ok(IndexStep::Restore);
+    }
+    let Some(after) = &work.after else {
+        let untouched = staged(was).is_some_and(|w| w.oid == now.oid);
+        return Ok(if untouched || work.written.is_none() {
+            IndexStep::Restore
+        } else {
+            IndexStep::Keep
+        });
+    };
+    match &after.current {
+        Some(current) if after.merged && now.oid == hash_object(top, &work.rel, current)? => {
+            Ok(IndexStep::Repoint)
+        }
+        _ => Ok(IndexStep::Keep),
+    }
+}
+
+/// The object id git gives `bytes` as the file `rel`, its attributes
+/// (a clean filter, line endings) applied.
+fn hash_object(top: &Path, rel: &str, bytes: &[u8]) -> Result<String, String> {
+    let out = git_output(top, &["hash-object", "--stdin", "--path", rel], Some(bytes))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Give each path its recorded index entry back; a file changed after the
+/// run wrote it as [`index_step`] decides.
+fn restore_index(checkout: &Checkout, paths: &[IndexWork], outcome: &mut PutBack) {
     if paths.is_empty() {
         return;
     }
     let now = match read_index(&checkout.top) {
         Ok(now) => now,
         Err(why) => {
-            for (path, _) in paths {
-                outcome
-                    .left
-                    .push((path.clone(), format!("index entry: {why}")));
+            for work in paths {
+                index_failed(outcome, &work.path, &why);
             }
             return;
         }
     };
-    for (path, rel) in paths {
+    for work in paths {
+        let rel = &work.rel;
         let was = checkout.index.get(rel);
-        if now.get(rel) == was {
-            continue;
-        }
-        let result = match was {
-            Some(entries) => restore_entries(&checkout.top, rel, entries),
-            None => git(
+        let result = match index_step(&checkout.top, work, was, now.get(rel)) {
+            Err(why) => Err(why),
+            Ok(IndexStep::Keep) => continue,
+            Ok(IndexStep::Restore) if now.get(rel) == was => continue,
+            Ok(IndexStep::Restore) => match was {
+                Some(entries) => restore_entries(&checkout.top, rel, entries),
+                None => git(
+                    &checkout.top,
+                    &["update-index", "--force-remove", "--", rel],
+                )
+                .map(drop),
+            },
+            Ok(IndexStep::Repoint) => git(
                 &checkout.top,
-                &["update-index", "--force-remove", "--", rel],
+                &["add", "--", &crate::git::literal_pathspec(rel)],
             )
             .map(drop),
         };
         match result {
             Ok(()) => {
-                if !outcome.restored.contains(path) {
-                    outcome.restored.push(path.clone());
+                let named = outcome.restored.contains(&work.path)
+                    || outcome.merged.contains(&work.path)
+                    || outcome.left.iter().any(|(p, _)| *p == work.path);
+                if !named {
+                    outcome.restored.push(work.path.clone());
                 }
             }
-            Err(why) => outcome
-                .left
-                .push((path.clone(), format!("index entry: {why}"))),
+            Err(why) => index_failed(outcome, &work.path, &why),
         }
+    }
+}
+
+/// Name `path` as left for its index entry, once: a file put back or
+/// merged moves to the left list, and one already there gets the reason
+/// added.
+fn index_failed(outcome: &mut PutBack, path: &Path, why: &str) {
+    let why = format!("index entry: {why}");
+    outcome.restored.retain(|p| p != path);
+    outcome.merged.retain(|p| p != path);
+    match outcome.left.iter_mut().find(|(p, _)| p == path) {
+        Some((_, reason)) => {
+            reason.push_str("; ");
+            reason.push_str(&why);
+        }
+        None => outcome.left.push((path.to_path_buf(), why)),
     }
 }
 
@@ -652,16 +830,12 @@ fn restore_entries(top: &Path, rel: &str, entries: &[IndexEntry]) -> Result<(), 
     for e in entries.iter().filter(|e| !e.intent_to_add) {
         input.push_str(&format!("{} {} {}\t{rel}\0", e.mode, e.oid, e.stage));
     }
-    let mut cmd = super::git_command();
-    cmd.arg("-C")
-        .arg(top)
-        .args(["update-index", "-z", "--index-info"]);
-    let out = crate::run::ending_tool_output_with_input(&mut cmd, input.as_bytes())
-        .map_err(|e| e.to_string())?;
+    let args = ["update-index", "-z", "--index-info"];
+    let out = git_output(top, &args, Some(input.as_bytes()))?;
     if !out.status.success() {
         return Err(super::shown_git_text(
             String::from_utf8_lossy(&out.stderr).trim(),
-            &["update-index", "-z", "--index-info"],
+            &args,
         ));
     }
     if entries.iter().any(|e| e.intent_to_add) {
@@ -673,110 +847,26 @@ fn restore_entries(top: &Path, rel: &str, entries: &[IndexEntry]) -> Result<(), 
     Ok(())
 }
 
-fn read_checkout(dir: &Path) -> Option<Checkout> {
-    let top = git(dir, &["rev-parse", "--show-toplevel"]).ok()?;
-    let top = PathBuf::from(String::from_utf8_lossy(&top).trim());
-    let index = read_index(&top).ok()?;
-    Some(Checkout { top, index })
-}
-
-/// Git's flag for an intent-to-add entry (`CE_INTENT_TO_ADD`, `cache.h`).
-const INTENT_TO_ADD: u32 = 1 << 29;
-
-/// The whole index, every stage, through `git ls-files -s -z --debug`: each
-/// `<mode> <id> <stage>\t<path>` record ends in a NUL and is followed by
-/// its debug lines, the last of them `  size: <n>\tflags: <hex>`.
-fn read_index(top: &Path) -> Result<BTreeMap<String, Vec<IndexEntry>>, String> {
-    let out = git(top, &["ls-files", "-s", "-z", "--debug"])?;
-    Ok(parse_index(&String::from_utf8_lossy(&out)))
-}
-
-fn parse_index(text: &str) -> BTreeMap<String, Vec<IndexEntry>> {
-    let mut index: BTreeMap<String, Vec<IndexEntry>> = BTreeMap::new();
-    let mut pending: Option<(String, IndexEntry)> = None;
-    for chunk in text.split('\0') {
-        // A chunk is the debug lines of the record before it, then the next
-        // record's header (none after the last record).
-        // Debug lines are indented and a record starts with its mode, so a
-        // path holding `flags: ` is never read as one.
-        let debug_at = chunk
-            .starts_with("  ")
-            .then(|| chunk.find("flags: "))
-            .flatten();
-        let header = match debug_at {
-            Some(at) => {
-                let rest = &chunk[at + "flags: ".len()..];
-                let (flags, header) = rest.split_once('\n').unwrap_or((rest, ""));
-                if let Some((rel, mut entry)) = pending.take() {
-                    entry.intent_to_add =
-                        u32::from_str_radix(flags.trim(), 16).is_ok_and(|f| f & INTENT_TO_ADD != 0);
-                    index.entry(rel).or_default().push(entry);
-                }
-                header
-            }
-            None => chunk,
-        };
-        let Some((meta, rel)) = header.split_once('\t') else {
-            continue;
-        };
-        let mut fields = meta.split(' ');
-        if let (Some(mode), Some(oid), Some(stage)) = (fields.next(), fields.next(), fields.next())
-        {
-            pending = Some((
-                rel.to_string(),
-                IndexEntry {
-                    mode: mode.to_string(),
-                    oid: oid.to_string(),
-                    stage: stage.to_string(),
-                    intent_to_add: false,
-                },
-            ));
-        }
-    }
-    if let Some((rel, entry)) = pending {
-        index.entry(rel).or_default().push(entry);
-    }
-    index
-}
-
-/// How `path` differs from `HEAD` in the index or the working tree, `None`
-/// when it does not or when `HEAD` does not hold it (added, intent-to-add,
-/// untracked): see [`EditState::from_porcelain`].
-fn path_edit_state(top: &Path, path: &Path) -> Option<EditState> {
-    let rel = rel_in(top, path)?;
-    let out = git(
-        top,
-        &[
-            "--no-optional-locks",
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=no",
-            "--",
-            &crate::git::literal_pathspec(&rel),
-        ],
-    )
-    .ok()?;
-    let status = String::from_utf8_lossy(&out);
-    EditState::from_porcelain(status.get(..2)?)
-}
-
-/// `path` relative to the checkout `top`, in git's `/` spelling.
-fn rel_in(top: &Path, path: &Path) -> Option<String> {
-    let real = |p: &Path| crate::path_util::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let top = real(top);
-    let parent = real(path.parent()?);
-    let rel = parent.join(path.file_name()?);
-    let rel = rel.strip_prefix(&top).ok()?;
-    Some(crate::path_util::slash_display(rel))
-}
-
-/// Run git in `dir` and return its stdout. On the exit path the thread
-/// holding the spawn gate starts it directly.
-fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+/// Run git in `dir`, `input` on its stdin, and return what it printed,
+/// whatever its exit. On the exit path the thread holding the spawn gate
+/// starts it directly.
+fn git_output(
+    dir: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Result<std::process::Output, String> {
     let mut cmd = super::git_command();
     cmd.arg("-C").arg(dir).args(args);
-    let out = crate::run::ending_tool_output(&mut cmd).map_err(|e| e.to_string())?;
+    match input {
+        Some(input) => crate::run::ending_tool_output_with_input(&mut cmd, input),
+        None => crate::run::ending_tool_output(&mut cmd),
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Run git in `dir` and return its stdout, its stderr as the error.
+fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = git_output(dir, args, None)?;
     if out.status.success() {
         Ok(out.stdout)
     } else {

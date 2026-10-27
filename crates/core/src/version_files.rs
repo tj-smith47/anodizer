@@ -17,8 +17,10 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use regex::Regex;
+
+use crate::error_class::{deterministic, deterministic_msg};
 
 /// Outcome of rewriting one enrolled entry.
 ///
@@ -70,13 +72,16 @@ pub struct FileRewrite {
 /// would silently widen to a region matcher) or is not a valid regex.
 pub fn anchor_regex(path: &str, anchor: &str, version: &str) -> Result<Regex> {
     if !anchor.contains("{version}") {
-        bail!(
+        return Err(deterministic_msg(format!(
             "version_files anchor for {path} must contain the {{version}} placeholder (got {anchor:?})"
-        );
+        )));
     }
     let pattern = anchor.replace("{version}", &regex::escape(version));
-    Regex::new(&pattern)
-        .map_err(|e| anyhow::anyhow!("version_files anchor for {path} is not a valid regex: {e}"))
+    Regex::new(&pattern).map_err(|e| {
+        deterministic_msg(format!(
+            "version_files anchor for {path} is not a valid regex: {e}"
+        ))
+    })
 }
 
 /// The word-boundary matcher for one version, covering the bare (`0.1.0`) and
@@ -219,7 +224,8 @@ pub fn rewrite_version_in_files(
 
     for (path, mut indices) in groups {
         let original = fs::read_to_string(root.join(&path))
-            .with_context(|| format!("failed to read version file {path}"))?;
+            .with_context(|| format!("failed to read version file {path}"))
+            .map_err(deterministic)?;
         // Anchored entries claim their regions before the bare sweep sees the
         // file, and within each half the longest `old` goes first — a shorter
         // `old` that is a word-boundary prefix of a longer one (`0.1.0` inside
@@ -247,14 +253,11 @@ pub fn rewrite_version_in_files(
                         .map(|m| (m.start(), m.end()))
                         .collect();
                     if regions.is_empty() {
-                        bail!(
+                        return Err(deterministic_msg(format!(
                             "version_files: crate '{}' enrolled {} with match {:?} but it matched \
                              nothing (expected version {}); fix the anchor or remove the enrollment",
-                            rewrite.owner,
-                            rewrite.path,
-                            anchor,
-                            rewrite.old,
-                        );
+                            rewrite.owner, rewrite.path, anchor, rewrite.old,
+                        )));
                     }
                     Some(regions)
                 }
@@ -352,7 +355,8 @@ pub fn check_version_present(
     let mut results = Vec::with_capacity(entries.len());
     for (path, anchor) in entries {
         let content = fs::read_to_string(root.join(path))
-            .with_context(|| format!("failed to read version file {path}"))?;
+            .with_context(|| format!("failed to read version file {path}"))
+            .map_err(deterministic)?;
         let present = match anchor {
             // A selected region counts only when the version sits inside it on
             // a word boundary read against the whole file: the anchor's own
@@ -638,6 +642,7 @@ mod tests {
         let missing = "nope.yaml".to_string();
         let err = rewrite_version_in_files(dir.path(), &[bare(&missing, "0.1.0", "0.2.0")], false)
             .unwrap_err();
+        assert!(crate::error_class::is_deterministic(&err), "{err}");
         let err = err.to_string();
         assert!(
             err.contains("failed to read version file nope.yaml"),
@@ -703,9 +708,9 @@ mod tests {
 
     #[test]
     fn anchor_regex_requires_version_placeholder() {
-        let err = anchor_regex("values.yaml", r"image:.*", "0.7.0")
-            .unwrap_err()
-            .to_string();
+        let err = anchor_regex("values.yaml", r"image:.*", "0.7.0").unwrap_err();
+        assert!(crate::error_class::is_deterministic(&err), "{err}");
+        let err = err.to_string();
         assert!(err.contains("values.yaml"), "err: {err}");
         assert!(err.contains("{version} placeholder"), "err: {err}");
         assert!(err.contains("image:.*"), "err: {err}");
@@ -713,9 +718,9 @@ mod tests {
 
     #[test]
     fn anchor_regex_rejects_an_invalid_regex() {
-        let err = anchor_regex("values.yaml", r"image:[.*v{version}", "0.7.0")
-            .unwrap_err()
-            .to_string();
+        let err = anchor_regex("values.yaml", r"image:[.*v{version}", "0.7.0").unwrap_err();
+        assert!(crate::error_class::is_deterministic(&err), "{err}");
+        let err = err.to_string();
         assert!(err.contains("is not a valid regex"), "err: {err}");
     }
 
@@ -774,8 +779,9 @@ mod tests {
             ],
             false,
         )
-        .unwrap_err()
-        .to_string();
+        .unwrap_err();
+        assert!(crate::error_class::is_deterministic(&err), "{err}");
+        let err = err.to_string();
         assert!(err.contains("crate 'app'"), "err: {err}");
         assert!(err.contains("bad.md"), "err: {err}");
         assert!(err.contains("matched nothing"), "err: {err}");

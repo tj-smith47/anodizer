@@ -139,6 +139,7 @@ Caused by:
 
 Caused by:
   No such file or directory (os error 2)
+anodizer-error-class: deterministic
 ```
 
 Fix the layout until `cargo metadata` reads it, then run the command again.

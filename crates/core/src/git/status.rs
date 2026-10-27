@@ -28,6 +28,31 @@ pub fn local_git_user_email_in(cwd: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// Why git cannot make a commit in the repository at `cwd` for want of an
+/// author or committer identity (no `user.name` / `user.email` and none it
+/// can guess, or `user.useConfigOnly` set): git's own last line, its
+/// `fatal: ` prefix dropped. `None` when both identities resolve, the
+/// `GIT_AUTHOR_*` / `GIT_COMMITTER_*` variables included.
+pub fn missing_commit_identity_in(cwd: &Path) -> Option<String> {
+    for var in ["GIT_COMMITTER_IDENT", "GIT_AUTHOR_IDENT"] {
+        let out = match crate::git::git_capture_in(cwd, &["var", var]) {
+            Ok(out) => out,
+            Err(e) => return Some(format!("{e:#}")),
+        };
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let line = stderr
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("git var failed");
+            return Some(line.strip_prefix("fatal: ").unwrap_or(line).to_string());
+        }
+    }
+    None
+}
+
 /// Check whether `git` is available in PATH.
 ///
 /// Binary-presence probe; the working directory has no effect on

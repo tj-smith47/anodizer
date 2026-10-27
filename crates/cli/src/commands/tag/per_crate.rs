@@ -285,7 +285,7 @@ pub(crate) fn plan_workspace_version_bumps(
                 .map(|c| inheriting_crates_outside(c, workspace_root, &group, &crate_dir))
                 .unwrap_or_default();
             if !siblings.is_empty() {
-                anyhow::bail!(
+                refuse!(
                     "cannot tag crate '{name}' at {version}: {}",
                     anodizer_core::config::inherited_version_shared_conflict(
                         &anodizer_core::config::InheritedManifests::of(workspace_root, &crate_dir),

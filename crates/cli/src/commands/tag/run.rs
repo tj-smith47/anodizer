@@ -88,9 +88,8 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     // `v1.2.3` is exactly `parse_semver`'s contract.
     let version_override: Option<String> = match opts.version_override.as_deref() {
         Some(raw) => {
-            let sv = git::parse_semver(raw).map_err(|_| {
-                anyhow::anyhow!("--version {:?} is not a valid semver version", raw)
-            })?;
+            let sv = git::parse_semver(raw)
+                .map_err(|_| refusal!("--version {:?} is not a valid semver version", raw))?;
             Some(sv.normalized_version_string())
         }
         None => None,
@@ -153,7 +152,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
             None,
         )?;
         let info = load_crate_tag_info(&loaded_config, crate_name).ok_or_else(|| {
-            anyhow::anyhow!(
+            refusal!(
                 "--crate '{}': crate resolved but its tag info could not be loaded",
                 crate_name
             )
@@ -204,7 +203,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         && opts.crate_name.is_none()
         && matches!(repo_shape, RepoShape::PerCrate(_))
     {
-        anyhow::bail!(
+        refuse!(
             "--custom-tag {:?} is incompatible with per-crate workspace mode; \
              pass --crate <name> to override a single crate's tag",
             ct
@@ -223,7 +222,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
             RepoShape::PerCrate(_) | RepoShape::FlatAggregate(_)
         )
     {
-        anyhow::bail!(
+        refuse!(
             "--version {:?} is incompatible with per-crate workspace mode; \
              pass --crate <name> to set a single crate's version",
             v
@@ -356,7 +355,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         // be atomic with the bump commit); silently falling back to local
         // tagging would ignore explicit config, so fail loudly instead.
         if cfg.git_api_tagging {
-            anyhow::bail!(
+            refuse!(
                 "git_api_tagging: true is not supported with per-crate tagging \
                  (per-crate tags are pushed atomically with the bump commit); \
                  remove git_api_tagging or use --crate <name> to tag one crate"
@@ -442,7 +441,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     // silently ship an UNSIGNED tag. Since signing is opt-in, an explicit
     // signature request must hard-error.
     if effective_sign && cfg.git_api_tagging && push_mode {
-        anyhow::bail!(
+        refuse!(
             "signed tags (--sign / tag.sign) are incompatible with git_api_tagging \
              on a pushed tag: the GitHub API creates the tag object on the remote and \
              cannot apply your local GPG/SSH signature. Remove git_api_tagging to \
@@ -769,7 +768,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     ) && !siblings.is_empty()
         && *inherited != new_version
     {
-        anyhow::bail!(
+        refuse!(
             "cannot tag crate '{name}' at {new_version}: {}",
             anodizer_core::config::inherited_version_shared_conflict(
                 &anodizer_core::config::InheritedManifests::of(

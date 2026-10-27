@@ -122,9 +122,14 @@ pub const DRY_RUN_GATE: &str = r"(!\s*)?(?:\b[A-Za-z_][A-Za-z0-9_]*\s*(?:\(\s*\)
 /// The writeback plan pass's test: `git::planning()`, any path before it.
 pub const PLANNING_GATE: &str = r"(!\s*)?(?:\b[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*\bplanning\s*\(\s*\)";
 
-/// A call that runs the version writeback as a plan pass: everything its
-/// arguments reach runs while `git::planning()` holds.
-pub const PLAN_PASS_CALL: &str = r"\b(?:refuse_writes_over_edits|TreeGuard\s*::\s*plan)\s*\(";
+/// A call that runs the version writeback as a plan pass: the closure in
+/// its last argument runs while `git::planning()` holds. Only the two
+/// functions themselves match, called free or by the paths that name them
+/// (`super::`, `crate::commands::tag::`, `tag::`; `git::`, `crate::git::`,
+/// `anodizer_core::git::`), so a method or another module's function of
+/// the same name is no plan pass. The match starts one character before
+/// the name, since the regex crate has no look-behind.
+pub const PLAN_PASS_CALL: &str = r"(?:^|[^.\w:])(?:(?:super|crate\s*::\s*commands\s*::\s*tag|tag)\s*::\s*)?(?:refuse_writes_over_edits|(?:(?:crate|anodizer_core)\s*::\s*)?(?:git\s*::\s*)?TreeGuard\s*::\s*plan)\s*\(";
 
 /// A call that runs the version writeback for real, under the guard that
 /// puts back what it wrote.
@@ -150,6 +155,29 @@ pub fn call_span(text: &str, open: usize) -> (usize, usize) {
         }
     }
     (open + 1, text.len())
+}
+
+/// The last top-level argument of the call whose arguments span
+/// `(from, to)` of `text`, a trailing comma left out.
+pub fn last_argument(text: &str, (from, to): (usize, usize)) -> (usize, usize) {
+    let mut depth = 0usize;
+    let mut start = from;
+    let mut end = to;
+    for (i, c) in text[from..to].char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                if text[from + i + 1..to].trim().is_empty() {
+                    end = from + i;
+                    break;
+                }
+                start = from + i + 1;
+            }
+            _ => {}
+        }
+    }
+    (start, end)
 }
 
 /// The argument spans of every call `pattern` (ending at its `(`) matches

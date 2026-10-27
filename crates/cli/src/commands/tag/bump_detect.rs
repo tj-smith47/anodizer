@@ -25,7 +25,7 @@ pub(crate) fn get_messages_for_bump(
             (None, None) => git::get_last_commit_messages_in(workspace_root, 500, expand),
         },
         other => {
-            bail!("unknown branch_history mode: {}", other);
+            refuse!("unknown branch_history mode: {}", other);
         }
     }
 }

@@ -99,7 +99,7 @@ pub(crate) fn rewrite_and_stage_version_files(
 /// Distinct old versions that do not chain both rewrite: the engine applies
 /// each pair to its own occurrences. Fully identical entries dedupe to a single
 /// rewrite (lockstep crates share one pair, so they never conflict).
-/// On a refusal this `bail!`s naming the file, the anchor overlap, and
+/// On a refusal this refuses naming the file, the anchor overlap, and
 /// each side of the pair: the two crates when the entries came from different
 /// owners, and the two entries themselves — `match <anchor>` or
 /// `the whole-file entry` — when one owner wrote both, because naming "crates"
@@ -268,7 +268,7 @@ pub(crate) fn bump_repo_level(
     };
     let manifest_abs = root.join(bump.manifest_dir).join("Cargo.toml");
     if !manifest_abs.is_file() {
-        bail!(
+        refuse!(
             "version_files: the repo-level bump must write {} into {}, but that manifest does \
              not exist; create it, declare the crate under `crates:`, or drop the version_files \
              enrollment",
@@ -277,14 +277,14 @@ pub(crate) fn bump_repo_level(
         );
     }
     match anodizer_stage_build::version_sync::read_cargo_version_opt(root, bump.manifest_dir) {
-        Err(e) => bail!(
+        Err(e) => refuse!(
             "version_files: the repo-level bump must write {} into {}, but that manifest cannot \
              be read: {e:#}; fix the manifest, declare the crate under `crates:`, or drop the \
              version_files enrollment",
             bump.new_version,
             manifest_rel,
         ),
-        Ok(None) => bail!(
+        Ok(None) => refuse!(
             "version_files: the repo-level bump must write {} into a manifest, but {} declares \
              no [package].version; give the manifest a version, declare the crate under \
              `crates:`, or drop the version_files enrollment",
@@ -454,7 +454,7 @@ fn check_rewrite_pair(a: &FileRewrite, b: &FileRewrite) -> Result<()> {
     };
 
     if a.old == b.old && a.new != b.new && !bare_beside_anchored {
-        bail!(
+        refuse!(
             "version_files conflict: {}{} {} bumping FROM the same version to \
              different versions ({} {} → {} vs {} {} → {}); a file cannot hold two new versions \
              for one old one",
@@ -482,7 +482,7 @@ fn check_rewrite_pair(a: &FileRewrite, b: &FileRewrite) -> Result<()> {
         None
     };
     if let Some((first, second)) = chain {
-        bail!(
+        refuse!(
             "version_files conflict: {}{} {} whose bumps chain ({} {} → {} \
              then {} {} → {}); the second rewrite would consume the first's output — give each \
              enrollment its own `match` anchor",

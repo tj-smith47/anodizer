@@ -318,8 +318,11 @@ pub fn path_state_in(cwd: &Path, rel: &str) -> Result<PathState> {
     if tracked.status.success() {
         return Ok(PathState::Tracked);
     }
-    // `check-ignore` reads paths, not pathspecs, so `rel` is passed as is.
-    let ignored = crate::git::git_capture_in(cwd, &["check-ignore", "-q", "--", rel])?;
+    // `check-ignore` reads pathspec magic but refuses `:(literal)`, so a
+    // name starting with `:` is handed over as `./<name>`.
+    let path = crate::git::magic_free_path(rel);
+    let args = ["check-ignore", "-q", "--", path.as_str()];
+    let ignored = crate::git::git_capture_in(cwd, &args)?;
     match ignored.status.code() {
         Some(0) => Ok(PathState::Ignored),
         Some(1) => Ok(PathState::Untracked),
@@ -327,7 +330,7 @@ pub fn path_state_in(cwd: &Path, rel: &str) -> Result<PathState> {
             "{}",
             crate::redact::redact_process_env(&format!(
                 "git check-ignore {rel} failed: {}",
-                crate::git::shown_git_text(String::from_utf8_lossy(&ignored.stderr).trim(), &[rel])
+                crate::git::shown_git_text(String::from_utf8_lossy(&ignored.stderr).trim(), &args)
             ))
         ),
     }
@@ -336,7 +339,7 @@ pub fn path_state_in(cwd: &Path, rel: &str) -> Result<PathState> {
 /// The derived file the bump commit carries only while git tracks it: the
 /// lockfile cargo writes. A version file, a changelog or a manifest the
 /// repository does not track yet is committed (a first `CHANGELOG.md`).
-const COMMITTED_ONLY_WHEN_TRACKED: &str = "Cargo.lock";
+pub(crate) const COMMITTED_ONLY_WHEN_TRACKED: &str = "Cargo.lock";
 
 /// Stage the files a version writeback wrote and commit exactly those
 /// files, optionally GPG-signed.
@@ -348,10 +351,11 @@ const COMMITTED_ONLY_WHEN_TRACKED: &str = "Cargo.lock";
 /// |---|---|
 /// | tracked | yes |
 /// | ignored | no, a verbose line says git ignores it |
-/// | untracked, not ignored | yes, except a `Cargo.lock`, which a verbose line says the repository does not track |
+/// | untracked, not ignored, created by the run | yes, except a `Cargo.lock`, which a verbose line says the repository does not track |
 ///
-/// A file that differed from `HEAD` when the writeback first wrote it, or
-/// that changed after the writeback last wrote it
+/// A file that differed from `HEAD` when the writeback first wrote it (an
+/// untracked one the run did not create included, a `Cargo.lock` aside),
+/// or that changed after the writeback last wrote it
 /// ([`crate::git::edits_the_run_did_not_make`]), stops the commit before
 /// anything is staged: the commit would carry edits the run did not make.
 ///
@@ -407,7 +411,7 @@ pub fn stage_and_commit_in(
         let mut groups: Vec<String> = Vec::new();
         for how in [
             crate::git::ForeignEdit::BeforeTheWriteback,
-            crate::git::ForeignEdit::AfterTheWrite,
+            crate::git::ForeignEdit::DuringTheRun,
         ] {
             let mut names: Vec<String> = foreign
                 .iter()

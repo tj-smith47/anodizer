@@ -488,6 +488,18 @@ mod tests {
             "puts back only the checkout files a version writeback recorded before writing them, never a path under dist; a dry run writes and records none, so its put-back writes nothing",
         ),
         (
+            "core/src/git/tree_guard.rs",
+            "",
+            "keep_the_later_change",
+            "rewrites only a checkout file the version writeback recorded, taking the run's own edit out of a change made after it; a dry run records no file, so it is never reached",
+        ),
+        (
+            "core/src/git/tree_guard.rs",
+            "",
+            "merge_out_the_run",
+            "writes the three sides of git merge-file into a temporary directory of its own, never under dist; reached only from a put-back, which a dry run never has",
+        ),
+        (
             "cli/src/commands/init.rs",
             "",
             "run",
@@ -744,9 +756,9 @@ mod tests {
 
     /// Whether the code at `at` in `text` (comments and literals emptied)
     /// does not write on a dry run: it sits behind a dry-run gate
-    /// ([`behind_gate`] over [`DRY_RUN_GATE`]); or in the arguments of a
-    /// writeback plan pass ([`PLAN_PASS_CALL`]), which runs while
-    /// `git::planning()` holds and which
+    /// ([`behind_gate`] over [`DRY_RUN_GATE`]); or in the last argument of
+    /// a writeback plan pass ([`PLAN_PASS_CALL`]), the closure it runs
+    /// while `git::planning()` holds, which
     /// `every_writeback_plan_pass_writes_nothing` holds to recording each
     /// file and writing none; or in a local closure that the body names
     /// only at such places.
@@ -757,13 +769,14 @@ mod tests {
     fn dry_gated(text: &str, at: usize) -> bool {
         use crate::test_helpers::file_writes::{
             DRY_RUN_GATE, PLAN_PASS_CALL, behind_gate, call_spans, closure_references,
-            local_closures,
+            last_argument, local_closures,
         };
         fn gated(text: &str, at: usize, depth: usize) -> bool {
             if behind_gate(text, at, DRY_RUN_GATE)
                 || call_spans(text, PLAN_PASS_CALL)
-                    .iter()
-                    .any(|&(from, to)| from <= at && at < to)
+                    .into_iter()
+                    .map(|span| last_argument(text, span))
+                    .any(|(from, to)| from <= at && at < to)
             {
                 return true;
             }
@@ -1135,6 +1148,68 @@ mod tests {
             "guard_the_writeback(root, || write(log))?;",
         );
         assert_eq!(scans(&ungated), (run_bare, plan_bare, 1));
+        // Only the closure in the plan pass's last argument runs while
+        // planning holds: a recorded write reached from an earlier argument
+        // runs for real before the pass starts, and a method or another
+        // module's function of the same name is no plan pass. The dry-run
+        // scan reads `write_recorded` as the write primitive it is.
+        let recorded_dry = |whole: &str| {
+            let tg = "pub fn write_recorded(p: &Path, b: &[u8]) -> std::io::Result<()> {\n    std::fs::write(p, b)\n}\n";
+            ungated_writers(
+                &[
+                    (
+                        "cli/src/a.rs".to_string(),
+                        whole.to_string(),
+                        function_bodies(whole),
+                        item_initializers(whole),
+                    ),
+                    (
+                        "core/src/git/tree_guard.rs".to_string(),
+                        tg.to_string(),
+                        function_bodies(tg),
+                        item_initializers(tg),
+                    ),
+                ],
+                &[],
+                crate::test_helpers::file_writes::WRITE_PRIMITIVES,
+            )
+            .0
+            .into_iter()
+            .map(|b| b.2)
+            .collect::<Vec<_>>()
+        };
+        let rec = "anodizer_core::git::write_recorded(&root.join(\"LEAK\"), b)?;";
+        let with_closure = |call: &str| {
+            format!(
+                "pub fn run(root: &Path, dry_run: bool, log: &L) -> Result<()> {{\n    let write = |log: &L| -> Result<()> {{\n        {rec}\n        Ok(())\n    }};\n    {call}?;\n    Ok(())\n}}\n"
+            )
+        };
+        for call in [
+            "refuse_writes_over_edits(root, dry_run, false, log, &write)",
+            "super::refuse_writes_over_edits(root, dry_run, false, log, &write)",
+            "crate::commands::tag::refuse_writes_over_edits(\n        root,\n        dry_run,\n        false,\n        log,\n        &write,\n    )",
+            "git::TreeGuard::plan(root, || write(log)).0",
+        ] {
+            assert_eq!(
+                recorded_dry(&with_closure(call)),
+                Vec::<String>::new(),
+                "{call}"
+            );
+        }
+        for call in [
+            // F4c: the closure called eagerly inside an earlier argument.
+            "refuse_writes_over_edits(root, { write(log)?; dry_run }, false, log, &write)",
+            // F5b: a method named like the plan pass.
+            "runner.refuse_writes_over_edits(root, dry_run, false, log, &write)",
+            // Another module's function of the same name.
+            "other::refuse_writes_over_edits(root, dry_run, false, log, &write)",
+            "other::TreeGuard::plan(root, || write(log)).0",
+        ] {
+            assert_eq!(recorded_dry(&with_closure(call)), ["run"], "{call}");
+        }
+        // F4b: an earlier argument that writes before the pass starts.
+        let eager = "pub fn run(root: &Path, dry_run: bool, log: &L) -> Result<()> {\n    let write = |log: &L| -> Result<()> {\n        Ok(())\n    };\n    refuse_writes_over_edits(&prepare(root)?, dry_run, false, log, &write)?;\n    Ok(())\n}\nfn prepare(root: &Path) -> Result<PathBuf> {\n    anodizer_core::git::write_recorded(&root.join(\"EAGER\"), b)?;\n    Ok(root.to_path_buf())\n}\n";
+        assert_eq!(recorded_dry(eager), ["prepare"]);
         // A closure the body never names runs nowhere.
         let unnamed = "pub fn run(root: &Path) {\n    let write = |log: &L| {\n        std::fs::write(root, b);\n    };\n}\n";
         assert_eq!(scans(unnamed).0, vec!["run".to_string()]);

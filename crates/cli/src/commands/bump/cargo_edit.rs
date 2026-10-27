@@ -12,7 +12,7 @@
 //!     in this run.
 
 use anodizer_core::log::StageLogger;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Value};
@@ -208,12 +208,14 @@ pub fn apply_plan(
 ) -> Result<Vec<PathBuf>> {
     // Group rows into two buckets: root-rewrite (inheriting workspace version)
     // and member-rewrite (own version).
-    let ws = load_workspace(workspace_root)?.with_context(|| {
-        format!(
-            "no Cargo workspace at {}",
-            anodizer_core::path_util::display_path(workspace_root)
-        )
-    })?;
+    let ws = load_workspace(workspace_root)?
+        .with_context(|| {
+            format!(
+                "no Cargo workspace at {}",
+                anodizer_core::path_util::display_path(workspace_root)
+            )
+        })
+        .map_err(anodizer_core::error_class::deterministic)?;
     let workspace_root = ws.root.as_path();
     let member_index: BTreeMap<String, &MemberInfo> =
         ws.members.iter().map(|m| (m.name.clone(), m)).collect();
@@ -228,7 +230,7 @@ pub fn apply_plan(
         let first_next = &inheriting_bumps[0].next;
         for r in &inheriting_bumps[1..] {
             if &r.next != first_next {
-                bail!(
+                refuse!(
                     "crates {} and {} both inherit [workspace.package].version but were bumped to different targets ({} vs {})",
                     inheriting_bumps[0].crate_name,
                     r.crate_name,
