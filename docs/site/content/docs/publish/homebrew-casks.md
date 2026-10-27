@@ -5,7 +5,7 @@ weight = 85
 template = "docs.html"
 +++
 
-Anodizer generates Homebrew Cask `.rb` files for your macOS artifacts and pushes them to your tap repository. A cask is the canonical Homebrew channel for **pre-compiled binaries** — both GUI `.app` bundles (via the `app` stanza) and CLI tools (via a `binary` stanza that symlinks an executable onto the user's `PATH`). The [Homebrew Formula](/docs/publish/homebrew/) path — which compiles from source — is deprecated upstream for pre-built release binaries; use a cask. Set `binaries:` to ship a CLI; set `app:` to ship a GUI application; set both when a bundle also exposes a CLI.
+Anodizer generates Homebrew Cask `.rb` files for your macOS artifacts and pushes them to your tap repository. A cask is the canonical Homebrew channel for **pre-compiled binaries** — both GUI `.app` bundles (via the `app` stanza) and CLI tools (via a `binary` stanza that symlinks an executable onto the user's `PATH`). The [Homebrew Formula](@/docs/publish/homebrew.md) path — which compiles from source — is deprecated upstream for pre-built release binaries; use a cask. Set `binaries:` to ship a CLI; set `app:` to ship a GUI application; set both when a bundle also exposes a CLI.
 
 Generated casks pass `brew style`: stanzas come in Homebrew's order and grouping, arguments and arrays use Homebrew's alignment, macOS-only stanzas (`app`, `service`) sit inside `on_macos` when the cask also supports Linux, and a cask with no Linux side carries `depends_on :macos` unless its `custom_block` already declares an OS dependency (see [Dependencies](#dependencies-dependencies)). A cask with `hooks` is the one exception; see [Hooks](#hooks).
 
@@ -36,7 +36,7 @@ homebrew_casks:
     required: true
 ```
 
-See [Publish overview — the `required:` field](../) for the full semantics.
+See [Publish overview — the `required:` field](@/docs/publish/_index.md) for the full semantics.
 
 ## Minimal config
 

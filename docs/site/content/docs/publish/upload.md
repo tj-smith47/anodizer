@@ -5,7 +5,7 @@ weight = 88
 template = "docs.html"
 +++
 
-The generic upload publisher lets you upload artifacts to any HTTP server. It works the same way as the [Artifactory](/docs/publish/artifactory/) publisher but with different environment variable naming.
+The generic upload publisher lets you upload artifacts to any HTTP server. It works the same way as the [Artifactory](@/docs/publish/artifactory.md) publisher but with different environment variable naming.
 
 ## Version form
 

@@ -143,8 +143,9 @@ struct BuildBody<'a> {
 }
 
 /// Everything `anodizer build` does inside the root `before:`/`always:`
-/// bracket: the `before:` hooks, the build / upx / sign / notarize stages,
-/// the metadata write, the `--output` copy, and the `after:` hooks.
+/// bracket: the `before` lanes (root, then each crate's), the build / upx /
+/// sign / notarize stages, the metadata write, the `--output` copy, and the
+/// `after` lanes (each crate's, then root).
 ///
 /// Split out of [`run`] so the bracket has one entry point — a step added
 /// here is covered by the root `always:` hooks automatically, and one added
@@ -157,6 +158,13 @@ fn run_inside_always_bracket(
     log: &StageLogger,
 ) -> Result<()> {
     helpers::run_root_before_hooks(ctx, config, false, log)?;
+    anodizer_core::hooks::run_crate_lifecycle_lane(
+        ctx,
+        anodizer_core::hooks::CrateLifecycleKind::Before,
+        None,
+        false,
+        log,
+    )?;
 
     // Dump effective (resolved) config to dist/config.yaml before the build runs.
     helpers::write_effective_config(config, log)?;
@@ -242,10 +250,11 @@ fn run_inside_always_bracket(
         ));
     }
 
-    // The root `after:` hooks are the success lane: they close the run once
-    // every artifact the command produces exists (including the `--output`
-    // copy). A failed build short-circuits above and reaches only `always:`.
-    helpers::run_root_after_hooks(ctx, config, false, log)?;
+    // The after lanes, crate then root, are the success lane: they close
+    // the run once every artifact the command produces exists (including the
+    // `--output` copy). A failed build short-circuits above and reaches only
+    // `always:`.
+    helpers::run_after_lanes(ctx, config, None, false, log)?;
 
     log.status("build complete");
     Ok(())

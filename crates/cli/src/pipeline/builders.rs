@@ -178,10 +178,6 @@ pub fn build_release_pipeline() -> Pipeline {
 
     // Publish
     push_publish_tail(&mut p);
-
-    // The crate `after` lane runs at the tail, before the root `after:` lane
-    // the dispatcher fires once the pipeline is through.
-    p.add(Box::new(anodizer_core::hooks::AfterCrateStage));
     p
 }
 
@@ -321,14 +317,14 @@ pub fn build_announce_pipeline() -> Pipeline {
 /// Build a pipeline for --merge mode: all post-build stages.
 pub fn build_merge_pipeline() -> Pipeline {
     // Merge pipeline: same order as build_release_pipeline minus Build/UPX
-    // (the merged dists already carry the built binaries). A merge runs both
-    // root lanes, so it runs both crate lanes.
+    // (the merged dists already carry the built binaries). A merge runs the
+    // root `before:` lane, so it runs the crate one; the after lanes run once
+    // the run's publishers are through (`release::finish_release`).
     let mut p = Pipeline::new();
     p.expect_binaries();
     p.add(Box::new(anodizer_core::hooks::BeforeCrateStage));
     push_artifact_stages(&mut p);
     push_publish_tail(&mut p);
-    p.add(Box::new(anodizer_core::hooks::AfterCrateStage));
     p
 }
 
@@ -767,13 +763,9 @@ mod tests {
     /// `verify-release` post-publish report. `verify-release` runs AFTER
     /// announce (it needs the live release to verify against).
     ///
-    /// `verify-release` is the absolute terminal stage EXCEPT in the release
-    /// and merge pipelines, which append one trailing crate `after` stage.
-    /// The `after` hooks fire once the whole release is through, before the
-    /// root `after:` lane `run_post_pipeline` fires, so verify-release is the
-    /// last post-publish report stage with `after` (when present) trailing
-    /// it. The publish-only pipeline carries no `after` stage (its run fires
-    /// the crate lane itself), so there verify-release is the final stage.
+    /// `verify-release` is the terminal stage of every publishing pipeline:
+    /// the after lanes run outside the pipeline, once the run's custom
+    /// publishers and required-failure gate are through.
     fn assert_announce_then_verify_release_terminal(names: &[&str], label: &str) {
         let announce_idx = names
             .iter()
@@ -791,27 +783,10 @@ mod tests {
             announce_idx > publish_idx,
             "{label}: announce (idx {announce_idx}) must follow publish (idx {publish_idx}); got {names:?}"
         );
-        // verify-release is terminal among the report stages; the only stage
-        // allowed to trail it is the per-crate `after` lifecycle hook stage.
-        let after_idx = names.iter().position(|n| *n == "after");
-        let expected_last = match after_idx {
-            Some(after) => {
-                assert_eq!(
-                    after,
-                    names.len() - 1,
-                    "{label}: `after` lifecycle stage, when present, must be the absolute terminal stage; got {names:?}"
-                );
-                assert!(
-                    after > verify_release_idx,
-                    "{label}: `after` ({after}) must trail verify-release ({verify_release_idx}); got {names:?}"
-                );
-                names.len() - 2
-            }
-            None => names.len() - 1,
-        };
+        let expected_last = names.len() - 1;
         assert_eq!(
             verify_release_idx, expected_last,
-            "{label}: verify-release must be the terminal post-publish report stage (before any trailing `after`); got {names:?}"
+            "{label}: verify-release must be the terminal stage; got {names:?}"
         );
         assert_eq!(
             announce_idx,
@@ -1875,32 +1850,25 @@ before_publish:
         );
     }
 
-    // The crate `before` / `after` stages sit in the pipelines whose runs
-    // also run the root lanes: `before` in every pipeline that runs before
-    // the build or the archives (release, split, merge), `after` in the ones
-    // whose dispatcher fires the root `after:` lane (release, merge). A
-    // publish-only run fires the crate `after` lane itself and no `before`.
+    // The crate `before` stage sits at the head of every pipeline whose run
+    // also runs the root `before:` lane and builds or packages (release,
+    // split, merge). No pipeline carries an `after` stage: the after lanes
+    // run once the run's custom publishers and required-failure gate are
+    // through (`release::finish_release`, the publish-only and announce-only
+    // runs).
 
     #[test]
-    fn release_pipeline_has_before_crate_at_head_after_crate_at_tail() {
+    fn release_pipeline_has_the_crate_before_lane_at_its_head() {
         let p = build_release_pipeline();
         let names = p.stage_names();
         let before = idx(&names, "before", "build_release_pipeline");
         let build = idx(&names, "build", "build_release_pipeline");
-        let publish = idx(&names, "publish", "build_release_pipeline");
         assert_eq!(before, 0, "before must be the head stage; got {names:?}");
         assert!(before < build, "before must precede build; got {names:?}");
-        let after = idx(&names, "after", "build_release_pipeline");
-        assert!(after > publish, "after must follow publish; got {names:?}");
-        assert_eq!(
-            names.last().copied(),
-            Some("after"),
-            "after must be the final stage; got {names:?}"
-        );
     }
 
     #[test]
-    fn split_and_merge_pipelines_carry_the_crate_lanes_their_root_lanes_run() {
+    fn split_and_merge_pipelines_carry_the_crate_before_lane_and_no_after_lane() {
         let split_p = build_split_pipeline();
         let split = split_p.stage_names();
         assert_eq!(
@@ -1911,21 +1879,27 @@ before_publish:
         let merge_p = build_merge_pipeline();
         let merge = merge_p.stage_names();
         assert_eq!(merge.first().copied(), Some("before"), "got {merge:?}");
-        assert_eq!(merge.last().copied(), Some("after"), "got {merge:?}");
         assert_eq!(
-            merge
-                .iter()
-                .filter(|n| **n == "before" || **n == "after")
-                .count(),
-            2,
-            "merge carries each crate lane once; got {merge:?}"
+            merge.iter().filter(|n| **n == "before").count(),
+            1,
+            "merge carries the crate before lane once; got {merge:?}"
+        );
+        assert!(
+            !merge.contains(&"after"),
+            "the after lanes run outside the pipeline, after the required-failure gate; got {merge:?}"
+        );
+        let release_p = build_release_pipeline();
+        let release = release_p.stage_names();
+        assert!(
+            !release.contains(&"after"),
+            "the after lanes run outside the pipeline, after the required-failure gate; got {release:?}"
         );
     }
 
     #[test]
     fn publish_only_and_publish_pipelines_omit_the_crate_lane_stages() {
-        // A publish-only run fires the crate `after` lane after its pipeline
-        // and no `before` lane; a stage here would fire `after` twice.
+        // A publish-only run builds nothing, so it runs no `before` lane, and
+        // no pipeline carries the after lanes.
         for (name, names) in [
             (
                 "build_publish_only_pipeline",

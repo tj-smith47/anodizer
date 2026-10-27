@@ -237,32 +237,33 @@ pub(crate) fn select_custom_publishers(
         .collect()
 }
 
-/// Whether a post-pipeline run closes the root `after:` lane.
-///
-/// The root hook blocks are one global lane: `before:` and `always:` each
-/// fire once per invocation, so `after:` fires once too. A caller that runs
-/// the post-pipeline more than once per invocation — the per-crate
-/// publish-only loop, which runs it for every crate's preserved dist —
-/// defers the lane and fires it once itself after the last crate, so a
-/// workspace's root `after:` hook is not multiplied by the crate count.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RootAfterHooks {
-    /// Fire the root `after:` hooks at the end of this post-pipeline.
-    Fire,
-    /// Leave the root `after:` hooks to the caller.
-    Defer,
+/// The tail of a release run whose pipeline succeeded, in one order for a
+/// full release and `--merge`: the post-pipeline tasks
+/// ([`run_post_pipeline`]), then the required-failure gate, then the after
+/// lanes. A failed required publisher, custom ones included, ends the run
+/// before any after hook fires.
+pub(crate) fn finish_release(
+    ctx: &mut Context,
+    config: &Config,
+    dry_run: bool,
+    log: &anodizer_core::log::StageLogger,
+) -> Result<()> {
+    run_post_pipeline(ctx, config, dry_run, log)?;
+    gate_required_failures(ctx)?;
+    helpers::run_release_after_lanes(ctx, config, None, dry_run, log)
 }
 
-/// Post-pipeline tasks: metadata writing, publishers, after hooks.
+/// Post-pipeline tasks: the size report, metadata writing, custom publishers
+/// and the milestone close. The after lanes run after the caller's
+/// required-failure gate (`helpers::run_release_after_lanes`).
 pub(crate) fn run_post_pipeline(
     ctx: &mut Context,
     config: &Config,
     dry_run: bool,
-    root_after: RootAfterHooks,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<()> {
     // One collapsible section so the post-pipeline work (metadata write,
-    // custom publishers, milestone closure, `after:` hooks) renders as a
+    // custom publishers, milestone closure) renders as a
     // grouped stage in CI just like the in-loop stages, instead of raw
     // flush-left output trailing the last `::endgroup::`.
     let _section = log.group("finalize");
@@ -331,10 +332,7 @@ pub(crate) fn run_post_pipeline(
         }
     }
 
-    match root_after {
-        RootAfterHooks::Fire => run_post_pipeline_after_hooks_only(ctx, config, dry_run, log),
-        RootAfterHooks::Defer => Ok(()),
-    }
+    Ok(())
 }
 
 /// The artifacts the custom publishers hand on: every artifact but those of
@@ -370,31 +368,4 @@ pub(super) fn custom_publisher_artifacts(
         .cloned()
         .collect();
     (left_out.is_empty() || !kept.is_empty()).then_some(kept)
-}
-
-/// Run only the user-defined `after:` hooks, honoring `--skip=after` via the
-/// shared root-lane reader. Extracted so
-/// `--announce-only` can fire them post-announce without re-running
-/// custom publishers / milestones / metadata writes (which already
-/// fired during the prior end-to-end run), and so the per-crate
-/// publish-only loop — which runs the post-pipeline once per crate under
-/// [`RootAfterHooks::Defer`] — can close the root lane exactly once.
-///
-/// Note on `--merge` interaction: `before:` hooks DO run on merge (see
-/// `run_before_hooks`) because the merge phase runs the archive / nfpm
-/// stages, which consume hook-generated inputs (e.g. a generated man page
-/// the archive packages), and merge is a separate process invocation with
-/// no shared state from the split shards.
-/// `after:` hooks intentionally DO run on merge — the shard pipeline
-/// (`build_split_pipeline`) only executes the build stage and never
-/// reaches `run_post_pipeline`, so the merge step is the only point at
-/// which the user's post-release notifications / cleanup hooks fire.
-/// Skipping them here would mean they never run.
-pub(super) fn run_post_pipeline_after_hooks_only(
-    ctx: &Context,
-    config: &Config,
-    dry_run: bool,
-    log: &anodizer_core::log::StageLogger,
-) -> Result<()> {
-    helpers::run_root_after_hooks(ctx, config, dry_run, log)
 }

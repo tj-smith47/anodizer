@@ -85,7 +85,7 @@ anodizer release --prepare
 anodizer release --publish-only
 ```
 
-`--prepare` runs every artifact-producing stage (build / archive / nfpm / sbom / checksum / sign) and leaves them in `dist/`. It runs no custom publisher and closes no milestone: both write to an external system, so `--prepare` puts `publish` in the run's skip set (as `--skip=publish` and `--snapshot` do), and the run prints `skipped custom publishers — implied by --skip=publish` and `skipped milestone close — implied by --skip=publish`. `--publish-only` consumes that tree and runs the upload chain.
+`--prepare` runs every artifact-producing stage (build / archive / nfpm / sbom / checksum / sign) and leaves them in `dist/`. It runs no custom publisher and closes no milestone: both write to an external system, so `--prepare` puts `publish` in the run's skip set (as `--skip=publish` and `--snapshot` do), and the run prints `skipped custom publishers — implied by --skip=publish` and `skipped milestone close — implied by --skip=publish`. `--publish-only` consumes that tree and runs the upload chain. The `before` hooks fire on the `--prepare` run, which builds; the `after` hooks fire once, on the `--publish-only` run, after every crate has published (see [Where each lane runs](@/docs/general/hooks.md#where-each-lane-runs)).
 
 The `--prepare-only` alias exists for scripts written for GoReleaser; it is a literal alias for `--prepare`.
 
@@ -113,17 +113,17 @@ Announce runs from the leg that runs github-release; a leg that deselects github
 
 ## `publish` vs `continue`
 
-Both consume a populated `dist/` and run the release / blob / publish chain. They differ in framing and post-hooks:
+Both consume a populated `dist/` and run the release / blob / publish chain. Without `--merge` neither runs a hook lane; `release --publish-only` is the resume that fires the `after` hooks, and `continue --merge` fires what `release --merge` fires. They differ in framing and in `--merge`:
 
 | Aspect | `anodizer publish` | `anodizer continue` |
 |---|---|---|
-| Stages | release, blob, publish, snapcraft-publish | release, blob, publish, snapcraft-publish, announce, after-hooks |
+| Stages | checksum, release, blob, publish, snapcraft-publish | checksum, release, blob, publish, snapcraft-publish |
 | Framing | "run the publish chain" | "resume a stalled release" |
 | GR Pro analog | `goreleaser publish` | `goreleaser continue` |
 | `--merge` mode | shard-merge then publish | shard-merge then full post-build pipeline |
 | Recommended for | publishing a one-off dist tree | resuming a paused (`--prepare`) or stalled release |
 
-Neither is being deprecated. Prefer `continue` for the resume-after-failure use case; reach for `publish` when you explicitly want the unframed publish chain without the announce / after-hook fan-out.
+Neither is being deprecated. Prefer `continue` for the resume-after-failure use case; reach for `publish` when you explicitly want the unframed publish chain.
 
 > **`continue` resumes STAGES; a plain re-run reconciles PUBLISHERS.** They
 > answer different questions, so pick by what failed:

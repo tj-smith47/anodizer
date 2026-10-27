@@ -285,6 +285,8 @@ same source tree writes a byte-identical `dist/<subdir>/context.json`
 merge step's loader uses sorted shard iteration so the merged artifact
 order is also deterministic.
 
-The `before:` hook list is skipped during `--merge`, since the split
-step already ran it, so re-running merge after a transient publish failure
-does not re-compile.
+Re-running the merge after a transient publish failure does not
+re-compile: the merge builds nothing. It does run the `before:` hooks again,
+as every invocation that runs the build-side pipeline does, and fires the
+`after:` hooks once its publish is through (see
+[Where each lane runs](@/docs/general/hooks.md#where-each-lane-runs)).

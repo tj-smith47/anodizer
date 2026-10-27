@@ -1478,7 +1478,7 @@ the release pipeline's `announce` stage — has known secret env values masked
 before it is sent. This is the same redaction anodizer applies to its own
 logs: a secret env value is replaced with `$VAR_NAME` (a real `ghp_…` token
 becomes `$GITHUB_TOKEN`). Which variables count as secrets is described in
-[Secret redaction in log output](../../general/environment/#secret-redaction-in-log-output).
+[Secret redaction in log output](@/docs/general/environment.md#secret-redaction-in-log-output).
 Redaction is on by default; no value those rules match can leak into a
 notification unless you explicitly opt out.
 

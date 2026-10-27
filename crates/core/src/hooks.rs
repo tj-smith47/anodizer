@@ -5,6 +5,13 @@ use crate::template::{self, TemplateVars};
 use anyhow::{Context as _, Result};
 use std::collections::{HashMap, HashSet};
 
+mod crate_lanes;
+
+#[cfg(test)]
+use crate_lanes::run_per_crate_lifecycle_with_resolver;
+use crate_lanes::with_hook_crate_scope;
+pub use crate_lanes::{BeforeCrateStage, CrateLifecycleKind, run_crate_lifecycle_lane};
+
 /// Render a hook template string through the full Tera engine.
 ///
 /// Hard-bails on render failure: a typo like `{{ .Teg }}` in a hook command
@@ -462,175 +469,6 @@ fn before_publish_stage_inner(
     //    (the stage re-runs per crate, with a single selected crate). A
     //    single-crate / lockstep config with no per-crate block is a no-op.
     run_per_crate_before_publish_with_resolver(ctx, dry_run, log, resolve_tag)
-}
-
-/// Which crate hook lane ([`BeforeCrateStage`] / [`AfterCrateStage`],
-/// or [`run_crate_lifecycle_lane`] outside a pipeline) to run.
-#[derive(Clone, Copy)]
-pub enum CrateLifecycleKind {
-    /// `crates[].before`: fires where the root `before:` lane fires, after
-    /// the version and tag are anchored and before the build.
-    Before,
-    /// `crates[].after`: fires where the root `after:` lane fires, after
-    /// the publish.
-    After,
-}
-
-impl CrateLifecycleKind {
-    /// Stage name and hook label. The same labels as the root `before:` /
-    /// `after:` lanes, so one `--skip=before` / `--skip=after` turns off
-    /// both levels and the log lines read alike.
-    pub fn label(self) -> &'static str {
-        match self {
-            CrateLifecycleKind::Before => "before",
-            CrateLifecycleKind::After => "after",
-        }
-    }
-
-    /// The per-crate hook block this kind reads from a `CrateConfig`.
-    fn block(self, c: &crate::config::CrateConfig) -> Option<&crate::config::HooksConfig> {
-        match self {
-            CrateLifecycleKind::Before => c.before.as_ref(),
-            CrateLifecycleKind::After => c.after.as_ref(),
-        }
-    }
-}
-
-/// Pipeline stage that runs each selected crate's `crates[].before` hooks
-/// at the head of a pipeline that builds: a full release, `--snapshot`,
-/// `--split`, `--merge`, `--prepare` and the determinism harness's rebuild.
-/// Each crate's hooks render in its own scope (`CrateName`, and its own
-/// `Version` / `Tag` when the crates tag separately).
-///
-/// A `--publish-only` run builds nothing and runs no `before` lane, root or
-/// crate, so the hooks of a release fire once across the build run and the
-/// publish run.
-///
-/// A config with no `crates[].before` block is a no-op. Honors
-/// `--skip=before`.
-pub struct BeforeCrateStage;
-
-impl crate::stage::Stage for BeforeCrateStage {
-    fn name(&self) -> &str {
-        "before"
-    }
-
-    fn run(&self, ctx: &mut crate::context::Context) -> Result<()> {
-        let log = ctx.logger("before");
-        let dry_run = ctx.is_dry_run();
-        run_crate_lifecycle_lane(ctx, CrateLifecycleKind::Before, None, dry_run, &log)
-    }
-}
-
-/// Pipeline stage that runs each selected crate's `crates[].after` hooks at
-/// the tail of a full release and of `--merge`, the runs whose root
-/// `after:` lane fires; `--publish-only` runs the same lane through
-/// [`run_crate_lifecycle_lane`]. Tail counterpart of [`BeforeCrateStage`].
-///
-/// Honors `--skip=after`.
-pub struct AfterCrateStage;
-
-impl crate::stage::Stage for AfterCrateStage {
-    fn name(&self) -> &str {
-        "after"
-    }
-
-    fn run(&self, ctx: &mut crate::context::Context) -> Result<()> {
-        let log = ctx.logger("after");
-        let dry_run = ctx.is_dry_run();
-        run_crate_lifecycle_lane(ctx, CrateLifecycleKind::After, None, dry_run, &log)
-    }
-}
-
-/// Run `kind`'s crate hooks for every selected crate that declares the
-/// block, each in the crate's own scope through `with_hook_crate_scope`:
-/// the crate's tag scope in a real run, the run's version with `CrateName`
-/// set in a snapshot or a nightly.
-///
-/// `only` narrows the selected crates to the named ones (a `--publish-only`
-/// run passes the crates its dist carries); `None` runs every selected
-/// crate. A non-empty `ctx.options.selected_crates` (`--crate`) restricts
-/// the set either way. Returns at once under `--skip=<label>`.
-pub fn run_crate_lifecycle_lane(
-    ctx: &mut crate::context::Context,
-    kind: CrateLifecycleKind,
-    only: Option<&[String]>,
-    dry_run: bool,
-    log: &StageLogger,
-) -> Result<()> {
-    if ctx.should_skip(kind.label()) {
-        return Ok(());
-    }
-    run_per_crate_lifecycle_with_resolver(
-        ctx,
-        kind,
-        only,
-        dry_run,
-        log,
-        &crate::crate_scope::resolve_crate_tag,
-    )
-}
-
-/// [`run_crate_lifecycle_lane`] with an injectable tag resolver, so tests
-/// exercise the per-crate scoping without a git fixture.
-fn run_per_crate_lifecycle_with_resolver(
-    ctx: &mut crate::context::Context,
-    kind: CrateLifecycleKind,
-    only: Option<&[String]>,
-    dry_run: bool,
-    log: &StageLogger,
-    resolve_tag: &dyn Fn(&crate::context::Context, &crate::config::CrateConfig) -> Option<String>,
-) -> Result<()> {
-    let label = kind.label();
-    // Collect the (crate, hooks) pairs up-front so the per-crate scope can
-    // take a `&mut Context` without holding a borrow on `ctx.config`.
-    let selected = &ctx.options.selected_crates;
-    let pending: Vec<(
-        crate::config::CrateConfig,
-        Vec<HookEntry>,
-        config::HookListKey,
-    )> = ctx
-        .config
-        .selected_crates(selected)
-        .into_iter()
-        .filter(|c| only.is_none_or(|names| names.iter().any(|n| n == &c.name)))
-        .filter_map(|c| {
-            kind.block(c).and_then(|b| {
-                b.hooks.as_ref().filter(|h| !h.is_empty()).map(|h| {
-                    let key = ctx.config.crate_block_hook_key(&c.name, label, b);
-                    (c.clone(), h.clone(), key)
-                })
-            })
-        })
-        .collect();
-
-    for (crate_cfg, hooks, key) in pending {
-        with_hook_crate_scope(ctx, &crate_cfg, resolve_tag, |ctx| {
-            run_hooks(
-                &hooks,
-                label,
-                &key,
-                HookRunContext::new(dry_run, log, Some(ctx.template_vars())),
-            )
-        })?;
-    }
-    Ok(())
-}
-
-/// Run a crate's hooks in its own tag scope. A snapshot or a nightly needs
-/// no tag: its hooks take the run's own version, with `CrateName` set to the
-/// crate, as [`crate::crate_scope::own_crate_scope_if_tagged`] does.
-fn with_hook_crate_scope<T>(
-    ctx: &mut crate::context::Context,
-    crate_cfg: &crate::config::CrateConfig,
-    resolve_tag: &dyn Fn(&crate::context::Context, &crate::config::CrateConfig) -> Option<String>,
-    body: impl FnOnce(&mut crate::context::Context) -> Result<T>,
-) -> Result<T> {
-    if !ctx.is_snapshot() && !ctx.is_nightly() {
-        return crate::crate_scope::with_crate_scope(ctx, crate_cfg, resolve_tag, body);
-    }
-    let mut scope = crate::crate_scope::CrateScope::named(ctx, &crate_cfg.name);
-    body(&mut scope)
 }
 
 /// Run the per-crate `before_publish:` hooks for every selected crate that

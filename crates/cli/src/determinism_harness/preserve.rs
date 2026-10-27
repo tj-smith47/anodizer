@@ -544,8 +544,40 @@ pub(super) fn write_preserved_dist_context(
     inputs: ContextInputs<'_>,
     log: &StageLogger,
 ) -> Result<()> {
-    let report = inputs.report;
+    write_dist_context(
+        dest,
+        &inputs.report.artifacts,
+        &inputs.report.commit,
+        inputs.harness_targets,
+        inputs.version_hint,
+        log,
+    )
+}
 
+/// Write `<dest>/context.json` for a dist `release --prepare` built, so a
+/// later `release --publish-only` reads it as it reads a preserved one.
+/// Every file is hashed as it lies on disk; `version` stands in when
+/// `<dest>/metadata.json` names none.
+pub(crate) fn write_prepared_dist_context(
+    dest: &Path,
+    commit: &str,
+    version: &str,
+    log: &StageLogger,
+) -> Result<()> {
+    write_dist_context(dest, &[], commit, None, version, log)
+}
+
+/// The writer behind [`write_preserved_dist_context`] and
+/// [`write_prepared_dist_context`]: `rows` are hashes already taken, by
+/// dist-relative path; a file none of them names is hashed here.
+fn write_dist_context(
+    dest: &Path,
+    rows: &[anodizer_core::ArtifactRow],
+    commit: &str,
+    harness_targets: Option<&[String]>,
+    version_hint: &str,
+    log: &StageLogger,
+) -> Result<()> {
     // dist/artifacts.json: rich per-artifact metadata
     // Optional + tolerant of corruption — fall back to defaults so a
     // malformed sibling JSON can't kill the manifest write.
@@ -571,7 +603,7 @@ pub(super) fn write_preserved_dist_context(
     // child pipeline produced artifacts.json but no stage tagged
     // artifacts with a target (e.g. archive-only fixture runs).
     if targets.is_empty()
-        && let Some(harness_targets) = inputs.harness_targets
+        && let Some(harness_targets) = harness_targets
     {
         let mut sorted: BTreeSet<String> = BTreeSet::new();
         for t in harness_targets {
@@ -590,8 +622,8 @@ pub(super) fn write_preserved_dist_context(
                 .and_then(|s| s.as_str())
                 .map(str::to_string)
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| inputs.version_hint.to_string()),
-            None => inputs.version_hint.to_string(),
+                .unwrap_or_else(|| version_hint.to_string()),
+            None => version_hint.to_string(),
         };
 
     // Each file under <dest>/**
@@ -602,11 +634,8 @@ pub(super) fn write_preserved_dist_context(
     // stripped). `collect_preserved_entries` computes the same relative
     // path from `dest` and uses it as the lookup key so multi-arch
     // same-basename files are distinguished.
-    let report_by_rel_path: HashMap<String, &anodizer_core::ArtifactRow> = report
-        .artifacts
-        .iter()
-        .map(|a| (a.name.clone(), a))
-        .collect();
+    let report_by_rel_path: HashMap<String, &anodizer_core::ArtifactRow> =
+        rows.iter().map(|a| (a.name.clone(), a)).collect();
 
     let mut entries: Vec<PreservedArtifact> = Vec::new();
     collect_preserved_entries(dest, dest, &report_by_rel_path, &mut entries)?;
@@ -616,7 +645,7 @@ pub(super) fn write_preserved_dist_context(
         artifacts: entries,
         targets,
         version,
-        commit: report.commit.clone(),
+        commit: commit.to_string(),
     };
     let json =
         serde_json::to_string_pretty(&ctx).context("serializing PreservedDistContext to JSON")?;
@@ -735,6 +764,11 @@ fn collect_preserved_entries(
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
+        // A publish run rewrites its own records under `run-<id>/`, so a
+        // recorded hash of one fails every publish run after the first.
+        if anodizer_core::dist::is_run_record(&rel) {
+            continue;
+        }
         // Lookup key matches `hash_artifacts`'s map key: dist-root-relative
         // path (the `rel` already is relative to `root` which is `dest`,
         // mirroring `hash_artifacts` stripping the `dist/` prefix).

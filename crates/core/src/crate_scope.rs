@@ -316,6 +316,27 @@ impl<'a> CrateScope<'a> {
         Self::apply(ctx, overrides)
     }
 
+    /// A snapshot or nightly scope for `crate_cfg`: the run's synthesized
+    /// version stays, and the crate's name is `ProjectName`, `Name` and
+    /// `CrateName`. When the crates tag separately and the crate has a
+    /// `tag`, `Tag`, `PrefixedTag` and the previous-tag variables are the
+    /// crate's own ([`crate::release_tag::crate_tag_vars`]), so a crate's
+    /// hooks never print a sibling's tag.
+    pub fn keeping_run_version(
+        ctx: &'a mut Context,
+        crate_cfg: &CrateConfig,
+        tag: Option<&str>,
+    ) -> Self {
+        let mut vars = match tag {
+            Some(tag) if crates_tagged_separately(ctx) => {
+                crate::release_tag::crate_tag_vars(ctx, crate_cfg, tag, None).0
+            }
+            _ => Vec::new(),
+        };
+        vars.extend(crate_identity_vars(ctx, crate_cfg, NAME_VARS));
+        Self::apply(ctx, vars)
+    }
+
     /// A scope that sets only `CrateName`: the crates share one version, so
     /// the run's own tag and version are already this crate's.
     pub fn named(ctx: &'a mut Context, crate_name: &str) -> Self {
@@ -593,7 +614,7 @@ pub fn release_owner_vars(ctx: &Context) -> Result<crate::template::TemplateVars
     let mut vars = match root_hook_crate(ctx) {
         Some(owner) => {
             let mut vars = crate_scoped_vars_if_tagged(ctx, &owner)?;
-            for key in ["ProjectName", "Name"] {
+            for key in ["ProjectName", "Name", "CrateName"] {
                 match root.get(key) {
                     Some(value) => vars.set(key, value),
                     None => {

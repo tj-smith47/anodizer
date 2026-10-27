@@ -10,10 +10,11 @@
 //! - **no flag** — single-host stage-resume: load artifacts from a populated
 //!   `dist/` (typically left over from a `release --prepare` run or a
 //!   previous release that failed in publish/announce) and run the
-//!   publish-only pipeline (release + blob + publish), then run the announce
-//!   stage and after-hooks. The single-host resume mode and
-//!   the long-standing flow for "transient publish failure, retry without
-//!   re-building".
+//!   publish pipeline (checksum + release + blob + publish + snapcraft
+//!   publish). It runs no hook lane: the `before` lanes fired on the run
+//!   that built the dist, and `release --publish-only` is the resume that
+//!   fires the `after` lanes. The long-standing flow for "transient publish
+//!   failure, retry without re-building".
 
 use super::helpers;
 use crate::pipeline;

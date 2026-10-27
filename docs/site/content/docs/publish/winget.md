@@ -52,7 +52,7 @@ crates:
 > <location>: publisher 'winget' submits to an external moderation queue; `required: true` fails the release when the submission itself fails, but the eventual moderation outcome happens outside the release run and cannot be gated.
 > ```
 >
-> See [Publish overview — the `required:` field](../) for the full submitter-publisher
+> See [Publish overview — the `required:` field](@/docs/publish/_index.md) for the full submitter-publisher
 > semantics.
 
 ## Minimal config

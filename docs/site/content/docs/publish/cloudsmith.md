@@ -32,7 +32,7 @@ cloudsmiths:
     required: true
 ```
 
-See [Publish overview — the `required:` field](../) for the full semantics.
+See [Publish overview — the `required:` field](@/docs/publish/_index.md) for the full semantics.
 
 ## Minimal config
 

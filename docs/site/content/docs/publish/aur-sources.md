@@ -5,7 +5,7 @@ weight = 81
 template = "docs.html"
 +++
 
-Anodizer can generate and publish source-based AUR packages that build your project from source using `cargo build`. This is separate from the [AUR binary packages](/docs/publish/aur/) which distribute pre-built binaries.
+Anodizer can generate and publish source-based AUR packages that build your project from source using `cargo build`. This is separate from the [AUR binary packages](@/docs/publish/aur.md) which distribute pre-built binaries.
 
 > **Note:** a source package builds from the source archive the release uploads, so it needs the `source:` stage turned on:
 >
@@ -58,7 +58,7 @@ aur_sources:
 > <location>: publisher 'aur_source' submits to an external moderation queue; `required: true` fails the release when the submission itself fails, but the eventual moderation outcome happens outside the release run and cannot be gated.
 > ```
 >
-> See [Publish overview — the `required:` field](../) for the full submitter-publisher
+> See [Publish overview — the `required:` field](@/docs/publish/_index.md) for the full submitter-publisher
 > semantics.
 
 ## Minimal config

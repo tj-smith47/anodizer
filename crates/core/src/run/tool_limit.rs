@@ -49,10 +49,12 @@ pub struct ToolLimit {
     prompt_note: bool,
 }
 
-/// The clause a terminal prompt's kill line ends with when the prompt was
-/// bounded only because `CI` is set, so the operator at that terminal learns
-/// why a prompt they could have answered was killed.
-pub const CI_PROMPT_NOTE: &str = "(CI is set, so the prompt is not waited for)";
+/// The clause a kill line ends with when the run holds the terminal and the
+/// limit applied only because `CI` is set, so the operator at that terminal
+/// learns why a run that could have waited for them was ended. A hook or
+/// signer killed there need not have been reading the terminal, so the
+/// clause names the limit, not a prompt.
+pub const CI_PROMPT_NOTE: &str = "(CI is set, so the limit applies at a terminal too)";
 
 /// Whether a terminal prompt is bounded, given the `CI` variable and whether
 /// anodizer holds the terminal foreground.
@@ -267,7 +269,7 @@ mod tests {
             "cosign: signing dist/app did not finish within 5s and was killed; raise \
              upx[0].timeout if it needs longer (a step that holds the CPU until the job's \
              time limit can get the account's GitHub Actions disabled) (CI is set, so the \
-             prompt is not waited for)"
+             limit applies at a terminal too)"
         );
         assert!(!plain.timeout_message("x").contains(CI_PROMPT_NOTE));
     }

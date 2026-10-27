@@ -185,7 +185,7 @@ Each runner invokes:
 anodizer build -f .anodizer.build.yaml --single-target
 ```
 
-See [Single-Target Builds](single-target/) for the `--single-target` flag
+See [Single-Target Builds](@/docs/builds/single-target.md) for the `--single-target` flag
 that restricts the matrix to one triple. Each runner uploads its binary as
 a CI artifact.
 

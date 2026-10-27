@@ -143,22 +143,11 @@ fn compose_detail(status: &std::process::ExitStatus, stderr: &str, stdout: &str)
     parts.join(" — ")
 }
 
-/// Human label for a process exit: `exit <code>` or `signal <n>` (Unix), so
-/// `exit 127` (exec failure) is always visible.
+/// How the process ended, spelled through `exit_text` so `exit 127` (exec
+/// failure) is always visible and a signal reads as every other message
+/// reads it.
 fn exit_label(status: &std::process::ExitStatus) -> String {
-    match status.code() {
-        Some(code) => format!("exit {code}"),
-        None => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::ExitStatusExt;
-                if let Some(sig) = status.signal() {
-                    return format!("killed by signal {sig}");
-                }
-            }
-            "terminated without an exit code".to_string()
-        }
-    }
+    anodizer_core::text::exit_text(status.code())
 }
 
 /// Last 2 KiB of a stream, prefixed with an elision marker when truncated, so a
@@ -1412,10 +1401,9 @@ mod tests {
     fn exit_label_reports_signal_termination() {
         use std::os::unix::process::ExitStatusExt;
         // A SIGKILL-terminated process: wait status low 7 bits = signal, no exit
-        // code. `exit_label` must name the signal, not fall through to the
-        // "terminated without an exit code" branch.
+        // code.
         let status = std::process::ExitStatus::from_raw(9);
-        assert_eq!(exit_label(&status), "killed by signal 9");
+        assert_eq!(exit_label(&status), "ended by a signal");
         // A normal exit still reports the code.
         assert_eq!(exit_label(&fake_output(3, "", "").status), "exit 3");
     }

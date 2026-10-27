@@ -88,7 +88,7 @@ appimages:
 - `{{ ArtifactPath }}` resolves to the **host-native** binary's path and
   `{{ HarvestDir }}` to the absolute harvest output dir. The command is run
   once through the host's shell (`sh -c`; `cmd.exe /c` on a Windows host
-  without `sh`, as for [hooks](/docs/general/hooks/)).
+  without `sh`, as for [hooks](@/docs/general/hooks.md)).
 - The harvested data is architecture-independent, so it is produced **once on
   the host-native binary** and reused for every target's AppImage — no QEMU.
   If a pure cross build has no host-native binary, the stage fails with an

@@ -1717,6 +1717,42 @@ fn write_metadata_json_lockstep_root_carries_shared_release_url() {
     assert_eq!(json["tag"], "v0.4.0");
 }
 
+/// A preserved manifest names its files `./dist/<file>`; the manifest a
+/// publish-only run writes back names them under the dist it read,
+/// `./dist/<crate>/<file>`. Both resolve to that dist, so a second run over a
+/// per-crate dist finds its files.
+#[test]
+fn a_manifest_path_already_under_the_dist_keeps_its_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manifest = tmp.path().join("artifacts.json");
+    std::fs::write(
+        &manifest,
+        r#"[
+          {"kind":"archive","name":"p.tar.gz","path":"./dist/p.tar.gz","target":"x86_64-unknown-linux-gnu","crate_name":"a","metadata":{},"size":null},
+          {"kind":"archive","name":"q.tar.gz","path":"./dist/a/q.tar.gz","target":"x86_64-unknown-linux-gnu","crate_name":"a","metadata":{},"size":null},
+          {"kind":"archive","name":"r.tar.gz","path":"dist/a/r.tar.gz","target":"x86_64-unknown-linux-gnu","crate_name":"a","metadata":{},"size":null},
+          {"kind":"binary","name":"bin","path":".det-tmp/target/bin","target":"x86_64-unknown-linux-gnu","crate_name":"a","metadata":{},"size":null}
+        ]"#,
+    )
+    .unwrap();
+    for dist in [PathBuf::from("./dist/a"), PathBuf::from("dist/a")] {
+        let mut ctx = Context::new(Config::default(), ContextOptions::default());
+        load_artifacts_from_manifest(&mut ctx, &dist, &manifest).expect("load manifest");
+        let paths: Vec<PathBuf> = ctx.artifacts.all().iter().map(|a| a.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [
+                dist.join("p.tar.gz"),
+                dist.join("q.tar.gz"),
+                dist.join("r.tar.gz"),
+                PathBuf::from(".det-tmp/target/bin"),
+            ],
+            "dist {}",
+            dist.display()
+        );
+    }
+}
+
 /// Two manifest entries sharing the same path with `target: null` (e.g. a
 /// source archive duplicated across shard manifests) must collapse to a
 /// single registry entry — the second is skipped.
@@ -4506,5 +4542,82 @@ fn the_docs_state_that_a_config_run_reads_and_writes_in_its_directory() {
         quoted,
         [anodizer_core::context::UNROOTED_CONTEXT],
         "how-it-works.md quotes the panic of a context with no project root"
+    );
+}
+
+/// Every production body that fires an `after` lane goes through
+/// `run_release_after_lanes`, which fires them only on the run that runs
+/// github-release; `run_after_lanes` itself is called by that gate and by
+/// `anodizer build`, which publishes nothing and has no release leg to wait
+/// for. A new caller of either, or a crate `After` lane run outside
+/// `run_after_lanes`, fails here naming the body.
+#[test]
+fn every_after_lane_fires_through_the_release_gate() {
+    use anodizer_core::test_helpers::test_sources::production_corpus;
+
+    fn calls(rest: &str, word: &str) -> bool {
+        rest.match_indices(word).any(|(at, _)| {
+            !rest[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        })
+    }
+    fn fn_name(body: &str) -> &str {
+        let header = body.lines().next().unwrap_or_default();
+        let after = &header[header.find("fn ").map(|i| i + 3).unwrap_or(0)..];
+        after
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or_default()
+    }
+
+    let mut gate: Vec<String> = Vec::new();
+    let mut direct: Vec<String> = Vec::new();
+    let mut after_kind: Vec<String> = Vec::new();
+    for source in production_corpus() {
+        let file = source.path.to_string_lossy().replace('\\', "/");
+        let tail = file.rsplit("crates/").next().unwrap_or(&file).to_string();
+        for body in &source.bodies {
+            let name = format!("{tail}::{}", fn_name(body));
+            let rest: String = body.lines().skip(1).collect::<Vec<_>>().join("\n");
+            if calls(&rest, "run_release_after_lanes(") {
+                gate.push(name.clone());
+            }
+            if calls(&rest, "run_after_lanes(") {
+                direct.push(name.clone());
+            }
+            // The enum's own home matches on its variants.
+            if rest.contains("CrateLifecycleKind::After") && !tail.ends_with("hooks/crate_lanes.rs")
+            {
+                after_kind.push(name);
+            }
+        }
+    }
+    gate.sort();
+    direct.sort();
+    after_kind.sort();
+    assert_eq!(
+        gate,
+        [
+            "cli/src/commands/release/announce_only.rs::run",
+            "cli/src/commands/release/pipeline_run.rs::finish_release",
+            "cli/src/commands/release/publish_only/mod.rs::run",
+            "cli/src/commands/release/publish_only/mod.rs::run_per_crate",
+        ],
+        "the bodies that fire the after lanes of a release"
+    );
+    assert_eq!(
+        direct,
+        [
+            "cli/src/commands/build.rs::run_inside_always_bracket",
+            "cli/src/commands/helpers/lifecycle_hooks.rs::run_release_after_lanes",
+        ],
+        "only the release gate and `anodizer build` fire the after lanes directly"
+    );
+    assert_eq!(
+        after_kind,
+        ["cli/src/commands/helpers/lifecycle_hooks.rs::run_after_lanes"],
+        "a crate's after lane runs only inside run_after_lanes"
     );
 }

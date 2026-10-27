@@ -583,7 +583,9 @@ fn flat_preserved_dist(dir: &Path) {
 /// A `--publish-only` run over a flat dist fires the selected crate's own
 /// `after` hooks (a publish run runs no `before` lane), and a workspace
 /// crate sharing its name with a top-level crate is named under the
-/// workspace when `--workspace` makes its list the run's.
+/// workspace when `--workspace` makes its list the run's. The run keeps
+/// github-release (the config has no `release:` block, so it sends
+/// nothing): a run that deselects it fires no `after` lane.
 #[test]
 fn a_publish_only_crate_hook_is_killed_under_the_key_the_user_wrote() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -609,7 +611,7 @@ workspaces:
 "#,
     );
     flat_preserved_dist(dir);
-    const SKIP: &str = "--skip=release,announce,verify-release";
+    const SKIP: &str = "--skip=announce,verify-release";
     const CRATE_B: &[&str] = &["release", "--publish-only", "--crate", "b", SKIP];
     const IN_W: &[&str] = &["release", "--publish-only", "--workspace", "w", SKIP];
     check(

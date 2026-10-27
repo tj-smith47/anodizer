@@ -33,7 +33,7 @@ dockerhub:
     required: true
 ```
 
-See [Publish overview — the `required:` field](../) for the full semantics.
+See [Publish overview — the `required:` field](@/docs/publish/_index.md) for the full semantics.
 
 ## Minimal config
 
@@ -73,7 +73,7 @@ dockerhub:
 
 ## Common gotchas
 
-- **Description only**: this publisher updates repository metadata (short and full description) only. It does not build or push Docker images. Use the [Docker packages stage](/docs/packages/docker/) for image builds.
+- **Description only**: this publisher updates repository metadata (short and full description) only. It does not build or push Docker images. Use the [Docker packages stage](@/docs/packages/docker.md) for image builds.
 - **Short description limit**: Docker Hub truncates short descriptions to 100 characters. Anodizer emits a warning when the configured value exceeds this limit.
 - **`from_file` precedence**: when both `from_file` and `from_url` are set on `full_description`, `from_file` wins.
 

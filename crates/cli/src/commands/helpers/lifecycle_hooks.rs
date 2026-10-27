@@ -106,6 +106,69 @@ pub(crate) fn run_root_after_hooks(
     )
 }
 
+/// Fire the after lanes: each selected crate's `crates[].after` hooks, in
+/// crate order, then the root `after:` hooks. `only` narrows the crate lane
+/// to the named crates (the crates a publish-only dist carries).
+///
+/// A failed crate hook still lets every other crate's hooks run; the root
+/// lane runs only when every crate's lane succeeded.
+pub(crate) fn run_after_lanes(
+    ctx: &mut Context,
+    config: &Config,
+    only: Option<&[String]>,
+    dry_run: bool,
+    log: &StageLogger,
+) -> Result<()> {
+    anodizer_core::hooks::run_crate_lifecycle_lane(
+        ctx,
+        anodizer_core::hooks::CrateLifecycleKind::After,
+        only,
+        dry_run,
+        log,
+    )?;
+    run_root_after_hooks(ctx, config, dry_run, log)
+}
+
+/// [`run_after_lanes`] for a release run, which fires them once per release:
+/// on the leg that runs github-release, the leg the announce stage also
+/// runs from (`crate_scope::released_in_this_run`). A `--prepare` run, a
+/// `--publishers npm,pypi,cargo` leg and a `--skip=release` run deselect
+/// github-release and fire no after lane; the leg that publishes the GitHub
+/// release fires them once its publishers have finished.
+pub(crate) fn run_release_after_lanes(
+    ctx: &mut Context,
+    config: &Config,
+    only: Option<&[String]>,
+    dry_run: bool,
+    log: &StageLogger,
+) -> Result<()> {
+    if ctx.publisher_deselected("github-release") {
+        if !ctx.should_skip("after") && after_lanes_configured(config) {
+            log.status(AFTER_LANES_SKIPPED);
+        }
+        return Ok(());
+    }
+    run_after_lanes(ctx, config, only, dry_run, log)
+}
+
+/// The line a release run that deselects github-release prints in place of
+/// its after lanes.
+pub(crate) const AFTER_LANES_SKIPPED: &str =
+    "skipped after hooks — this run does not run github-release; the run that does fires them";
+
+/// Whether the config holds any after hook, root or crate.
+fn after_lanes_configured(config: &Config) -> bool {
+    let has = |b: Option<&anodizer_core::config::HooksConfig>| {
+        b.and_then(|b| b.hooks.as_ref())
+            .is_some_and(|h| !h.is_empty())
+    };
+    has(config.after.as_ref())
+        || config
+            .crate_universe()
+            .iter()
+            .any(|c| has(c.after.as_ref()))
+}
+
 /// Fire the root `always:` hooks and resolve the run's final result.
 ///
 /// `outcome` is whatever the rest of the command produced. The hooks see it

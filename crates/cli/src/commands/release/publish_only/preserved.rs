@@ -370,7 +370,11 @@ pub(super) fn hash_verify_preserved_dist(
     // simultaneously.
     let mut by_path: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for artifact in &ctx.artifacts {
-        if is_ephemeral_signature_path(&artifact.path) {
+        // A dist preserved before run records were left out of the hash set
+        // still lists them; each publish run rewrites them.
+        if is_ephemeral_signature_path(&artifact.path)
+            || anodizer_core::dist::is_run_record(&artifact.path)
+        {
             continue;
         }
         by_path

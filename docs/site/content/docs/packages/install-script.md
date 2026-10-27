@@ -16,7 +16,7 @@ There are two ways to ship a `curl | sh` installer:
 - **This `install_scripts:` block** — the batteries-included path. Anodizer owns
   a proven download → verify → extract → install skeleton and you supply only
   metadata. Start here.
-- **A hand-written [`template_files:`](../../general/templatefiles/) entry** —
+- **A hand-written [`template_files:`](@/docs/general/templatefiles.md) entry** —
   the advanced path. You own the whole script and consume the same engine-derived
   case tables (`InstallerAssetCases`, `InstallerAssetCaseSubject`,
   `InstallerDetectOsCases`, `InstallerDetectArchCases`, `InstallerDetectLibc`,

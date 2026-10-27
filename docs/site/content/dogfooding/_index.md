@@ -72,13 +72,13 @@ lockstep workspace (anodizer), per-crate workspace (cfgd), and single crate
 
 | Section | What's in it |
 |---|---|
-| [Install channels](install/) | Distribution channels users get the binary from |
-| [Build outputs](build/) | Archives, packages, installers, containers, signing |
-| [Release pipeline](release/) | Releases, changelogs, announcers, blob uploads, custom publishers |
-| [anodizer.yml config](config/) | Top-level keys, templates, lifecycle hooks, monorepo |
-| [CLI](cli/) | Commands and flags |
-| [GitHub Action](action/) | anodizer-action inputs |
-| [Rust-specific extras](rust/) | Features with no GoReleaser equivalent |
+| [Install channels](@/dogfooding/install/_index.md) | Distribution channels users get the binary from |
+| [Build outputs](@/dogfooding/build/_index.md) | Archives, packages, installers, containers, signing |
+| [Release pipeline](@/dogfooding/release/_index.md) | Releases, changelogs, announcers, blob uploads, custom publishers |
+| [anodizer.yml config](@/dogfooding/config/_index.md) | Top-level keys, templates, lifecycle hooks, monorepo |
+| [CLI](@/dogfooding/cli/_index.md) | Commands and flags |
+| [GitHub Action](@/dogfooding/action/_index.md) | anodizer-action inputs |
+| [Rust-specific extras](@/dogfooding/rust/_index.md) | Features with no GoReleaser equivalent |
 
 ## Methodology
 

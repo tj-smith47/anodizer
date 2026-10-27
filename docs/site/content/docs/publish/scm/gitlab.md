@@ -32,7 +32,7 @@ The remote has to be on GitLab's host: gitlab.com (`altssh.gitlab.com` counts), 
 
 ## GitLab-specific config
 
-The `release` config is shared across all SCM providers. See the [GitHub releases](/docs/publish/github/) page for the full list of shared fields. The GitLab-specific fields are:
+The `release` config is shared across all SCM providers. See the [GitHub releases](@/docs/publish/github.md) page for the full list of shared fields. The GitLab-specific fields are:
 
 ### GitLab URLs (`gitlab_urls`)
 

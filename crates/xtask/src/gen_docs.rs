@@ -779,6 +779,13 @@ fn documentable(defs: &Map<String, Value>, def_name: &str) -> bool {
         .is_some_and(|p| !p.is_empty())
 }
 
+/// Structs documented at a path of their own choosing, as `(definition,
+/// section name)`. A struct shared by many blocks is otherwise documented at
+/// the first path the breadth-first read meets, which reads the `crates[]`
+/// block first: the hook entry would be documented under
+/// `crates[].publish.on_error`, a heading that names one of its twelve uses.
+const SECTION_HOMES: &[(&str, &str)] = &[("StructuredHook", "after.hooks")];
+
 /// Every section the reference emits, in order, as `(section name,
 /// definition)`: a section per top-level field holding a struct, then a
 /// section for every struct the `crates[]` block holds, at the first path a
@@ -789,11 +796,13 @@ fn documentable(defs: &Map<String, Value>, def_name: &str) -> bool {
 /// A struct is documented once. A crate repeats most of the top-level config
 /// (`crates[].archives`, `crates[].publish.homebrew`), and those fields link
 /// to the top-level section (`archives`) instead of repeating its table. A
-/// struct's own fields are read only under the section that documents it, so
-/// the hook entry is documented at `after.hooks` and every hook block links
-/// there. Two top-level fields holding one struct (`before` and `after`,
-/// `signs` and `binary_signs`) each keep their heading, and every heading
-/// after the first refers to the first ([`documented_earlier`]).
+/// struct's own fields are read only under the section that documents it.
+/// A struct named in [`SECTION_HOMES`] is documented at the path given
+/// there before either read starts, so the hook entry is documented at
+/// `after.hooks` and every hook block links there. Two top-level fields
+/// holding one struct (`before` and `after`, `signs` and `binary_signs`) each
+/// keep their heading, and every heading after the first refers to the first
+/// ([`documented_earlier`]).
 fn section_plan(
     root_props: &Map<String, Value>,
     defs: &Map<String, Value>,
@@ -818,6 +827,12 @@ fn section_plan(
                 &mut rest_queue
             };
             queue.push_back((name, def_name, holds_a_list(schema)));
+        }
+    }
+    for (def_name, path) in SECTION_HOMES {
+        if documentable(defs, def_name) && !plan.iter().any(|(_, def)| def == def_name) {
+            plan.push((path.to_string(), def_name.to_string()));
+            rest_queue.push_back((path.to_string(), def_name.to_string(), true));
         }
     }
     let mut documented: std::collections::HashSet<String> = plan
@@ -2273,25 +2288,13 @@ mod tests {
         links
     }
 
-    /// The content-relative page a link from `from` names: `@/docs/x.md`,
-    /// a site path `/docs/x/`, or a URL relative to the linking page.
+    /// The content-relative page a link from `from` names: the page itself
+    /// for a bare `#fragment`, else the `@/` link's path.
     fn link_page(from: &str, target: &str) -> Option<String> {
         if target.is_empty() {
             return Some(from.to_string());
         }
-        let joined = if let Some(content) = target.strip_prefix("@/") {
-            content.to_string()
-        } else if let Some(site) = target.strip_prefix('/') {
-            site.to_string()
-        } else {
-            // zola rewrites only `@/` links, so any other relative link is a
-            // URL the browser reads against the page's own URL, which is a
-            // directory: `docs/a/b.md` is served at `/docs/a/b/`.
-            let base = from
-                .strip_suffix("/_index.md")
-                .unwrap_or_else(|| from.trim_end_matches(".md"));
-            format!("{base}/{target}")
-        };
+        let joined = target.strip_prefix("@/")?.to_string();
         let mut parts: Vec<&str> = Vec::new();
         for part in joined.split('/') {
             match part {
@@ -2306,12 +2309,30 @@ mod tests {
         Some(path)
     }
 
+    /// The `base_url` of the docs site, read from its `config.toml`.
+    fn site_base_url() -> String {
+        let config =
+            anodizer_core::test_helpers::docs_pages::repo_root().join("docs/site/config.toml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        text.lines()
+            .find_map(|line| {
+                let value = line
+                    .trim()
+                    .strip_prefix("base_url")?
+                    .trim()
+                    .strip_prefix('=')?;
+                Some(value.trim().trim_matches('"').to_string())
+            })
+            .expect("docs/site/config.toml sets base_url")
+    }
+
     /// Every `#anchor` link on every page of the docs site points at a heading
     /// or an `id` of the page it names, the configuration reference's
     /// generated headings included, so a section that moves or merges cannot
-    /// leave a link pointing at nothing. A link to another source page is
-    /// an `@/docs/….md` link, the one form zola resolves and checks; a
-    /// relative `.md` link is served as written and fails here.
+    /// leave a link pointing at nothing. A link to another page is an
+    /// `@/docs/….md` link, the one form zola resolves and checks: the site is
+    /// served under a base path, so a `/docs/…` link points outside it, and a
+    /// relative link is read against the linking page's own URL.
     #[test]
     fn every_anchor_link_on_the_site_points_at_a_heading() {
         use anodizer_core::test_helpers::docs_pages;
@@ -2352,11 +2373,7 @@ mod tests {
         let mut relative = Vec::new();
         for name in names {
             for (target, fragment) in page_links(&pages[name]) {
-                let names_a_source_file = target
-                    .split('/')
-                    .next_back()
-                    .is_some_and(|file| file.ends_with(".md"));
-                if names_a_source_file && !target.starts_with("@/") {
+                if !target.is_empty() && !target.starts_with("@/") {
                     relative.push(format!("{name}: ({target})"));
                     continue;
                 }
@@ -2375,9 +2392,12 @@ mod tests {
         }
         assert!(
             relative.is_empty(),
-            "zola serves a relative `.md` link as written, so the browser reads it \
-             against the page's URL and lands on nothing; write it as `@/docs/….md`:\n{}",
-            relative.join("\n")
+            "zola checks and rewrites only `@/` links; a `/docs/…` link drops the \
+             site's base path (it is served under {base}) and a relative one is read \
+             against the page's own URL, so write every link to another page as \
+             `@/docs/….md`:\n{}",
+            relative.join("\n"),
+            base = site_base_url(),
         );
         assert!(links > 500, "the site's anchor links were read ({links})");
         assert!(
@@ -2434,18 +2454,15 @@ mod tests {
                 ("@/docs/x.md".to_string(), "f".to_string())
             ]
         );
-        assert_eq!(
-            link_page("docs/a/b.md", "../c.md").as_deref(),
-            Some("docs/a/c.md")
-        );
-        assert_eq!(
-            link_page("docs/a/b.md", "../../c/d/").as_deref(),
-            Some("docs/c/d")
-        );
-        assert_eq!(
-            link_page("docs/a/_index.md", "../c/").as_deref(),
-            Some("docs/c")
-        );
+        for not_resolved in ["../c.md", "../../c/d/", "c/", "/docs/c/"] {
+            assert_eq!(
+                link_page("docs/a/b.md", not_resolved),
+                None,
+                "{not_resolved}"
+            );
+        }
+        assert_eq!(link_page("docs/a/b.md", "").as_deref(), Some("docs/a/b.md"));
+        assert!(site_base_url().starts_with("https://"));
         assert_eq!(
             page_links("[a](../b.md) [c](@/docs/d.md#e)"),
             [
@@ -2456,6 +2473,54 @@ mod tests {
         assert_eq!(
             link_page("docs/a/b.md", "@/docs/x.md").as_deref(),
             Some("docs/x.md")
+        );
+    }
+
+    /// Every struct [`SECTION_HOMES`] places is documented at that path,
+    /// the path reaches the struct through the schema, and the doc comment of
+    /// [`section_plan`] names the path the hook entry is documented at, so
+    /// the comment cannot drift from the heading again.
+    #[test]
+    fn every_section_home_is_the_heading_its_struct_gets() {
+        let root = anodizer_core::config::config_schema();
+        let defs = root["definitions"].as_object().unwrap();
+        let props = root["properties"].as_object().unwrap();
+        let plan = section_plan(props, defs);
+        for (def, path) in SECTION_HOMES {
+            assert_eq!(
+                retired::def_at_path(props, defs, path).as_deref(),
+                Some(*def),
+                "{path} does not reach {def}"
+            );
+            let sections: Vec<&str> = plan
+                .iter()
+                .filter(|(_, d)| d == def)
+                .map(|(name, _)| name.as_str())
+                .collect();
+            assert_eq!(sections.first(), Some(path), "{def}: {sections:?}");
+        }
+        let hook_home = SECTION_HOMES
+            .iter()
+            .find(|(def, _)| *def == "StructuredHook")
+            .map(|(_, path)| *path)
+            .unwrap();
+        let source = include_str!("gen_docs.rs");
+        let plan_doc: String = source[..source.find("\nfn section_plan(").unwrap()]
+            .lines()
+            .rev()
+            .take_while(|line| line.starts_with("///"))
+            .map(|line| line.trim_start_matches("///"))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            plan_doc.contains(&format!("hook entry is documented at `{hook_home}`")),
+            "{plan_doc}"
         );
     }
 

@@ -1,4 +1,3 @@
-after.hooks
 aur_sources[].commit_author
 aur_sources[].commit_author.signing
 crates[].after
@@ -12,6 +11,7 @@ crates[].publish.homebrew_cask.hooks
 crates[].publish.homebrew_cask.hooks.post
 crates[].publish.homebrew_cask.uninstall
 crates[].publish.homebrew_cask.url
+crates[].publish.on_error
 crates[].release
 crates[].release.gitea
 crates[].release.preflight

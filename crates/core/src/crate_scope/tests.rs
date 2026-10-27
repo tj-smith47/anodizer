@@ -513,6 +513,12 @@ const ROOT_SCOPE_BODIES: &[(&str, &str, &str, &str)] = &[
         "renders the platform name in a scope holding only each target's own variables (PLATFORM_NAME_VARS) and refuses a template that reads any other variable, in a default operand or a condition too, or calls a function that reads the environment, a file or the clock: the names tag rollback probes outside a release run",
     ),
     (
+        "cli/src/commands/release/run.rs",
+        "",
+        "write_prepared_context",
+        "records the run's own version in a prepared dist's context.json, as the determinism harness does for the dist it preserves; the publish-only run re-enters each crate's scope from its tag",
+    ),
+    (
         "cli/src/commands/release/split.rs",
         "",
         "run_split",

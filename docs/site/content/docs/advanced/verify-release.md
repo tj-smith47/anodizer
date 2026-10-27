@@ -11,7 +11,7 @@ defects. Because it runs *after* the irreversible publish, it never blocks or
 undoes anything: a failed check reports the problem and exits non-zero so CI
 flags it, but **the release is already published**.
 
-It is distinct from per-publisher [`post_publish_poll`](../../publish/) (which
+It is distinct from per-publisher [`post_publish_poll`](@/docs/publish/_index.md) (which
 waits on Chocolatey/WinGet moderation queues): `verify_release` is a broader,
 top-level gate covering the GitHub release's assets and the produced Linux
 packages.

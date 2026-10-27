@@ -3164,8 +3164,7 @@ fn prepare_runs_no_custom_publisher_and_closes_no_milestone_in_every_config_mode
                 let milestones = config.milestones.clone().expect("milestones");
                 milestones::preflight_milestones(&milestones, &mut ctx, &log)
                     .unwrap_or_else(|e| panic!("mode {mode}: milestone preflight: {e:#}"));
-                let result =
-                    run_post_pipeline(&mut ctx, &config, false, RootAfterHooks::Defer, &log);
+                let result = run_post_pipeline(&mut ctx, &config, false, &log);
                 let messages: Vec<String> =
                     capture.all_messages().into_iter().map(|(_, m)| m).collect();
                 let sent = requests.lock().expect("request log").len();

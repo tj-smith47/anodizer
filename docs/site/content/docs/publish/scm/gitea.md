@@ -32,7 +32,7 @@ Gitea has no canonical public host, so the remote is read only when `gitea_urls.
 
 ## Gitea-specific config
 
-The `release` config is shared across all SCM providers. See the [GitHub releases](/docs/publish/github/) page for the full list of shared fields. The Gitea-specific fields are:
+The `release` config is shared across all SCM providers. See the [GitHub releases](@/docs/publish/github.md) page for the full list of shared fields. The Gitea-specific fields are:
 
 ### Gitea URLs (`gitea_urls`)
 

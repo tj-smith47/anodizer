@@ -35,18 +35,11 @@ fn name_a_build_timeout(
     }
 }
 
-// list_staging_dir_recursive — diagnostic file listing
-
-/// Recursively list files in the staging directory for COPY/ADD failure
-/// diagnostics.  Logs each entry as a warning so users can see exactly which
-/// files are staged.
 /// The line a failure the retry loop does not retry carries: the attempt it
 /// stopped on, so it never reads as a spent retry budget.
 pub(crate) fn non_retriable_text(what: &str, attempt: u32, crate_name: &str, idx: usize) -> String {
-    let plural = if attempt == 1 { "" } else { "s" };
-    format!(
-        "{what}: non-retriable failure after {attempt} attempt{plural} for crate {crate_name} index {idx}"
-    )
+    let attempts = anodizer_core::text::count_noun(attempt, "attempt", "attempts");
+    format!("{what}: non-retriable failure after {attempts} for crate {crate_name} index {idx}")
 }
 
 /// The line a retriable failure carries once the loop gives up, naming the
@@ -59,11 +52,19 @@ pub(crate) fn exhausted_text(
     crate_name: &str,
     idx: usize,
 ) -> String {
-    format!(
-        "{what}: {attempts} of {max_attempts} attempts failed for crate {crate_name} index {idx}"
-    )
+    let made = if attempts == max_attempts {
+        anodizer_core::text::count_noun(attempts, "attempt", "attempts")
+    } else {
+        format!("{attempts} of {max_attempts} attempts")
+    };
+    format!("{what}: {made} failed for crate {crate_name} index {idx}")
 }
 
+// list_staging_dir_recursive — diagnostic file listing
+
+/// Recursively list files in the staging directory for COPY/ADD failure
+/// diagnostics.  Logs each entry as a warning so users can see exactly which
+/// files are staged.
 pub(crate) fn list_staging_dir_recursive(
     dir: &std::path::Path,
     root: &std::path::Path,

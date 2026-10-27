@@ -5887,7 +5887,13 @@ fn a_docker_build_failure_names_the_attempts_it_made() {
         (
             "ERROR: connection reset by peer",
             2,
-            "docker: 2 of 2 attempts failed for crate app index 0",
+            "docker: 2 attempts failed for crate app index 0",
+            "non-retriable",
+        ),
+        (
+            "ERROR: connection reset by peer",
+            1,
+            "docker: 1 attempt failed for crate app index 0",
             "non-retriable",
         ),
     ] {
@@ -5908,7 +5914,11 @@ fn a_docker_build_failure_names_the_attempts_it_made() {
         assert!(!err.contains(absent), "{stderr}: {err}");
         assert_eq!(
             tools.calls("podman").len(),
-            if absent == "attempts failed" { 1 } else { 2 },
+            if absent == "attempts failed" {
+                1
+            } else {
+                max_attempts as usize
+            },
             "{stderr}: attempts spawned"
         );
     }

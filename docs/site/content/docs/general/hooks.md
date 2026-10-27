@@ -123,7 +123,7 @@ caller's single skip list does not have to vary by command.
   checksum complete but before any publisher dispatches. They fire **once
   per matching artifact** by default (with `{{ ArtifactName }}` /
   `$ANODIZER_ARTIFACT` bound), or **once** with run-level vars when
-  `run_once: true` — see [Before-Publish Hooks](/docs/publish/before-publish/)
+  `run_once: true` — see [Before-Publish Hooks](@/docs/publish/before-publish.md)
   for the full reference
 - **`on_error` hooks** run when the pipeline fails at **any** stage
   (build, sign, package, publish, ...). The failure context is exported as
@@ -213,7 +213,7 @@ caller's single skip list does not have to vary by command.
 
   Because `%NAME%` becomes part of the command line, `%ANODIZER_ERROR%` lets
   error text run as a command. Read text anodizer does not control inside
-  PowerShell; [Release resilience](/docs/advanced/release-resilience/) gives
+  PowerShell; [Release resilience](@/docs/advanced/release-resilience.md) gives
   the command.
 - A hook that leaves a background process running (`./sidecar.sh &`, a
   daemon it launches) does not hold the run: anodizer stops reading the
@@ -312,7 +312,7 @@ with Ctrl+C. The release's own `--timeout` still applies on top. A run with
 `true`; `false` and `0` mark a run that is not a CI one) keeps the limit even when it holds a
 terminal, which is how a self-hosted runner started by hand from a shell
 runs its jobs. A hook killed there ends its line with `(CI is set, so the
-prompt is not waited for)`.
+limit applies at a terminal too)`.
 
 ## `always` and multi-host releases
 
@@ -359,32 +359,63 @@ release --publish-only   [core → post-core.sh] → [cli → post-cli.sh]
                          → notify.sh released → always
 ```
 
-A crate's own `before` and `after` blocks run where the root blocks run, so
-each lane fires once per release however the release is split across
-invocations. A publish-only run builds nothing, so it runs no `before` lane;
-a flat dist fires the `after` block of each crate whose artifacts it
-carries, and a `dist/<crate>/` tree fires each crate's at the end of that
-crate's pass.
+A crate's own `before` and `after` blocks run where the root blocks run.
+A `before` lane fires on every invocation that builds; an `after` lane fires
+once per release, on the run that runs github-release, after every crate
+has published, after the custom publishers and the milestone close, and
+after the required-publisher check. A publish-only run builds nothing, so
+it runs no `before` lane; a flat dist fires the `after` block of each crate
+whose artifacts it carries, and a `dist/<crate>/` tree fires each crate's
+once every crate's pass is through.
 
 ## Where each lane runs
 
-| Lane | full | `--snapshot` | `--split` | `--merge` | `--publish-only` (flat dist) | `--publish-only` (`dist/<crate>/`) | `--prepare` | `check determinism` | `--announce-only` |
-|---|---|---|---|---|---|---|---|---|---|
-| root `before` | ✅ | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | — |
-| crate `before` | ✅ | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | — |
-| crate `after` | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | — | ✅ |
-| root `after` | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | — | ✅ |
+| Run | root `before` | crate `before` | crate `after` | root `after` |
+|---|---|---|---|---|
+| `release` | ✅ | ✅ | ✅ | ✅ |
+| `release --snapshot` | ✅ | ✅ | ✅ | ✅ |
+| `release --split` (each shard) | ✅ | ✅ | — | — |
+| `release --merge` | ✅ | ✅ | ✅ | ✅ |
+| `release --prepare` | ✅ | ✅ | — | — |
+| `release --publish-only` (flat dist or `dist/<crate>/`) | — | — | ✅ | ✅ |
+| `release --publish-only --publishers npm,pypi,cargo`, or `--skip=release` | — | — | — | — |
+| `release --announce-only` | — | — | ✅ | ✅ |
+| `check determinism` (each rebuild) | ✅ | ✅ | — | — |
+| `build` | ✅ | ✅ | ✅ | ✅ |
+| `continue` (no `--merge`), `publish` | — | — | — | — |
+| `continue --merge` | ✅ | ✅ | ✅ | ✅ |
 
-The determinism harness rebuilds the release to compare its bytes and
-publishes nothing, so it leaves the `after` lanes to the publish run that
-ships its preserved dist. The CI flow (`check determinism --preserve-dist`,
-then `release --publish-only`) therefore runs each `before` lane on the
-rebuild and each `after` lane once, on the publish:
+A run that leaves github-release out (`--prepare`, `--skip=release`,
+`--skip=github-release`, a `--publishers` list without it) fires no `after`
+lane and prints, when the config has an `after` hook:
 
 ```
-check determinism --preserve-dist   root before → [a before] → [b before] → build
-release --publish-only              [a after] → [b after] → root after
+skipped after hooks — this run does not run github-release; the run that does fires them
 ```
+
+So a release split across CI jobs fires each `after` lane once, on the leg
+that publishes the GitHub release. A custom publisher, a milestone close or
+a required publisher that fails ends the run before its `after` lanes. A
+crate's `after` hook that fails does not stop another crate's: every
+crate's `after` block runs, the run fails naming each crate whose hooks
+failed, and the root `after` block does not run.
+
+A `before` lane stages the build's inputs, so it fires on every invocation
+that builds: each rebuild of the determinism harness, each split shard and
+the merge. The CI flow (`check determinism --preserve-dist` on four
+shards, two rebuilds each, then `release --publish-only`) runs each
+`before` lane eight times and each `after` lane once:
+
+```
+check determinism --preserve-dist   root before → [a before] → [b before] → build   (each rebuild)
+release --publish-only              publish → [a after] → [b after] → root after
+```
+
+`anodizer continue` (without `--merge`) and `anodizer publish` publish an
+already prepared dist and run no hook lane, as `goreleaser continue --merge`
+runs none; `release --publish-only` is the resume that fires the `after`
+lanes. `anodizer continue --merge` runs the merge, and fires what
+`release --merge` fires.
 
 A per-crate block renders against that crate's own `{{ Version }}` /
 `{{ Tag }}`. A root block renders in the scope of one crate. With one tag

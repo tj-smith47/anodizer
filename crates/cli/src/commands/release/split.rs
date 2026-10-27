@@ -844,17 +844,10 @@ pub fn run_merge(
     let p = pipeline::build_merge_pipeline();
     let result = p.run(ctx, log);
 
+    // `--merge` runs the same post-build and publish stages as a normal
+    // release, so it ends the same way.
     if result.is_ok() {
-        super::run_post_pipeline(ctx, config, dry_run, super::RootAfterHooks::Fire, log)?;
-    }
-
-    // See `release::gate_required_failures` for rationale: per-publisher
-    // failures are intentionally non-fatal inside the pipeline body, but
-    // the CLI's final exit code MUST reflect them. `--merge` runs the
-    // same post-build / publish stages as a normal release so the same
-    // gate applies.
-    if result.is_ok() {
-        super::gate_required_failures(ctx)?;
+        super::finish_release(ctx, config, dry_run, log)?;
     }
 
     result

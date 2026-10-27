@@ -34,7 +34,6 @@
 use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};
 
-use crate::commands::release::RootAfterHooks;
 use anodizer_core::artifact::ArtifactRegistry;
 use anodizer_core::config::Config;
 use anodizer_core::context::Context;
@@ -152,10 +151,12 @@ pub(super) struct RunOpts {
 ///
 /// One dist root holds every selected crate's artifacts, so the pipeline
 /// runs once. A publish run builds nothing, so it runs no `before` lane,
-/// root or crate, as the build run already did. Each crate the dist
-/// carries has its `crates[].after` hooks fired in its own scope once the
-/// pipeline is through, and the root `after:` lane closes last, the order
-/// a full release fires them in.
+/// root or crate, as the build run already did. Once the pipeline and the
+/// required-failure gate are through, each crate the dist carries has its
+/// `crates[].after` hooks fired in its own scope and the root `after:` lane
+/// closes last, on the run that runs github-release
+/// (`helpers::run_release_after_lanes`), the order a full release fires
+/// them in.
 pub(super) fn run(
     ctx: &mut Context,
     config: &Config,
@@ -165,16 +166,15 @@ pub(super) fn run(
     log.status("running in publish-only mode (load preserved dist + sign + publish)...");
 
     let dist = config.dist.clone();
-    run_one_crate_dist(ctx, config, log, &opts, RootAfterHooks::Defer, dist)?;
+    run_one_crate_dist(ctx, config, log, &opts, dist)?;
     let carried = crates_the_dist_carries(ctx);
-    anodizer_core::hooks::run_crate_lifecycle_lane(
+    crate::commands::helpers::run_release_after_lanes(
         ctx,
-        anodizer_core::hooks::CrateLifecycleKind::After,
+        config,
         Some(&carried),
         opts.dry_run,
         log,
-    )?;
-    super::run_post_pipeline_after_hooks_only(ctx, config, opts.dry_run, log)
+    )
 }
 
 /// The selected crates with at least one artifact in the rehydrated
@@ -194,10 +194,9 @@ fn crates_the_dist_carries(ctx: &Context) -> Vec<String> {
 /// pipeline sees only that crate's preserved artifacts. (Credentials were
 /// already gated upstream by the config-derived environment preflight.)
 ///
-/// Each crate's `after:` hooks fire at the end of its iteration, in its own
-/// scope; no `before` lane runs in a publish run. The ROOT `after:` hooks
-/// fire once after the last crate, matching the once-per-invocation
-/// cardinality of the root `before:` / `always:` blocks.
+/// No `before` lane runs in a publish run. Once the last crate is
+/// published, each crate's `after:` hooks fire in its own scope, in crate
+/// order, and then the root `after:` hooks, once.
 ///
 /// `crate_order` is already topo-sorted by the caller (see `mod.rs`).
 pub(super) fn run_per_crate(
@@ -343,35 +342,21 @@ pub(super) fn run_per_crate(
         let per_crate_opts = RunOpts {
             dry_run: opts.dry_run,
         };
-        run_one_crate_dist(
-            ctx,
-            config,
-            log,
-            &per_crate_opts,
-            RootAfterHooks::Defer,
-            crate_dist,
-        )?;
-        // The crate's `after:` hooks close its publish, in its own scope.
-        anodizer_core::hooks::run_crate_lifecycle_lane(
-            ctx,
-            anodizer_core::hooks::CrateLifecycleKind::After,
-            Some(std::slice::from_ref(crate_name)),
-            opts.dry_run,
-            log,
-        )?;
+        run_one_crate_dist(ctx, config, log, &per_crate_opts, crate_dist)?;
     }
-    // Explicit drop is redundant — `guard` falls out of scope and
-    // restores at function exit — but it documents the restore point
-    // for a reader.
     drop(guard);
-    // The root `after:` hooks close the run's global hook lane, so they fire
-    // ONCE here rather than once per crate inside the loop's post-pipeline —
-    // the same cardinality the root `before:` / `always:` blocks have. They
-    // run after the overlay guard restored the pre-loop context, so they
-    // render against the run's own template vars instead of whichever crate
-    // happened to iterate last. A crate that failed short-circuits above:
-    // `after:` is the success lane.
-    super::run_post_pipeline_after_hooks_only(ctx, config, opts.dry_run, log)
+    // The after lanes run once every crate is published, after the guard
+    // put back the pre-loop context: a failed crate hook then cannot stop a
+    // later crate's publish, and the root lane renders against the run's own
+    // variables. A crate whose publish failed stopped the loop above, so no
+    // after hook fires for a failed run.
+    crate::commands::helpers::run_release_after_lanes(
+        ctx,
+        config,
+        Some(&crate_order),
+        opts.dry_run,
+        log,
+    )
 }
 
 mod per_crate;

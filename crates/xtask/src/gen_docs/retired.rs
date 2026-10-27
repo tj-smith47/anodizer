@@ -16,7 +16,7 @@ pub(super) const RETIRED_SECTIONS: &str = include_str!("retired_sections.txt");
 /// The definition a section path documents: `crates[].publish.homebrew_cask`
 /// read field by field from the root, `[]` and `.<key>` stepping into a
 /// list's or map's value.
-fn def_at_path(
+pub(super) fn def_at_path(
     root_props: &Map<String, Value>,
     defs: &Map<String, Value>,
     path: &str,

@@ -569,6 +569,24 @@ mod tests {
         found
     }
 
+    /// The message literals of `body` that spell an exit by hand from a
+    /// status's `.code()` or `.signal()` (`exit {code}`, `killed by signal
+    /// {sig}`): such a spelling drops the Windows hex form and words a signal
+    /// differently from `exit_text`.
+    fn hand_spelled_exits(body: &str) -> Vec<String> {
+        use crate::test_helpers::test_sources::{cached_regex, literal_spans};
+        if !cached_regex(r"\.(code|signal)\(\)".to_string()).is_match(body) {
+            return Vec::new();
+        }
+        let spelled =
+            cached_regex(r"(?i)\b(exit(ed)?( with)?( code| status)?:?|signal)\s*\{".to_string());
+        literal_spans(body)
+            .into_iter()
+            .map(|span| body[span].to_string())
+            .filter(|literal| spelled.is_match(literal))
+            .collect()
+    }
+
     /// No production message prints a process's `ExitStatus` with Display or Debug;
     /// it goes through `exit_text(status.code())`.
     #[test]
@@ -581,6 +599,9 @@ mod tests {
                 let code = crate::test_helpers::test_sources::without_comments(body);
                 for expr in exit_status_prints(&code) {
                     offenders.push(format!("{path}: {expr}"));
+                }
+                for literal in hand_spelled_exits(&code) {
+                    offenders.push(format!("{path}: {literal}"));
                 }
             }
         }
@@ -640,6 +661,39 @@ mod tests {
         ];
         for body in passing {
             assert!(exit_status_prints(body).is_empty(), "{body}");
+        }
+    }
+
+    #[test]
+    fn an_exit_spelled_by_hand_from_its_code_is_found() {
+        let reported = [
+            (
+                "fn f(s: &ExitStatus) -> String { match s.code() { Some(code) => format!(\"exit {code}\"), None => String::new() } }",
+                "\"exit {code}\"",
+            ),
+            (
+                "fn f(s: &ExitStatus) -> String { let sig = s.signal().unwrap(); format!(\"killed by signal {sig}\") }",
+                "\"killed by signal {sig}\"",
+            ),
+            (
+                "fn f(o: &Output) -> String { format!(\"exited with code {}\", o.status.code().unwrap_or(-1)) }",
+                "\"exited with code {}\"",
+            ),
+        ];
+        for (body, literal) in reported {
+            assert_eq!(
+                hand_spelled_exits(body),
+                vec![literal.to_string()],
+                "{body}"
+            );
+        }
+        let passing = [
+            "fn f(o: &Output) -> String { format!(\"failed ({})\", exit_text(o.status.code())) }",
+            "fn f() -> String { format!(\"exit {}\", code_on(1, false)) }",
+            "fn f(s: &ExitStatus) -> bool { s.code() == Some(1) }",
+        ];
+        for body in passing {
+            assert!(hand_spelled_exits(body).is_empty(), "{body}");
         }
     }
 }

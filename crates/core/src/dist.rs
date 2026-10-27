@@ -49,6 +49,20 @@ pub const MATRIX_JSON: &str = "matrix.json";
 /// display of all on-disk publish evidence.
 pub const RUN_DIR_PREFIX: &str = "run-";
 
+/// Whether `rel`, a path relative to a dist root, is one of a publish run's
+/// own records: `run-<id>/report.json`, `rollback.json` or `summary.json`
+/// (a `.tmp` sibling included). Every publish run rewrites them, so they
+/// describe a run and are no artifact of the preserved dist.
+pub fn is_run_record(rel: &str) -> bool {
+    let rel = rel.replace('\\', "/");
+    let mut parts = rel.rsplit('/');
+    let (Some(base), Some(parent)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let base = base.strip_suffix(".tmp").unwrap_or(base);
+    parent.starts_with(RUN_DIR_PREFIX) && matches!(base, REPORT_JSON | ROLLBACK_JSON | SUMMARY_JSON)
+}
+
 /// The directories a `dist/` tree can hold one layout's sidecars in: `dist`
 /// itself, then every first-level subdirectory in sorted order.
 ///
@@ -77,6 +91,29 @@ pub fn layout_roots(dist: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_record_is_told_from_an_artifact() {
+        for rel in [
+            "run-v0.1.0/summary.json",
+            "run-v0.1.0/report.json",
+            "run-v0.1.0/rollback.json",
+            "run-v0.1.0/summary.json.tmp",
+            "app/run-app-v1.0.0/summary.json",
+            "app\\run-app-v1.0.0\\report.json",
+        ] {
+            assert!(is_run_record(rel), "{rel} is a run record");
+        }
+        for rel in [
+            "summary.json",
+            "run-v0.1.0/app.tar.gz",
+            "release/summary.json",
+            "run-v0.1.0/determinism.json",
+            "app.tar.gz",
+        ] {
+            assert!(!is_run_record(rel), "{rel} is no run record");
+        }
+    }
 
     /// Test the on-disk basenames. The whole module exists to stop a
     /// writer/reader rename from silently desyncing a sidecar; a typo in a

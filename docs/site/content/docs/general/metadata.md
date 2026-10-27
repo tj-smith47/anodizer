@@ -56,7 +56,7 @@ This renders the template at the end of the pipeline and applies the resulting U
 Anodizer always writes two JSON files to the dist directory:
 
 - **`metadata.json`** — project metadata: `project_name`, `tag`, `previous_tag`, `version`, `commit`, `date`, and runtime info (`goos`, `goarch`)
-- **`artifacts.json`** — full list of all artifacts produced during the release (see [Artifacts](/docs/general/artifacts/))
+- **`artifacts.json`** — full list of all artifacts produced during the release (see [Artifacts](@/docs/general/artifacts.md))
 
 ### Uploading metadata files
 
@@ -74,8 +74,8 @@ asset. It records absolute dist paths and internal artifact bookkeeping that
 carry no meaning outside the machine that produced them.
 
 The same rule holds everywhere `include_meta` / `meta` appears: the
-[blob](/docs/publish/blob-storage/), [Artifactory](/docs/publish/artifactory/),
-and [generic upload](/docs/publish/upload/) publishers each ship
+[blob](@/docs/publish/blob-storage.md), [Artifactory](@/docs/publish/artifactory.md),
+and [generic upload](@/docs/publish/upload.md) publishers each ship
 `metadata.json` alone.
 
 ## Full example

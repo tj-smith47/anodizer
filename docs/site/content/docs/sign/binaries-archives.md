@@ -389,7 +389,7 @@ GitLab set `true`; `false` and `0` mark a run that is not a CI one) holds every 
 that terminal. Nobody answers a passphrase prompt there, so a signer that
 asks for one is killed at the limit and the stage fails naming
 `signs[<id or index>].timeout`, the line ending with `(CI is set, so the
-prompt is not waited for)` when anodizer holds the terminal. Give the signer its passphrase without a
+limit applies at a terminal too)` when anodizer holds the terminal. Give the signer its passphrase without a
 terminal, or sign without a key:
 
 ```yaml

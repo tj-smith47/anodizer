@@ -574,8 +574,8 @@ mod tests {
         (
             "cli/src/determinism_harness/preserve.rs",
             "",
-            "write_preserved_dist_context",
-            DETERMINISM,
+            "write_dist_context",
+            "writes the context.json of a dist `check determinism` preserved (no dry run) or a `release --prepare` built; the prepare caller runs only when `!opts.dry_run`",
         ),
         (
             "core/src/harness_signing.rs",

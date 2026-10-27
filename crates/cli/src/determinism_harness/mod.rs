@@ -80,6 +80,7 @@ use artifacts::{
 };
 use drift::{inject_drift_byte, pick_first_artifact_for_stage, summarize_drift};
 use env::{BuildSubprocessEnv, build_subprocess_env};
+pub(crate) use preserve::write_prepared_dist_context;
 use preserve::{
     ContextInputs, preserve_dist_tree, preserve_raw_binaries, remove_preserved_on_drift,
     write_preserved_dist_context,

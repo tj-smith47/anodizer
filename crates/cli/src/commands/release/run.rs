@@ -509,14 +509,37 @@ pub(crate) fn dispatch_release_modes(
     let result = p.run(ctx, log);
 
     if result.is_ok() {
-        run_post_pipeline(ctx, config, opts.dry_run, RootAfterHooks::Fire, log)?;
-    }
-
-    if result.is_ok() {
-        gate_required_failures(ctx)?;
+        finish_release(ctx, config, opts.dry_run, log)?;
+        if opts.prepare && !opts.dry_run {
+            write_prepared_context(ctx, log)?;
+        }
     }
 
     result
+}
+
+/// Write `context.json` into the dist a `--prepare` run built, the manifest
+/// `release --publish-only` reads, so the prepared dist publishes as a
+/// preserved one does.
+fn write_prepared_context(ctx: &Context, log: &StageLogger) -> Result<()> {
+    let commit = ctx
+        .git_info
+        .as_ref()
+        .map(|g| g.commit.clone())
+        .unwrap_or_default();
+    let dist = ctx.config.dist.clone();
+    crate::determinism_harness::write_prepared_dist_context(&dist, &commit, &ctx.version(), log)
+        .with_context(|| {
+            format!(
+                "writing context.json under the prepared dist {}",
+                anodizer_core::path_util::display_path(&dist)
+            )
+        })?;
+    log.status(&format!(
+        "wrote {}; publish it with `anodizer release --publish-only`",
+        anodizer_core::path_util::display_path(&dist.join(anodizer_core::dist::CONTEXT_JSON))
+    ));
+    Ok(())
 }
 
 /// Refuses a release tag of a crate that takes its version from
