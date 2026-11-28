@@ -69,7 +69,7 @@ not_run() {
 
 records=""
 status=0
-records="$(bash "$SCRIPT_DIR/audit-path-stub-serial.sh" --records "$ROOT")" || status=$?
+records="$("$BASH" "$SCRIPT_DIR/audit-path-stub-serial.sh" --records "$ROOT")" || status=$?
 ((status == 0)) || not_run "audit-path-stub-serial.sh --records exited $status"
 
 # A mutator in an integration test is a different binary from the crate's

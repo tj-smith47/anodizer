@@ -24,10 +24,14 @@ inputs:
     default: ""
   sccache:
     description: >-
-      "true to start mozilla-actions/sccache-action. Leave false for coverage:
-      sccache's compile cache masks the source llvm-cov must instrument. Callers
-      enabling this must also set the job-level env that names sccache as the
-      rustc wrapper."
+      "true to start mozilla-actions/sccache-action and name sccache as the
+      rustc wrapper for every later step of the job, through GITHUB_ENV; a job
+      names no wrapper of its own. Leave false for coverage: sccache's
+      compile cache masks the source llvm-cov must instrument. Neither happens
+      on a Windows runner: a rustc command line longer than Windows' 32,767
+      characters reaches the wrapper as an argument file, and sccache expands it
+      back into one command line, which fails with os error 206 (the filename
+      or extension is too long). The Swatinem cache still runs there."
     default: "false"
   task:
     description: "true to install go-task (for jobs that run `task` targets)."
@@ -87,8 +91,13 @@ runs:
         targets: ${{ inputs.targets }}
 
     - name: Set up sccache
-      if: ${{ inputs.sccache == 'true' }}
+      if: ${{ inputs.sccache == 'true' && runner.os != 'Windows' }}
       uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+    - name: Name sccache as the rustc wrapper
+      if: ${{ inputs.sccache == 'true' && runner.os != 'Windows' }}
+      shell: bash
+      run: printf '%s\n' 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
 
     - name: Cache cargo build artifacts
       if: ${{ inputs.cache == 'true' }}

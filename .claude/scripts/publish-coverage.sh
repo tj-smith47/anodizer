@@ -31,7 +31,7 @@ fi
 
 # Reuse the same percentage extraction `task coverage:check` prints, so the
 # README badge and local stdout never drift.
-COVERAGE=$(bash "$(dirname "$0")/coverage-percent.sh" "$XML")
+COVERAGE=$("$BASH" "$(dirname "$0")/coverage-percent.sh" "$XML")
 COVERAGE="${COVERAGE%\%}"
 
 if (( $(echo "$COVERAGE >= 90" | bc -l) )); then COLOR="brightgreen"

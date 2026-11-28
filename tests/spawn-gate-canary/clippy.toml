@@ -1,0 +1,17 @@
+# Every production spawn goes through the recorded helpers in
+# crates/core/src/run/, so an exit of anodizer (a --timeout, SIGINT, SIGTERM)
+# ends every child it started. Clippy resolves the receiver's type, so an HTTP
+# response's `.status()` is never reported and a `Command` always is.
+disallowed-methods = [
+    { path = "std::process::Command::spawn", reason = "spawn through anodizer_core::run::RecordedCommand::recorded_spawn so the exit path ends the child" },
+    { path = "std::process::Command::status", reason = "run through anodizer_core::run::RecordedCommand::recorded_status or a run_* helper so the exit path ends the child" },
+    { path = "std::process::Command::output", reason = "run through anodizer_core::run::RecordedCommand::recorded_output or a run_* helper so the exit path ends the child" },
+    # brontes turns on tokio's `process` feature, and a workspace run unifies
+    # features, so these paths resolve; a misspelled one is reported. A `-p`
+    # run of a crate that does not pull in that feature prints three "does not
+    # refer to a reachable function" warnings, one per tokio path, which
+    # -D warnings does not fail; the workspace run prints none.
+    { path = "tokio::process::Command::spawn", reason = "spawn through anodizer_core::run::RecordedCommand so the exit path ends the child" },
+    { path = "tokio::process::Command::status", reason = "run through anodizer_core::run::RecordedCommand so the exit path ends the child" },
+    { path = "tokio::process::Command::output", reason = "run through anodizer_core::run::RecordedCommand so the exit path ends the child" },
+]

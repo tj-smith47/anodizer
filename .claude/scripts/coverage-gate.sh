@@ -22,8 +22,8 @@ XML="${1:?Usage: coverage-gate.sh <cobertura.xml> [minimum]}"
 MINIMUM="${2:-${COVERAGE_MINIMUM:-92.5}}"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-RAW="$(bash "$SCRIPT_DIR/coverage-percent.sh" --raw "$XML")"
-BADGE="$(bash "$SCRIPT_DIR/coverage-percent.sh" "$XML")"
+RAW="$("$BASH" "$SCRIPT_DIR/coverage-percent.sh" --raw "$XML")"
+BADGE="$("$BASH" "$SCRIPT_DIR/coverage-percent.sh" "$XML")"
 ROUNDED="${BADGE%\%}"
 
 # Human-readable form of the raw value: trim trailing zeros so the verdict

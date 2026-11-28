@@ -410,6 +410,8 @@ b' 1
 lines=$'a\\nb'
 awk -v y=\"${lines}\" 1
 awk -vz=\"$keys\" 1
+bash .claude/scripts/coverage-gate.sh
+sh \"$SCRIPT_DIR/x.sh\"
 ";
     let portable = "\
 # grep -oP in a comment is prose
@@ -427,6 +429,12 @@ awk -v z=\"$joined\" 1
 j2=\"$(printf '%s\\n' \"${LIST[@]}\" \\
     | paste -sd, -)\"
 awk -vw=\"$j2\" 1
+k4=\"$(printf '%s\\n' a b | # it's a list
+    paste -sd, -)\"
+awk -v k=\"$k4\" 1
+\"$BASH\" \"$SCRIPT_DIR/x.sh\"
+exec \"$BASH\" .claude/scripts/x.sh
+bash -c 'echo hi'
 ";
     let roots = [
         ".claude/scripts/demo.sh",
@@ -465,6 +473,22 @@ awk -vw=\"$j2\" 1
                 "{root}:{line} must not be reported:\n{out}"
             );
         }
+    }
+    // bash or sh running a script takes the bash on PATH; a Taskfile line
+    // runs under go-task's own shell and is not read for it.
+    for root in &roots {
+        for line in [16, 17] {
+            assert!(
+                out.contains(&format!("{root}:{line}: bash or sh running a script")),
+                "{root}:{line} must be reported:\n{out}"
+            );
+        }
+    }
+    for line in [16, 17] {
+        assert!(
+            !out.contains(&format!("Taskfile.yml:{line}: ")),
+            "Taskfile.yml:{line} must not be reported:\n{out}"
+        );
     }
     assert!(!out.contains("clean.sh"), "{out}");
 
@@ -2064,7 +2088,7 @@ fn rustdoc_gate_is_wired_into_gate_and_ci_never_commit() {
     }
     assert_eq!(
         commit_path.len(),
-        33,
+        34,
         "the set of tasks `task commit` reaches changed; re-check that none of them runs the rustdoc gate and update the count: {commit_path:?}"
     );
 
@@ -2192,6 +2216,10 @@ enum Runs {
     Joined,
     /// Each word is a script of its own (`hyperfine`).
     EachScript,
+    /// The words are the arguments of the user's shell (`su root -- -c
+    /// 'cmd'`), read as a shell's arguments are; `-s`/`--shell` names that
+    /// shell. A runuser `-u` puts it back to a command line.
+    Shell,
 }
 
 /// A command that runs the command its remaining words name. The command
@@ -2211,6 +2239,15 @@ struct Wrapper {
     scripts: &'static [&'static str],
     /// How the words after the options and operands run.
     runs: Runs,
+}
+
+impl Wrapper {
+    const fn shell(self) -> Self {
+        Wrapper {
+            runs: Runs::Shell,
+            ..self
+        }
+    }
 }
 
 const fn wrapper(
@@ -2446,7 +2483,8 @@ const WRAPPERS: &[Wrapper] = &[
         ],
         1,
         &["-c", "--command", "--session-command"],
-    ),
+    )
+    .shell(),
     wrapper(
         "script",
         &[
@@ -2524,7 +2562,8 @@ const WRAPPERS: &[Wrapper] = &[
         ],
         1,
         &["-c", "--command", "--session-command"],
-    ),
+    )
+    .shell(),
     wrapper(
         "sudo",
         &[
@@ -2614,8 +2653,8 @@ const WRAPPERS: &[Wrapper] = &[
     ),
 ];
 
-/// Wrappers that read a bare `-` as an option (`env -` clears the
-/// environment, `su -` starts a login shell) rather than as the command.
+/// Wrappers that read a bare `-` as an option: `env -` clears the
+/// environment, `su -` starts a login shell.
 const DASH_OPTION: &[&str] = &["env", "su"];
 
 /// A wrapper option whose value stands in for the wrapper's operands:
@@ -2746,21 +2785,25 @@ fn word_chars(
 }
 
 /// The text bash makes of the body of a `$'…'` string: `$'a\x77k'` and
-/// `$'a\167k'` are `awk`.
+/// `$'a\167k'` are `awk`. Bash ends the word at a NUL (`$'awk\0zz'` is
+/// `awk`), and keeps `\x`, `\u` and `\U` with no digit after them as written.
 fn ansi_c(raw: &str) -> String {
     let mut out = String::new();
     let mut chars = raw.chars().peekable();
-    // Up to `max` digits of base `radix`, as one character.
+    // Up to `max` digits of base `radix`, as one character, or `None` when
+    // no digit follows.
     let code = |chars: &mut std::iter::Peekable<std::str::Chars>, radix: u32, max: usize| {
         let mut value = 0u32;
+        let mut digits = 0;
         for _ in 0..max {
             let Some(d) = chars.peek().and_then(|c| c.to_digit(radix)) else {
                 break;
             };
             value = value * radix + d;
+            digits += 1;
             chars.next();
         }
-        char::from_u32(value).unwrap_or('\u{fffd}')
+        (digits > 0).then(|| char::from_u32(value).unwrap_or('\u{fffd}'))
     };
     while let Some(c) = chars.next() {
         if c != '\\' {
@@ -2791,18 +2834,36 @@ fn ansi_c(raw: &str) -> String {
                 }
                 char::from_u32(value).unwrap_or('\u{fffd}')
             }
-            'x' => code(&mut chars, 16, 2),
-            'u' => code(&mut chars, 16, 4),
-            'U' => code(&mut chars, 16, 8),
-            'c' => chars
-                .next()
-                .map_or('\\', |k| char::from_u32(u32::from(k) & 0x1f).unwrap_or(k)),
+            'x' | 'u' | 'U' => {
+                let max = match e {
+                    'x' => 2,
+                    'u' => 4,
+                    _ => 8,
+                };
+                match code(&mut chars, 16, max) {
+                    Some(c) => c,
+                    None => {
+                        out.push('\\');
+                        e
+                    }
+                }
+            }
+            'c' => match chars.next() {
+                Some(k) => char::from_u32(u32::from(k) & 0x1f).unwrap_or(k),
+                None => {
+                    out.push('\\');
+                    'c'
+                }
+            },
             '\\' | '\'' | '"' | '?' => e,
             other => {
                 out.push('\\');
                 other
             }
         };
+        if decoded == '\0' {
+            break;
+        }
         out.push(decoded);
     }
     out
@@ -2984,7 +3045,7 @@ fn forbidden_script(script: &str, substituted: bool) -> Option<String> {
             let mut found = Vec::new();
             forbidden_in(script, &tree, substituted, 0, &mut found);
             found.sort();
-            let (_, why) = found.into_iter().next()?;
+            let (_, _, why) = found.into_iter().next()?;
             Some(nest_in_script(&why))
         }
     }
@@ -3102,18 +3163,39 @@ fn forbidden_stdin(shell: &str, stdin: &Stdin, substituted: bool) -> Option<Stri
 /// script option are parsed and read as scripts. `eval` and a command word
 /// an expansion decides are refused outright: an audit script has no
 /// business with either, and both put a program the check cannot read into
-/// command position.
+/// command position. `"$BASH"`, the bash running the script, is read as
+/// `bash`.
 fn forbidden_words(words: &[Word], substituted: bool, stdin: &Stdin) -> Option<String> {
+    forbidden_words_under(words, substituted, stdin, None)
+}
+
+/// [`forbidden_words`] for a command line that `appender` (`xargs`, `find
+/// -exec`) runs with more words of its own appended, when there is one.
+fn forbidden_words_under(
+    words: &[Word],
+    substituted: bool,
+    stdin: &Stdin,
+    mut appender: Option<&'static str>,
+) -> Option<String> {
     let mut i = 0;
-    let mut peeling: Option<(&Wrapper, usize)> = None;
+    // The wrapper being peeled, its operands still to read, whether its
+    // words run as the user's shell's arguments, and whether `--` has
+    // ended its options.
+    let mut peeling: Option<(&Wrapper, usize, bool, bool)> = None;
     while let Some(word) = words.get(i) {
         i += 1;
         if word.assignment {
             continue;
         }
-        if let Some((wrapper, operands)) = peeling.as_mut() {
+        if let Some((wrapper, operands, shell_args, ended)) = peeling.as_mut() {
+            if !*ended && word.text.as_deref() == Some("--") {
+                *ended = true;
+                continue;
+            }
             if let Some(option) = word.text.as_deref().filter(|t| {
-                t.starts_with('-') && (t.len() > 1 || DASH_OPTION.contains(&wrapper.name))
+                !*ended
+                    && t.starts_with('-')
+                    && (t.len() > 1 || DASH_OPTION.contains(&wrapper.name))
             }) {
                 let takes =
                     |name: &str| wrapper.valued.contains(&name) || wrapper.scripts.contains(&name);
@@ -3131,8 +3213,18 @@ fn forbidden_words(words: &[Word], substituted: bool, stdin: &Stdin) -> Option<S
                 if wrapper.scripts.contains(&name.as_str()) {
                     return value.and_then(|script| forbidden_script(&script, substituted));
                 }
+                // su's and runuser's `-s` names the program run as the
+                // user's shell.
+                if wrapper.runs == Runs::Shell && matches!(name.as_str(), "-s" | "--shell") {
+                    let program = value.unwrap_or_default();
+                    let base = program.rsplit('/').next().unwrap_or(&program);
+                    if AWK_NAMES.contains(&base) {
+                        return Some(format!("awk invoked directly (`{program}`, as the shell)"));
+                    }
+                }
                 if OPERAND_OPTIONS.contains(&(wrapper.name, name.as_str())) {
                     *operands = 0;
+                    *shell_args = false;
                 }
                 continue;
             }
@@ -3140,8 +3232,11 @@ fn forbidden_words(words: &[Word], substituted: bool, stdin: &Stdin) -> Option<S
                 *operands -= 1;
                 continue;
             }
+            if *shell_args {
+                return forbidden_shell(wrapper.name, &words[i - 1..], substituted, stdin, None);
+            }
             match wrapper.runs {
-                Runs::Command => peeling = None,
+                Runs::Command | Runs::Shell => peeling = None,
                 Runs::Joined => {
                     let script: Vec<&str> =
                         words[i - 1..].iter().map(|w| w.script.as_str()).collect();
@@ -3154,6 +3249,12 @@ fn forbidden_words(words: &[Word], substituted: bool, stdin: &Stdin) -> Option<S
                 }
             }
         }
+        if matches!(
+            word.shown,
+            "$BASH" | "\"$BASH\"" | "${BASH}" | "\"${BASH}\""
+        ) {
+            return forbidden_shell(word.shown, &words[i..], substituted, stdin, appender);
+        }
         let Some(text) = word.text.as_deref() else {
             return Some(format!("a variable in command position (`{}`)", word.shown));
         };
@@ -3165,7 +3266,15 @@ fn forbidden_words(words: &[Word], substituted: bool, stdin: &Stdin) -> Option<S
             continue;
         }
         if let Some(wrapper) = WRAPPERS.iter().find(|w| w.name == base) {
-            peeling = Some((wrapper, wrapper.operands));
+            if base == "xargs" {
+                appender = Some("xargs");
+            }
+            peeling = Some((
+                wrapper,
+                wrapper.operands,
+                wrapper.runs == Runs::Shell,
+                false,
+            ));
             continue;
         }
         if base == "eval" {
@@ -3181,7 +3290,7 @@ fn forbidden_words(words: &[Word], substituted: bool, stdin: &Stdin) -> Option<S
             ));
         }
         if SHELLS.contains(&base) {
-            return forbidden_shell(word.shown, &words[i..], substituted, stdin);
+            return forbidden_shell(word.shown, &words[i..], substituted, stdin, appender);
         }
         if base == "trap" {
             let action = words[i..].iter().find(|w| {
@@ -3199,7 +3308,14 @@ fn forbidden_words(words: &[Word], substituted: bool, stdin: &Stdin) -> Option<S
             return words.iter().enumerate().skip(i).find_map(|(at, w)| {
                 let opens = w.text.as_deref().is_some_and(|t| EXEC_OPTIONS.contains(&t));
                 opens
-                    .then(|| forbidden_words(&words[at + 1..], substituted, &Stdin::Inherited))
+                    .then(|| {
+                        forbidden_words_under(
+                            &words[at + 1..],
+                            substituted,
+                            &Stdin::Inherited,
+                            Some("find -exec"),
+                        )
+                    })
                     .flatten()
             });
         }
@@ -3225,12 +3341,30 @@ fn command_only_prints(args: &[Word]) -> bool {
 /// string; each `o` or `O` in a cluster (`-euo pipefail`) and a long option
 /// such as `--rcfile` take the next word; `--` ends the options. With `-s`,
 /// or no operand at all, the shell reads its program from `stdin`; any other
-/// first operand is a script file, which the check does not read.
-fn forbidden_shell(shell: &str, args: &[Word], substituted: bool, stdin: &Stdin) -> Option<String> {
+/// first operand is a script file, which the check does not read. A word
+/// that is nothing but a variable, among the options or as the first
+/// operand, can hold `-c`, so it is refused. Under `appender`
+/// (`xargs`, `find -exec`) a `-c` with no operand, or with `find`'s `{}`,
+/// takes its script string from the words the appender adds.
+fn forbidden_shell(
+    shell: &str,
+    args: &[Word],
+    substituted: bool,
+    stdin: &Stdin,
+    appender: Option<&str>,
+) -> Option<String> {
     let (mut runs_string, mut reads_stdin) = (false, false);
     let mut i = 0;
     while let Some(w) = args.get(i) {
         i += 1;
+        // A word that is nothing but expansions can be any options; one
+        // with text beside them (`"$DIR/x.sh"`) is the script operand.
+        if w.text.is_none() && w.script.split(EXPANSION).all(str::is_empty) {
+            return Some(format!(
+                "shell options from a variable the check cannot read (`{shell} {}`)",
+                w.shown
+            ));
+        }
         let text = w.text.as_deref().unwrap_or("");
         if text == "--" {
             break;
@@ -3250,9 +3384,21 @@ fn forbidden_shell(shell: &str, args: &[Word], substituted: bool, stdin: &Stdin)
         }
         i += letters.chars().filter(|c| matches!(c, 'o' | 'O')).count();
     }
+    let from_appender = || {
+        appender.map(|appender| {
+            format!(
+                "a shell whose script string comes from the words {appender} appends, which the check cannot read (`{shell} -c`)"
+            )
+        })
+    };
     match args.get(i) {
+        Some(operand)
+            if runs_string && appender.is_some() && operand.text.as_deref() == Some("{}") =>
+        {
+            from_appender()
+        }
         Some(operand) if runs_string => forbidden_script(&operand.script, substituted),
-        _ if runs_string => None,
+        _ if runs_string => from_appender(),
         Some(_) if !reads_stdin => None,
         _ => forbidden_stdin(shell, stdin, substituted),
     }
@@ -3293,9 +3439,14 @@ fn forbidden_in(
     node: &serde_json::Value,
     substituted: bool,
     backquotes: u32,
-    found: &mut Vec<(u64, String)>,
+    found: &mut Vec<(u64, usize, String)>,
 ) {
-    let line = || node["Pos"]["Line"].as_u64().unwrap_or(0);
+    let at = |node: &serde_json::Value| {
+        (
+            node["Pos"]["Line"].as_u64().unwrap_or(0),
+            node["Pos"]["Offset"].as_u64().unwrap_or(0) as usize,
+        )
+    };
     match node {
         serde_json::Value::Array(items) => {
             for item in items {
@@ -3316,7 +3467,8 @@ fn forbidden_in(
         if let Some(why) =
             forbidden_words(&words_of(body, args), substituted, &stdin_of(body, redirs))
         {
-            found.push((call["Pos"]["Line"].as_u64().unwrap_or(0), why));
+            let (line, offset) = at(call);
+            found.push((line, offset, why));
         }
     }
     match node["Type"].as_str().unwrap_or("") {
@@ -3325,10 +3477,8 @@ fn forbidden_in(
             if let Some(word) = leading_command(&node["Y"])
                 .filter(|w| matches!(w.rsplit('/').next(), Some("true" | ":")))
             {
-                found.push((
-                    node["Y"]["Pos"]["Line"].as_u64().unwrap_or(0),
-                    format!("a swallowed failure (`|| {word}`)"),
-                ));
+                let (line, offset) = at(&node["Y"]);
+                found.push((line, offset, format!("a swallowed failure (`|| {word}`)")));
             }
         }
         "CmdSubst" | "ProcSubst" => {
@@ -3336,8 +3486,10 @@ fn forbidden_in(
             backquotes += u32::from(node["Backquotes"] == true);
         }
         "Lit" if backquotes >= 2 && node["Value"].as_str().is_some_and(|v| v.contains('`')) => {
+            let (line, offset) = at(node);
             found.push((
-                line(),
+                line,
+                offset,
                 format!(
                     "a backtick substitution nested past what shfmt reads (`{}`)",
                     source(body, node)
@@ -3355,12 +3507,12 @@ fn forbidden_in(
     }
 }
 
-/// The lines a `# runner-ok: <why>` comment marks in the script `body`
-/// whose syntax tree is `tree`: its own line when it trails a command, the
-/// next line when it stands on a line of its own. Only shfmt's comment nodes
-/// are read, so the marker inside a quoted string or a script string marks
-/// nothing.
-fn runner_ok_lines(body: &str, tree: &serde_json::Value, marked: &mut Vec<u64>) {
+/// Where each `# runner-ok: <why>` comment in the script `body` whose syntax
+/// tree is `tree` sits: its line and offset when it trails a command, or the
+/// next line and no offset when it stands on a line of its own. Only shfmt's
+/// comment nodes are read, so the marker inside a quoted string or a script
+/// string marks nothing.
+fn runner_ok_lines(body: &str, tree: &serde_json::Value, marked: &mut Vec<(u64, Option<usize>)>) {
     match tree {
         serde_json::Value::Array(items) => {
             for item in items {
@@ -3387,7 +3539,11 @@ fn runner_ok_lines(body: &str, tree: &serde_json::Value, marked: &mut Vec<u64>) 
                         .rsplit('\n')
                         .next()
                         .is_some_and(|lead| lead.trim().is_empty());
-                    marked.push(if own_line { line + 1 } else { line });
+                    marked.push(if own_line {
+                        (line + 1, None)
+                    } else {
+                        (line, Some(offset))
+                    });
                 }
             }
         }
@@ -3398,24 +3554,63 @@ fn runner_ok_lines(body: &str, tree: &serde_json::Value, marked: &mut Vec<u64>) 
 /// Every reason, with its line, a command in the bash script `body` may not
 /// stand in an `audit-*.sh`. A script shfmt cannot parse is one reason at
 /// line 0 carrying shfmt's message: a script the check cannot read is not a
-/// clean one. A variable in command position on a line a `# runner-ok:
-/// <why>` comment marks is the program the script exists to run, and is not
-/// reported; no other reason can be marked.
+/// clean one. A variable in command position in the statement a `#
+/// runner-ok: <why>` comment marks is the program the script exists to run,
+/// and is not reported; no other reason can be marked. A trailing comment
+/// marks the last command that starts before it on its line, and a comment
+/// on a line of its own the first command of the next line, so one marker
+/// never exempts two statements.
 fn forbidden_commands(body: &str) -> Vec<(u64, String)> {
     let mut found = Vec::new();
     let mut marked = Vec::new();
+    let mut calls = Vec::new();
     match shell_tree(body) {
         Ok(tree) => {
             forbidden_in(body, &tree, false, 0, &mut found);
             runner_ok_lines(body, &tree, &mut marked);
+            call_starts(&tree, &mut calls);
         }
-        Err(message) => found.push((0, format!("shfmt cannot parse it: {message}"))),
+        Err(message) => found.push((0, 0, format!("shfmt cannot parse it: {message}"))),
     }
-    found.retain(|(line, why)| {
-        !(why.starts_with("a variable in command position") && marked.contains(line))
+    let targets: Vec<usize> = marked
+        .iter()
+        .filter_map(|&(line, comment)| {
+            let on_line = calls.iter().filter(|(l, _)| *l == line).map(|(_, o)| *o);
+            match comment {
+                Some(comment) => on_line.filter(|o| *o < comment).max(),
+                None => on_line.min(),
+            }
+        })
+        .collect();
+    found.retain(|(_, offset, why)| {
+        !(why.starts_with("a variable in command position") && targets.contains(offset))
     });
     found.sort();
     found
+        .into_iter()
+        .map(|(line, _, why)| (line, why))
+        .collect()
+}
+
+/// The line and offset of every call in a shfmt tree.
+fn call_starts(node: &serde_json::Value, calls: &mut Vec<(u64, usize)>) {
+    match node {
+        serde_json::Value::Array(items) => items.iter().for_each(|item| call_starts(item, calls)),
+        serde_json::Value::Object(fields) => {
+            if node["Type"] == "CallExpr" {
+                calls.push((
+                    node["Pos"]["Line"].as_u64().unwrap_or(0),
+                    node["Pos"]["Offset"].as_u64().unwrap_or(0) as usize,
+                ));
+            }
+            for (key, child) in fields {
+                if !matches!(key.as_str(), "Pos" | "End") {
+                    call_starts(child, calls);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The first reason any command in `body` may not stand in an `audit-*.sh`.
@@ -3774,6 +3969,26 @@ fn the_runner_check_recognises_every_awk_spelling() {
         "$'a\\x77k' 1",
         "$'a\\167k' 1",
         "$'\\u0061wk' 1",
+        // Bash ends an ANSI-C word at a NUL.
+        "$'awk\\0' 1",
+        "$'awk\\x00zz' 1",
+        "$'awk\\c@x' 1",
+        // su and runuser hand the words after the user to the user's shell,
+        // and `-s` names that shell.
+        "su root -- -o pipefail -c 'awk 1'",
+        "su root -- -euo pipefail -c 'awk 1'",
+        "runuser root -- -o pipefail -c 'awk 1'",
+        "su -s /usr/bin/awk root",
+        "runuser -s /usr/bin/awk root",
+        "su --shell=/usr/bin/gawk root",
+        // A shell's script string taken from what xargs or find appends.
+        "printf 'awk 1\\0' | xargs -0 sh -c",
+        "find . -print0 | xargs -0 bash -c",
+        "find . -exec sh -c {} +",
+        "find . -exec sh -c {} \\;",
+        // Shell options a variable decides.
+        "bash $opts 'awk 1'",
+        "\"$BASH\" -c 'awk 1'",
     ] {
         let why = forbidden_command(line);
         assert!(
@@ -3877,6 +4092,13 @@ fn the_runner_check_recognises_every_awk_spelling() {
         "env - sort f",
         "{a..c} 1",
         "$'sort' f",
+        // The words after su's user run a script file named awk, not awk.
+        "su root awk 1",
+        "runuser -u x -- sort f",
+        // The bash running the script, with a script operand.
+        "\"$BASH\" \"$SCRIPT_DIR/audit-path-stub-serial.sh\" --records \"$ROOT\"",
+        "xargs sh -c 'sort f'",
+        "find . -exec sh -c 'sort \"$1\"' _ {} \\;",
     ] {
         assert!(
             forbidden_command(line).is_none(),
@@ -3885,9 +4107,39 @@ fn the_runner_check_recognises_every_awk_spelling() {
         );
     }
 
+    // Bash's ANSI-C text: a NUL ends the word, and an escape with no digit
+    // after it is kept as written.
+    assert_eq!(ansi_c("awk\\0zz"), "awk");
+    assert_eq!(ansi_c("awk\\c@x"), "awk");
+    assert_eq!(ansi_c("\\x"), "\\x");
+    assert_eq!(ansi_c("\\u"), "\\u");
+    assert_eq!(ansi_c("\\Ug"), "\\Ug");
+    assert_eq!(ansi_c("a\\c"), "a\\c");
+
     // A reason inside nested script strings carries the suffix once, with the
     // depth; a shell's stdin from a file names the redirect.
     for (line, why) in [
+        // The marker exempts only the statement it trails.
+        (
+            "\"$Y\" 1; \"$X\" 2 # runner-ok: x",
+            "a variable in command position (`\"$Y\"`)",
+        ),
+        (
+            "bash $opts 'awk 1'",
+            "shell options from a variable the check cannot read (`bash $opts`)",
+        ),
+        (
+            "printf 'awk 1\\0' | xargs -0 sh -c",
+            "a shell whose script string comes from the words xargs appends, which the check cannot read (`sh -c`)",
+        ),
+        (
+            "find . -exec sh -c {} +",
+            "a shell whose script string comes from the words find -exec appends, which the check cannot read (`sh -c`)",
+        ),
+        (
+            "su -s /usr/bin/awk root",
+            "awk invoked directly (`/usr/bin/awk`, as the shell)",
+        ),
         (
             "bash -c 'awk 1'",
             "awk invoked directly (`awk`), in a script string",
@@ -3989,8 +4241,18 @@ fn lockstep_root() -> TempDir {
         ".github/workflows/ci.yml",
         ".github/workflows/nightly.yml",
         ".github/actions/resolve-release-target/action.yml",
+        ".github/actions/setup-rust/action.yml",
         ".claude/scripts/test-os-suite.sh",
         "Taskfile.yml",
+        // The scripts the files above run by path, which the lint-flags
+        // check reads in turn.
+        "scripts/native-object-determinism.sh",
+        ".claude/scripts/check-suite-left-no-files.sh",
+        ".claude/scripts/coverage-gate.sh",
+        ".claude/scripts/coverage-percent.sh",
+        ".claude/scripts/publish-coverage.sh",
+        ".claude/scripts/test-os.sh",
+        ".claude/scripts/lib/plural.sh",
     ] {
         let to = dir.path().join(rel);
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
@@ -4166,8 +4428,10 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
     let tasks = "Taskfile.yml";
     let action = ".github/actions/probe/action.yml";
     let ci_env = "env:\n  CARGO_TERM_COLOR: always\n";
-    let job_env = "    env:\n      RUSTC_WRAPPER: sccache\n";
-    let clippy_step = "        run: task clippy\n\n      - name: Install mingw";
+    let job_env = "    timeout-minutes: 30\n    steps:\n";
+    let with_job_env =
+        |vars: &str| format!("    timeout-minutes: 30\n    env:\n{vars}    steps:\n");
+    let clippy_step = "      - name: Clippy\n        run: task clippy\n\n";
     let task_env = "env:\n  ANODIZER_COLOR:";
     let clippy_cmd = "      - cargo clippy --all-targets -- -D warnings\n";
     let windows_cmd = "        cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings\n";
@@ -4191,7 +4455,7 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
         (
             tasks,
             clippy_cmd,
-            "      - cargo clippy --all-targets \\\n          -- --deny warnings\n",
+            "      - |\n        cargo clippy --all-targets \\\n          -- --deny warnings\n",
         ),
         (
             tasks,
@@ -4232,12 +4496,23 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             clippy_cmd,
             "      - cargo -Zunstable-options clippy --all-targets -- -D warnings\n",
         ),
-        // sccache, in any case, and an empty wrapper are the wrappers a key
-        // may name.
+        // An empty wrapper is the one a key may set.
         (
             ci,
             job_env,
-            "    env:\n      RUSTC_WRAPPER: SCCACHE\n      CARGO_BUILD_RUSTC_WRAPPER: \"\"\n",
+            "    timeout-minutes: 30\n    env:\n      CARGO_BUILD_RUSTC_WRAPPER: \"\"\n      RUSTC_WRAPPER:\n    steps:\n",
+        ),
+        // A NAME=value word before cargo sets no flag; its name is read.
+        (
+            tasks,
+            clippy_cmd,
+            "      - env CARGO_TARGET_DIR=\"$TMP/t\" cargo clippy --all-targets -- -D warnings\n",
+        ),
+        // A quoted brace is no brace expansion.
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings -W '{a,b}'\n",
         ),
         // A `path` input is no PATH variable.
         (
@@ -4277,31 +4552,31 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
         (
             ci,
             job_env,
-            "    env:\n      RUSTC_WRAPPER: sccache\n      CARGO_ENCODED_RUSTFLAGS: x\n",
+            &with_job_env("      CARGO_ENCODED_RUSTFLAGS: x\n"),
             "env.CARGO_ENCODED_RUSTFLAGS, which cargo",
         ),
         (
             ci,
             job_env,
-            "    env:\n      RUSTC_WRAPPER: sccache\n      Cargo_Home: /x\n",
+            &with_job_env("      Cargo_Home: /x\n"),
             "env.Cargo_Home (which a Windows process reads as CARGO_HOME), which cargo",
         ),
         (
             ci,
             clippy_step,
-            "        run: task clippy\n        env:\n          CLIPPY_CONF_DIR: /x\n\n      - name: Install mingw",
+            "      - name: Clippy\n        run: task clippy\n        env:\n          CLIPPY_CONF_DIR: /x\n\n",
             "env.CLIPPY_CONF_DIR",
         ),
         (
             ci,
             clippy_step,
-            "        run: task clippy\n        env:\n          clippy_args: -Aclippy::all\n\n      - name: Install mingw",
+            "      - name: Clippy\n        run: task clippy\n        env:\n          clippy_args: -Aclippy::all\n\n",
             "env.clippy_args",
         ),
         (
             ci,
             clippy_step,
-            "        run: task clippy\n        env:\n          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS: -Aclippy::all\n\n      - name: Install mingw",
+            "      - name: Clippy\n        run: task clippy\n        env:\n          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS: -Aclippy::all\n\n",
             "env.CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS",
         ),
         // An action input that exports RUSTFLAGS
@@ -4484,7 +4759,7 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             tasks,
             clippy_cmd,
             "      - cargo clippy --all-targets -- -D warnings (\n",
-            "holds a clippy command shfmt cannot parse",
+            "holds a script shfmt cannot parse",
         ),
         (
             tasks,
@@ -4519,25 +4794,25 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
         (
             ci,
             clippy_step,
-            "        run: task clippy\n        env:\n          RUSTUP_TOOLCHAIN: nightly\n\n      - name: Install mingw",
+            "      - name: Clippy\n        run: task clippy\n        env:\n          RUSTUP_TOOLCHAIN: nightly\n\n",
             "sets jobs.clippy.steps.2.env.RUSTUP_TOOLCHAIN",
         ),
         (
             ci,
             job_env,
-            "    env:\n      RUSTC_WRAPPER: ./wrap.sh\n",
+            &with_job_env("      RUSTC_WRAPPER: ./wrap.sh\n"),
             "sets jobs.rustdoc.env.RUSTC_WRAPPER to ./wrap.sh, a rustc wrapper cargo runs clippy-driver through",
         ),
         (
             ci,
             job_env,
-            "    env:\n      RUSTC_WRAPPER: sccache\n      CARGO_BUILD_RUSTC_WRAPPER: wrap\n",
+            &with_job_env("      CARGO_BUILD_RUSTC_WRAPPER: wrap\n"),
             "sets jobs.rustdoc.env.CARGO_BUILD_RUSTC_WRAPPER to wrap, a rustc wrapper",
         ),
         (
             ci,
             job_env,
-            "    env:\n      rustc_workspace_wrapper: ./w\n",
+            &with_job_env("      rustc_workspace_wrapper: ./w\n"),
             "sets jobs.rustdoc.env.rustc_workspace_wrapper (which a Windows process reads as RUSTC_WORKSPACE_WRAPPER) to ./w",
         ),
         (
@@ -4556,19 +4831,19 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             tasks,
             clippy_cmd,
             "      - cargo clippy --all-targets -- -D warnings {{.CLI_ARGS}}\n",
-            "whose word {{.CLI_ARGS}} an expansion decides, so its flags cannot be read; write them literally",
+            "whose word {{.CLI_ARGS}} is not a plain literal (an expansion, a quote split, a brace, an @file or text filled in before the shell runs), so its flags cannot be read; write them literally",
         ),
         (
             tasks,
             clippy_cmd,
             "      - cargo clippy --all-targets -- -D warnings $EXTRA\n",
-            "whose word $EXTRA an expansion decides",
+            "whose word $EXTRA is not a plain literal",
         ),
         (
             tasks,
             clippy_cmd,
             "      - cargo clippy --all-targets -- -D warnings \"$(cat lints)\"\n",
-            "whose word $(…) an expansion decides",
+            "whose word $(…) is not a plain literal",
         ),
         (
             tasks,
@@ -4585,7 +4860,7 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
         (
             ci,
             clippy_step,
-            "        run: task clippy\n        env:\n          Path: /shim\n\n      - name: Install mingw",
+            "      - name: Clippy\n        run: task clippy\n        env:\n          Path: /shim\n\n",
             "sets jobs.clippy.steps.2.env.Path (which a Windows process reads as PATH), which can put another cargo",
         ),
         (
@@ -4640,15 +4915,15 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
         (&nested, "nests script strings more than four deep"),
         (
             "cargo clippy --all-targets -- -D warnings ${{ matrix.extra }}",
-            "whose word ${{ … }} an expansion decides",
+            "whose word ${{ … }} is not a plain literal",
         ),
         (
             r#""$CG" clippy --all-targets -- -D warnings"#,
-            "runs `$CG clippy --all-targets -- -D warnings`, whose word $CG an expansion decides",
+            "runs `$CG clippy --all-targets -- -D warnings`, whose word $CG is not a plain literal",
         ),
         (
             "X=-A\nbash <<EOF\ncargo clippy --all-targets -- -D warnings $X clippy::all\nEOF",
-            "whose word $X an expansion decides",
+            "whose word $X is not a plain literal",
         ),
         (
             r#"eval "cargo clippy --all-targets -- -D warnings -A clippy::all""#,
@@ -4706,6 +4981,112 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             r#"export PATH="$PWD/shim:$PATH" && task clippy"#,
             "sets PATH, which can put another cargo or cargo-clippy ahead of the real one",
         ),
+        // Every word of a cargo invocation is a plain literal: an escape, a
+        // quote split, `$'…'`, `$"…"`, a brace and an `@file` are refused
+        // whatever they render to.
+        (
+            r"c\argo clippy --all-targets -- -D warnings",
+            "runs `cargo clippy --all-targets -- -D warnings`, whose word cargo is not a plain literal",
+        ),
+        (
+            "cargo cl$'i'ppy -- -D warnings --cap-lints=allow",
+            "whose word clippy is not a plain literal",
+        ),
+        (
+            "cargo cl${E}ippy -- -D warnings --cap-lints=allow",
+            "whose word cl$Eippy is not a plain literal",
+        ),
+        (
+            r"cargo $'cl\x69ppy' -- -D warnings --cap-lints=allow",
+            r"whose word $'cl\x69ppy' is not a plain literal",
+        ),
+        (
+            r#"cargo cl$"i"ppy -- -D warnings --cap-lints=allow"#,
+            "whose word clippy is not a plain literal",
+        ),
+        (
+            "cargo clippy -- -D warnings {-A,clippy::all}",
+            "whose word {-A,clippy::all} is not a plain literal",
+        ),
+        (
+            "cargo clippy --all-targets -- -D warnings @lint.args",
+            "whose word @lint.args is not a plain literal",
+        ),
+        (
+            r#"eval "$CMD""#,
+            "runs `$CMD`, whose word $CMD is not a plain literal",
+        ),
+        // A name is read in the word the shell renders, so a quote split or
+        // a brace hides none, and a name an expansion decides is refused.
+        (
+            r#"env "RUST""FLAGS=--cap-lints=allow" cargo clippy -- -D warnings"#,
+            "names RUSTFLAGS, which cargo",
+        ),
+        (
+            r#"export "RUST""FLAGS=--cap-lints=allow"; task clippy"#,
+            "names RUSTFLAGS, which cargo",
+        ),
+        (
+            r#"echo "RUST""FLAGS=--cap-lints=allow" >> "$GITHUB_ENV""#,
+            "names RUSTFLAGS, which cargo",
+        ),
+        (
+            "touch crates/core/.clippy.{toml,}",
+            "names .clippy.toml, a clippy config",
+        ),
+        (
+            r#"touch crates/core/.clip""py.toml"#,
+            "names .clippy.toml, a clippy config",
+        ),
+        (
+            "export R${X}USTFLAGS=1",
+            "sets R$XUSTFLAGS=1, whose name an expansion or a brace decides",
+        ),
+        // A program the scan cannot read is refused: an alias, a source of
+        // a process substitution or of a file it does not read, and a shell
+        // running a file; `env -S`, watch and hyperfine operands are read.
+        (
+            r#"shopt -s expand_aliases; alias c="cargo clippy -- -D warnings -A clippy::all"; c"#,
+            "defines an alias, whose command the check cannot read",
+        ),
+        (
+            r#"source <(printf 'cargo clippy -- -A x')"#,
+            "runs or sources $(…), a script file the check does not read",
+        ),
+        (
+            r#"source "$LINT""#,
+            "runs or sources $LINT, a script file the check does not read",
+        ),
+        (
+            r#"env -S "cargo clippy -- -D warnings -A x""#,
+            "runs `cargo clippy -- -D warnings -A x`, whose -A",
+        ),
+        (
+            r#"watch -g "cargo clippy -- -D warnings -A x""#,
+            "runs `cargo clippy -- -D warnings -A x`, whose -A",
+        ),
+        (
+            "hyperfine 'cargo clippy -- -D warnings -A x'",
+            "runs `cargo clippy -- -D warnings -A x`, whose -A",
+        ),
+        (
+            "printf 'cargo clippy -A x' > l.sh; bash l.sh",
+            "runs or sources l.sh, a script file the check does not read",
+        ),
+        (
+            "bash scripts/lint.sh",
+            "runs or sources scripts/lint.sh, a script file the check does not read",
+        ),
+        (
+            "pwsh -Command 'Write-Host (Get-Date)' && task clippy",
+            "holds a script shfmt cannot parse",
+        ),
+        // No job names a rustc wrapper: setup-rust's sccache step is the one
+        // write of it.
+        (
+            r#"echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV""#,
+            "names RUSTC_WRAPPER, which cargo",
+        ),
     ];
     let step = "        run: task clippy\n\n";
     // A pwsh or cmd step reads a backslash as a path separator.
@@ -4720,6 +5101,135 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             "runs `C:/cargo/bin/cargo.exe clippy -- -D warnings --cap-lints allow`, whose --cap-lints".to_string(),
         ));
     }
+    for (shell, cmd, finding) in [
+        (
+            "pwsh",
+            r#"Set-Item -Path Env:PATH -Value "C:\shim;$env:PATH"; task clippy"#,
+            "sets PATH, which can put another cargo",
+        ),
+        (
+            "pwsh",
+            "New-Item env:Path -Value C:/shim; task clippy",
+            "sets PATH",
+        ),
+        (
+            "pwsh",
+            "set-content ENV:path C:/shim; task clippy",
+            "sets PATH",
+        ),
+        (
+            "pwsh",
+            "cargo clippy -- -D warnings @a",
+            "whose word @a is not a plain literal",
+        ),
+        (
+            "cmd",
+            "cargo clippy -- -D warnings %X%",
+            "whose word %X% is not a plain literal",
+        ),
+        (
+            "cmd",
+            "cargo clippy -- -D warnings ^-A clippy::all",
+            "whose word ^-A is not a plain literal",
+        ),
+    ] {
+        cases.push((
+            ci.to_string(),
+            step.to_string(),
+            format!("        shell: {shell}\n        run: {cmd}\n\n"),
+            1,
+            finding.to_string(),
+        ));
+    }
+    // A clippy run through an action, and sccache or its wrapper set
+    // anywhere but setup-rust.
+    let setup_rust = ".github/actions/setup-rust/action.yml";
+    let guard =
+        "      if: ${{ inputs.sccache == 'true' && runner.os != 'Windows' }}\n      uses: mozilla";
+    for (rel, from, to, finding) in [
+        (
+            ci,
+            step,
+            "        uses: actions-rs/cargo@v1\n        with:\n          command: clippy\n          args: -- -A clippy::all\n\n",
+            "runs clippy through actions-rs/cargo@v1, whose flags the check cannot read",
+        ),
+        (
+            ci,
+            step,
+            "        uses: giraffate/clippy-action@v1\n        with:\n          clippy_flags: -A clippy::all\n\n",
+            "runs clippy through giraffate/clippy-action@v1",
+        ),
+        (
+            ci,
+            job_env,
+            with_job_env("      RUSTC_WRAPPER: sccache\n").as_str(),
+            "sets jobs.rustdoc.env.RUSTC_WRAPPER to sccache, a rustc wrapper cargo runs clippy-driver through, which can append any flag to the clippy run. Leave it empty: setup-rust's sccache input names sccache as the wrapper for the job.",
+        ),
+        (
+            ci,
+            job_env,
+            with_job_env("      RUSTC_WRAPPER: SCCACHE\n").as_str(),
+            "sets jobs.rustdoc.env.RUSTC_WRAPPER to SCCACHE",
+        ),
+        (
+            ci,
+            step,
+            "        uses: mozilla-actions/sccache-action@v0.0.11\n\n",
+            "starts sccache outside setup-rust",
+        ),
+        (
+            setup_rust,
+            guard,
+            "      if: ${{ inputs.sccache == 'true' }}\n      uses: mozilla",
+            "must start sccache and run 'Name sccache as the rustc wrapper' under one if:",
+        ),
+        (
+            setup_rust,
+            "'RUSTC_WRAPPER=sccache' >> \"$GITHUB_ENV\"",
+            "'RUSTC_WRAPPER=${{ runner.os == 'Windows' && '' || 'sccache' }}' >> \"$GITHUB_ENV\"",
+            "GITHUB_ENV_WRITES lists `.github/actions/setup-rust/action.yml | Name sccache as the rustc wrapper",
+        ),
+        (
+            setup_rust,
+            "'RUSTC_WRAPPER=sccache' >> \"$GITHUB_ENV\"",
+            "'RUSTC_WRAPPER=./wrap' >> \"$GITHUB_ENV\"",
+            "names RUSTC_WRAPPER, which cargo",
+        ),
+        // A GITHUB_PATH write is held to the directory its step sets, and
+        // the step writes no cargo there.
+        (
+            setup_rust,
+            "dir=\"${RUNNER_TEMP:-/tmp}/shfmt\"",
+            "dir=\"$GITHUB_WORKSPACE/shim\"",
+            "GITHUB_PATH_WRITES holds step 'Install shfmt' of .github/actions/setup-rust/action.yml to `dir=\"${RUNNER_TEMP:-/tmp}/shfmt\"`",
+        ),
+        (
+            setup_rust,
+            "        chmod +x \"${dir}/shfmt\"\n",
+            "        chmod +x \"${dir}/shfmt\"\n        printf '#!/bin/sh\\n' > \"$dir/cargo\"\n",
+            "writes or names cargo in a step that adds a directory to GITHUB_PATH",
+        ),
+        (
+            tasks,
+            task_env,
+            "env:\n  CARGO_ALIAS_CLIPPY: run -q --\n  ANODIZER_COLOR:",
+            "sets env.CARGO_ALIAS_CLIPPY, which cargo",
+        ),
+        (
+            tasks,
+            task_env,
+            "includes:\n  extra: ./extra.yml\nenv:\n  ANODIZER_COLOR:",
+            "Taskfile.yml includes ./extra.yml, which is not a file the check can read",
+        ),
+    ] {
+        cases.push((
+            rel.to_string(),
+            from.to_string(),
+            to.to_string(),
+            1,
+            finding.to_string(),
+        ));
+    }
     for (cmd, finding) in failing_scripts {
         cases.push((
             ci.to_string(),
@@ -4730,12 +5240,13 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
         ));
     }
     for cmd in [
-        r"c\argo clippy --all-targets -- -D warnings",
         r#"sh -c "sh -c 'sh -c \"cargo clippy -- -D warnings\"'""#,
         r#"bash -c "echo hi" && cargo clippy --all-targets -- -D warnings"#,
         r#"cat <<< "cargo clippy -A x" > notes.txt"#,
-        "bash scripts/lint.sh",
-        "pwsh -Command 'Write-Host (Get-Date)' && task clippy",
+        "bash .claude/scripts/coverage-percent.sh cobertura.xml",
+        r#"bash "$GITHUB_WORKSPACE/.claude/scripts/coverage-percent.sh" cobertura.xml"#,
+        "cat <<'EOF' > notes.txt\ncargo clippy -A x (\nEOF",
+        "# runner-ok: the probe binary is what this step runs\n\"$BIN\" --exact \"$NAME\"",
     ] {
         cases.push((
             ci.to_string(),
@@ -4758,11 +5269,25 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             1,
             "scripts/lint.sh:1 script names RUSTFLAGS",
         ),
+        // A script that runs no clippy is read for the names too: it can
+        // write them to GITHUB_ENV or be sourced by one that does.
         (
             "export RUSTFLAGS=-Cdebuginfo=0\necho 'clippy runs in CI'\ncargo build\n",
-            0,
-            "",
+            1,
+            "scripts/lint.sh:1 script names RUSTFLAGS",
         ),
+        (
+            "echo \"$PWD/shim\" >> \"$GITHUB_PATH\"\n",
+            1,
+            "scripts/lint.sh:1 script names GITHUB_PATH",
+        ),
+        // A PATH a script sets reaches only what it runs.
+        (
+            "PATH=\"$PWD/shim:$PATH\"\ncargo clippy --all-targets -- -D warnings\n",
+            1,
+            "scripts/lint.sh:1 script sets PATH ahead of a clippy run in the same script",
+        ),
+        ("export PATH=\"$PWD/bin:$PATH\"\ncargo build\n", 0, ""),
         ("cargo clippy --all-targets -- -D warnings\n", 0, ""),
     ] {
         for rel in [
@@ -4770,6 +5295,8 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             ".claude/scripts/lint.sh",
             "packaging/lint.sh",
             ".github/actions/probe/lint.sh",
+            "scripts/lint.bash",
+            "scripts/lint",
         ] {
             cases.push((
                 rel.to_string(),
@@ -4780,26 +5307,82 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             ));
         }
     }
-    // Each case runs the audit on a root of its own, four at a time.
-    std::thread::scope(|scope| {
-        for chunk in cases.chunks(cases.len().div_ceil(4)) {
-            scope.spawn(move || {
-                for (rel, from, to, wanted, finding) in chunk {
-                    let root = lockstep_root();
-                    if from.is_empty() {
-                        let path = root.path().join(rel);
-                        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                        std::fs::write(&path, to).unwrap();
-                    } else {
-                        edit(root.path(), rel, from, to);
+    // A script of any other kind: a pwsh or cmd script read by hand only, an
+    // awk program starting a command.
+    for (rel, body, finding) in [
+        (
+            "scripts/lint.ps1",
+            "cargo clippy -- -A clippy::all\n",
+            "scripts/lint.ps1 is a pwsh or cmd script shfmt cannot read",
+        ),
+        (
+            ".claude/scripts/lib/x.awk",
+            "{ system(\"cargo clippy -- -A x\") }\n",
+            ".claude/scripts/lib/x.awk starts a command from awk",
+        ),
+    ] {
+        cases.push((
+            rel.to_string(),
+            String::new(),
+            body.to_string(),
+            1,
+            finding.to_string(),
+        ));
+    }
+    // Each case runs the audit on a root of its own, four at a time, and
+    // every case that misses is reported together.
+    let misses: Vec<String> = std::thread::scope(|scope| {
+        let workers: Vec<_> = cases
+            .chunks(cases.len().div_ceil(4))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut misses = Vec::new();
+                    for (rel, from, to, wanted, finding) in chunk {
+                        let root = lockstep_root();
+                        if from.is_empty() {
+                            let path = root.path().join(rel);
+                            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                            std::fs::write(&path, to).unwrap();
+                        } else {
+                            edit(root.path(), rel, from, to);
+                        }
+                        let (code, output) =
+                            run_audit("audit-workflow-lockstep.sh", root.path());
+                        if code != *wanted || !output.contains(finding.as_str()) {
+                            misses.push(format!(
+                                "{rel} {to:?}: exit {code}, wanted {wanted} and {finding:?}:\n{output}"
+                            ));
+                        }
                     }
-                    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-                    assert_eq!(code, *wanted, "{rel} {to:?}:\n{output}");
-                    assert!(output.contains(finding.as_str()), "{rel} {to:?}:\n{output}");
-                }
-            });
-        }
+                    misses
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect()
     });
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+    // A Taskfile `includes:` file is read like the root's.
+    let root = lockstep_root();
+    edit(
+        root.path(),
+        tasks,
+        task_env,
+        "includes:\n  extra: ./extra.yml\nenv:\n  ANODIZER_COLOR:",
+    );
+    std::fs::write(
+        root.path().join("extra.yml"),
+        "version: '3'\ntasks:\n  lint:\n    cmds:\n      - cargo clippy -- -D warnings -A clippy::all\n",
+    )
+    .unwrap();
+    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+    assert_eq!(code, 1, "{output}");
+    assert!(
+        output.contains("./extra.yml:5 tasks.lint.cmds.0 runs `cargo clippy -- -D warnings -A clippy::all`, whose -A"),
+        "{output}"
+    );
     // A finding names the file and the line the name or the command sits on.
     let root = lockstep_root();
     edit(
@@ -4927,7 +5510,10 @@ fn lockstep_audit_exits_2_when_it_cannot_read_the_clippy_commands() {
     let (code, output) =
         run_audit_with_path("audit-workflow-lockstep.sh", root.path(), Some(shim.path()));
     assert_eq!(code, 2, "{output}");
-    assert!(output.contains("jq failed on: jq -j -f"), "{output}");
+    assert!(
+        output.contains("jq failed on: jq -j --arg mention"),
+        "{output}"
+    );
 }
 
 /// release.yml and nightly.yml share one concurrency group so a nightly

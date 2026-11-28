@@ -173,10 +173,34 @@ tasks:
       - cargo fmt -- --check
 
   clippy:
-    desc: Run clippy with warnings as errors (default members)
+    desc: Run clippy with warnings as errors (default members), then the spawn gate canary
     deps: [_check:tmp-headroom]
     cmds:
       - cargo clippy --all-targets -- -D warnings
+      - task: clippy:canary
+
+  clippy:canary:
+    # The lint-flags check of audit-workflow-lockstep reads every channel it
+    # knows; this one proves the gate in the environment itself. A rustflags
+    # --cap-lints in a cargo config, a rustc wrapper or an emptied
+    # CLIPPY_CONF_DIR lets the canary's direct spawn through, and the task
+    # fails. Its target directory is removed first: a run under a lowered
+    # gate leaves a cached success that a run with only CLIPPY_CONF_DIR put
+    # back would replay.
+    desc: "Guard: clippy fails the spawn gate canary's direct spawn in this environment"
+    cmds:
+      - |
+        rm -rf target/spawn-gate-canary
+        set +e
+        out="$(cargo clippy --manifest-path tests/spawn-gate-canary/Cargo.toml --target-dir target/spawn-gate-canary -- -D warnings 2>&1)"
+        rc=$?
+        set -e
+        if [ "$rc" != 101 ] || ! printf '%s\n' "$out" | grep -q 'disallowed method'; then
+          printf '%s\n' "$out" >&2
+          echo "clippy:canary: the spawn gate is lowered in this environment: cargo clippy exited $rc on tests/spawn-gate-canary, whose one function calls Command::spawn, where exit 101 with a disallowed method error is required." >&2
+          exit 1
+        fi
+        echo "clippy:canary: OK, clippy fails the canary's direct spawn (exit 101, disallowed method)."
 
   test:
     desc: Run all tests (default members, incl. doctests)

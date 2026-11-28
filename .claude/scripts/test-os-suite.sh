@@ -26,17 +26,17 @@ elif cargo nextest --version >/dev/null 2>&1; then
   # lines must stay verbatim-equal to the Taskfile `test` target's cmds;
   # audit-workflow-lockstep fails CI if a Taskfile pass is missing here.
   echo "[suite] cargo nextest run --workspace + cargo test --doc"
-  bash .claude/scripts/check-suite-left-no-files.sh --before || exit 1
+  "$BASH" .claude/scripts/check-suite-left-no-files.sh --before || exit 1
   cargo nextest run --workspace --no-fail-fast || exit 1
   cargo test --workspace --doc || exit 1
-  bash .claude/scripts/check-suite-left-no-files.sh || exit 1
+  "$BASH" .claude/scripts/check-suite-left-no-files.sh || exit 1
 else
   # No nextest either: plain `cargo test` runs the full suite incl. doctests,
   # keeping the shared-process flake risk until nextest is provisioned. The
   # gate stays correct — it can produce a false RED under extreme load, never a
   # false pass.
   echo "[suite] cargo nextest not found — falling back to cargo test --workspace"
-  bash .claude/scripts/check-suite-left-no-files.sh --before || exit 1
+  "$BASH" .claude/scripts/check-suite-left-no-files.sh --before || exit 1
   cargo test --workspace --no-fail-fast || exit 1
-  bash .claude/scripts/check-suite-left-no-files.sh || exit 1
+  "$BASH" .claude/scripts/check-suite-left-no-files.sh || exit 1
 fi

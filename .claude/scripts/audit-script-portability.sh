@@ -11,6 +11,10 @@
 #   \n in a sed replacement         BSD sed writes a literal `n`
 #   readlink -f, date -d, stat -c   GNU-only options
 #   a newline in an awk -v value    BSD awk stops with "newline in string"
+#   `bash <script>` in a script     the bash on PATH, macOS's /bin/bash 3.2
+#                                   when PATH has no newer one, and not the
+#                                   bash running the script; "$BASH" is that
+#                                   bash
 #
 # The -v check reads a value written across lines, a $'…\n…' value and a
 # variable the same script assigns from `printf '%s\n' …` with no `paste -s`
@@ -46,7 +50,7 @@ if ((${#FILES[@]} == 0)); then
 fi
 
 run_scanner violations -f - "${FILES[@]}" <<'AWK'
-    FNR == 1 { file = FILENAME; own = (file ~ /audit-script-portability\.sh$/); split("", multiline); held = "" }
+    FNR == 1 { file = FILENAME; own = (file ~ /audit-script-portability\.sh$/); taskfile = (file ~ /Taskfile\.yml$/); split("", multiline); held = "" }
     own { next }
     # A line ending in `\` or a pipe is read joined with the lines that finish
     # it, so a `paste -s` on a continuation line joins the list it follows. A
@@ -56,9 +60,14 @@ run_scanner violations -f - "${FILES[@]}" <<'AWK'
     {
         if (held == "") start = FNR
         else $0 = held " " $0
-        singles = $0
-        if ($0 !~ /^[[:space:]]*#/ && $0 ~ /(\\|[|])[[:space:]]*$/ && gsub(/'/, "", singles) % 2 == 0) {
-            held = $0
+        # A pipe followed by a comment continues the line too, and the
+        # comment's own quotes are not counted; a `\` before one is an
+        # escaped space and does not.
+        code = $0
+        if (match(code, /[|][[:space:]]+#.*$/)) code = substr(code, 1, RSTART)
+        singles = code
+        if (code !~ /^[[:space:]]*#/ && code ~ /(\\|[|])[[:space:]]*$/ && gsub(/'/, "", singles) % 2 == 0) {
+            held = code
             sub(/\\[[:space:]]*$/, "", held)
             next
         }
@@ -90,6 +99,8 @@ run_scanner violations -f - "${FILES[@]}" <<'AWK'
             why = "date -d (GNU-only)"
         } else if (line ~ /(^|[^[:alnum:]_-])stat[[:space:]]([^|;&]*[[:space:]])?-c[[:space:]]/) {
             why = "stat -c (GNU-only)"
+        } else if (!taskfile && line ~ /(^|[^[:alnum:]_\/.$"-])(bash|sh)[[:space:]]+(-[[:alpha:]]+[[:space:]]+)*("?\$|\.claude\/scripts\/|scripts\/|packaging\/|\.github\/actions\/)/) {
+            why = "bash or sh running a script (the bash on PATH, not the one running this script; run it with \"$BASH\")"
         }
         rest = line
         while (why == "" && match(rest, /(^|[[:space:]])-v[[:space:]]*[[:alpha:]_][[:alnum:]_]*=/)) {
@@ -132,4 +143,4 @@ if [[ -n "$violations" ]]; then
     exit 1
 fi
 
-echo "audit-script-portability: OK — $(plural "${#FILES[@]}" script scripts) read; no GNU-only tool option, no newline in an awk -v value."
+echo "audit-script-portability: OK — $(plural "${#FILES[@]}" script scripts) read; no GNU-only tool option, no newline in an awk -v value, no bash or sh running a script."

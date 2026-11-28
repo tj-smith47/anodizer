@@ -1,0 +1,14 @@
+# A crate whose one function calls a disallowed method, so `cargo clippy --
+# -D warnings` on it must fail. `task clippy:canary` runs it in the same
+# environment as the real clippy run: a channel that lowers the spawn lint
+# there (a rustflags --cap-lints, a rustc wrapper, an emptied CLIPPY_CONF_DIR)
+# makes it pass, and the task fails.
+[package]
+name = "spawn-gate-canary"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Its own workspace, so cargo does not read it as an unlisted member of the
+# repository's.
+[workspace]

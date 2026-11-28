@@ -62,7 +62,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Absolute: the scan `cd`s into the tree it audits before the self-test
 # re-invokes this file.
-SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 LIB_DIR="$SCRIPT_DIR/lib"
 source "$LIB_DIR/require-bash.sh"
 source "$LIB_DIR/scan.sh"
@@ -127,7 +126,7 @@ run_self_test() {
     # shellcheck disable=SC2064
     trap "rm -rf '$dir'" RETURN
     write_self_test_fixture "$dir"
-    out="$(ANODIZER_AUDIT_LOG_LABELS_SELFTEST=1 bash "$SELF" "$dir" 2>&1)" || status=$?
+    out="$(ANODIZER_AUDIT_LOG_LABELS_SELFTEST=1 "$BASH" "$SCRIPT_DIR/audit-log-labels.sh" "$dir" 2>&1)" || status=$?
     local expected='colon-suffixed label
 unreachable bullet column: • even column zero bullet
 unreachable bullet column:   • even column two bullet

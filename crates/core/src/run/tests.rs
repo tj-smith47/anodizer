@@ -1567,9 +1567,10 @@ fn lint_table_offenders(path: &str, text: &str) -> Vec<String> {
 /// A cargo config's `[build]` and `[target.*]` rustflags that allow the
 /// spawn lint or a group holding it (`-A`, `--allow`), cap every lint
 /// (`--cap-lints`), keep a lint a warning under `-D warnings`
-/// (`--force-warn`) or add a crate-level allow (`-Z crate-attr=…`), an
-/// `[env]` `CLIPPY_CONF_DIR`, `CLIPPY_ARGS` or `RUSTC_BOOTSTRAP` in any case,
-/// a `[build]` rustc wrapper, and an `[alias]` that runs clippy, each of
+/// (`--force-warn`), add a crate-level allow (`-Z crate-attr=…`) or read
+/// more arguments from a file (`@path`), an `[env]` `CLIPPY_CONF_DIR`,
+/// `CLIPPY_ARGS` or `RUSTC_BOOTSTRAP` in any case, a `[build]` rustc wrapper,
+/// and an `[alias]` named clippy in any case or one that runs clippy, each of
 /// which silences it with no attribute in the source. Clippy's own arguments
 /// come after rustflags and rustc takes the last level given, so a rustflags
 /// `-W warnings` or `-W <lint>` is overridden by `-D warnings` and is left
@@ -1640,9 +1641,18 @@ fn rustflags_offenders(path: &str, text: &str, host: bool) -> Vec<String> {
             ));
         }
     }
+    // Cargo runs an alias named clippy in place of cargo-clippy, with only a
+    // warning that it shadows the external subcommand.
     if let Some(aliases) = config.get("alias").and_then(toml::Value::as_table) {
         for (alias, expansion) in aliases {
-            if words_of(expansion).first().map(String::as_str) == Some("clippy") {
+            if alias.eq_ignore_ascii_case("clippy") {
+                offenders.push(format!(
+                    "{path}: [alias] {alias} replaces cargo clippy itself, so `cargo clippy` runs whatever the alias names; remove it"
+                ));
+            } else if words_of(expansion)
+                .iter()
+                .any(|word| word.eq_ignore_ascii_case("clippy"))
+            {
                 offenders.push(format!(
                     "{path}: [alias] {alias} runs clippy under another name, whose flags the workflow lint-flags check does not read; run cargo clippy by name"
                 ));
@@ -1660,6 +1670,14 @@ fn rustflags_offenders(path: &str, text: &str, host: bool) -> Vec<String> {
                     .strip_prefix("--allow=")
                     .or_else(|| w.strip_prefix("-A").filter(|l| !l.is_empty())),
             };
+            // rustc reads `@path` as more arguments from that file, which
+            // this scan does not open.
+            if word.starts_with('@') {
+                offenders.push(format!(
+                    "{path}: [{section}] rustflags `{word}` reads more rustc arguments from a file this scan does not open, so whether it silences clippy::disallowed_methods is unknown; write the flags in the config"
+                ));
+                continue;
+            }
             let caps = word == "--cap-lints" || word.starts_with("--cap-lints=");
             let forces = word == "--force-warn" || word.starts_with("--force-warn=");
             let crate_attr = match word {
@@ -1832,15 +1850,23 @@ fn every_spawn_exemption_is_a_listed_recorder() {
         }
     }
     assert!(manifests > 30, "the scan read {manifests} crate manifests");
-    // Cargo reads $CARGO_HOME's config after every directory's, so the
-    // host this test runs on (a CI runner included) is held too.
-    let cargo_home = std::env::var_os("CARGO_HOME")
-        .filter(|home| !home.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                .map(|home| std::path::PathBuf::from(home).join(".cargo"))
-        });
+    // Cargo reads $CARGO_HOME's config after every directory's, so a CI
+    // runner's is held too. A developer's own config is theirs: a host
+    // wrapper or flag there fails the spawn gate canary of `task clippy`.
+    let cargo_home = if crate::env_source::runs_under_ci() {
+        std::env::var_os("CARGO_HOME")
+            .filter(|home| !home.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                    .map(|home| std::path::PathBuf::from(home).join(".cargo"))
+            })
+    } else {
+        eprintln!(
+            "every_spawn_exemption_is_a_listed_recorder: CI is not set, so the cargo home config of this host is not read"
+        );
+        None
+    };
     let (configs, found) = cargo_config_offenders(
         &workspace,
         &crate::test_helpers::test_sources::workspace_crate_dirs(),
@@ -1868,6 +1894,106 @@ fn every_spawn_exemption_is_a_listed_recorder() {
         offenders.is_empty(),
         "spawn exemption offenders: {offenders:#?}"
     );
+}
+
+/// The scans above read every channel they know; the spawn gate canary
+/// proves the gate in the environment clippy really runs in. Its crate
+/// disallows the same methods as the root `clippy.toml`, `task clippy` (and
+/// so `task lint`) ends with `task clippy:canary`, and ci.yml runs a "Spawn
+/// gate canary" step after each clippy run of the clippy job and the macOS
+/// test leg, under the same `if:` as that run.
+#[test]
+fn the_spawn_gate_canary_runs_wherever_clippy_holds_the_gate() {
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |rel: &str| {
+        std::fs::read_to_string(workspace.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"))
+    };
+    let methods = |rel: &str| -> toml::Value {
+        let config: toml::Table = read(rel).parse().unwrap_or_else(|e| panic!("{rel}: {e}"));
+        config
+            .get("disallowed-methods")
+            .cloned()
+            .unwrap_or_else(|| panic!("{rel} has no disallowed-methods"))
+    };
+    assert_eq!(
+        methods("tests/spawn-gate-canary/clippy.toml"),
+        methods("clippy.toml"),
+        "the canary's clippy.toml must disallow what the root one does"
+    );
+    let canary = read("tests/spawn-gate-canary/src/lib.rs");
+    assert!(
+        canary.contains("std::process::Command::new(\"true\").spawn()"),
+        "the canary must call Command::spawn directly"
+    );
+
+    let tasks: serde_yaml_ng::Value = serde_yaml_ng::from_str(&read("Taskfile.yml")).unwrap();
+    let cmds = |task: &str| -> Vec<String> {
+        tasks["tasks"][task]["cmds"]
+            .as_sequence()
+            .unwrap_or_else(|| panic!("Taskfile task {task} has no cmds"))
+            .iter()
+            .map(|cmd| match cmd {
+                serde_yaml_ng::Value::String(s) => s.clone(),
+                other => other["task"]
+                    .as_str()
+                    .map(|t| format!("task: {t}"))
+                    .unwrap_or_default(),
+            })
+            .collect()
+    };
+    let clippy = cmds("clippy");
+    assert_eq!(
+        clippy.last().map(String::as_str),
+        Some("task: clippy:canary"),
+        "task clippy must end with the canary: {clippy:?}"
+    );
+    assert!(
+        cmds("lint").iter().any(|c| c == "task: clippy"),
+        "task lint must run task clippy"
+    );
+    let guard = cmds("clippy:canary").join("\n");
+    for needle in [
+        "rm -rf target/spawn-gate-canary",
+        "--manifest-path tests/spawn-gate-canary/Cargo.toml",
+        "\"$rc\" != 101",
+        "disallowed method",
+        "the spawn gate is lowered in this environment",
+    ] {
+        assert!(
+            guard.contains(needle),
+            "task clippy:canary lost `{needle}`:\n{guard}"
+        );
+    }
+
+    let ci: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&read(".github/workflows/ci.yml")).unwrap();
+    for (job, clippy_step) in [("clippy", "Clippy"), ("test", "Clippy (macOS)")] {
+        let steps = ci["jobs"][job]["steps"]
+            .as_sequence()
+            .unwrap_or_else(|| panic!("ci.yml job {job} has no steps"));
+        let at = |name: &str| {
+            steps
+                .iter()
+                .position(|step| step["name"].as_str() == Some(name))
+        };
+        let run =
+            at(clippy_step).unwrap_or_else(|| panic!("ci.yml {job} has no step {clippy_step}"));
+        let canary = at("Spawn gate canary")
+            .unwrap_or_else(|| panic!("ci.yml {job} has no Spawn gate canary step"));
+        assert!(
+            canary > run,
+            "ci.yml {job}: the canary must run after {clippy_step}"
+        );
+        assert_eq!(
+            steps[canary]["run"].as_str().map(str::trim),
+            Some("task clippy:canary"),
+            "ci.yml {job}: the canary step runs task clippy:canary"
+        );
+        assert_eq!(
+            steps[canary]["if"], steps[run]["if"],
+            "ci.yml {job}: the canary runs under the same if: as {clippy_step}"
+        );
+    }
 }
 
 /// Each spelling the exemption scan reads, in both directions.
@@ -2221,6 +2347,8 @@ fn a_lint_table_or_rustflags_that_silences_the_spawn_lint_is_reported() {
         "[build]\nrustc-wrapper = \"wrap.sh\"\n",
         "[build]\nrustc-wrapper = \"sccache\"\n",
         "[build]\nrustc-workspace-wrapper = \"/x/wrap\"\n",
+        "[build]\nrustflags = [\"@lint.args\"]\n",
+        "[target.'cfg(unix)']\nrustflags = \"-C opt-level=1 @/etc/flags\"\n",
     ] {
         let offenders = rustflags_offenders(".cargo/config.toml", config, false);
         assert!(
@@ -2230,14 +2358,17 @@ fn a_lint_table_or_rustflags_that_silences_the_spawn_lint_is_reported() {
     }
     let offenders = rustflags_offenders(
         ".cargo/config.toml",
-        "[alias]\nlint = \"clippy --workspace -- -A clippy::all\"\nck = [\"clippy\"]\n",
+        "[alias]\nlint = \"clippy --workspace -- -A clippy::all\"\nck = [\"clippy\"]\nq = \"--quiet clippy\"\nCLIPPY = \"check\"\nclippy = \"run -q --\"\n",
         false,
     );
     assert_eq!(
         offenders,
         [
+            ".cargo/config.toml: [alias] CLIPPY replaces cargo clippy itself, so `cargo clippy` runs whatever the alias names; remove it",
             ".cargo/config.toml: [alias] ck runs clippy under another name, whose flags the workflow lint-flags check does not read; run cargo clippy by name",
+            ".cargo/config.toml: [alias] clippy replaces cargo clippy itself, so `cargo clippy` runs whatever the alias names; remove it",
             ".cargo/config.toml: [alias] lint runs clippy under another name, whose flags the workflow lint-flags check does not read; run cargo clippy by name",
+            ".cargo/config.toml: [alias] q runs clippy under another name, whose flags the workflow lint-flags check does not read; run cargo clippy by name",
         ]
     );
     for config in [

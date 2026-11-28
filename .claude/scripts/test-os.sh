@@ -29,10 +29,17 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 # Machine names are configuration, not code: a clone must not carry anyone's
 # hostnames. `.claude/test-os.env` is gitignored, so a maintainer keeps their
 # ssh targets there once instead of exporting them into every shell, and a
-# contributor who has no such file simply gets the local leg.
+# contributor who has no such file simply gets the local leg. Its
+# `: "${TEST_OS_<NAME>=value}"` and `TEST_OS_<NAME>=value` lines are read as
+# values and never run, so the file sets no other variable and runs nothing.
 if [ -f .claude/test-os.env ]; then
-  # shellcheck source=/dev/null
-  . .claude/test-os.env
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ "$line" =~ ^:\ \"\$\{(TEST_OS_[A-Z_]+)=([^}]*)\}\"[[:space:]]*$ ]]; then
+      [ -n "${!BASH_REMATCH[1]+x}" ] || printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
+    elif [[ "$line" =~ ^(TEST_OS_[A-Z_]+)=(.*)$ ]]; then
+      printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
+    fi
+  done < .claude/test-os.env
 fi
 
 SHA="$(git rev-parse HEAD)"
@@ -114,7 +121,7 @@ launch_macos() {
   # Mac awake; nohup detaches the build from this ssh.
   # SC2029: $SHA is MEANT to expand client-side (inject this commit into checkout).
   # shellcheck disable=SC2029
-  ssh "$host" "set -e; cd ~; [ -d anodizer/.git ] || git clone -q gate.bundle anodizer; cd anodizer; git fetch -q ~/gate.bundle HEAD; git checkout -q -f $SHA; [ \"\$(git rev-parse HEAD)\" = $SHA ]; rm -f mac_test_gate.rc; nohup caffeinate -is bash -lc 'cd ~/anodizer && CARGO_BUILD_JOBS=4 bash .claude/scripts/test-os-suite.sh > mac_test_gate.log 2>&1; echo \$? > mac_test_gate.rc' >/dev/null 2>&1 &" >"$CACHE/launch-macos.err" 2>&1
+  ssh "$host" "set -e; cd ~; [ -d anodizer/.git ] || git clone -q gate.bundle anodizer; cd anodizer; git fetch -q ~/gate.bundle HEAD; git checkout -q -f $SHA; [ \"\$(git rev-parse HEAD)\" = $SHA ]; rm -f mac_test_gate.rc; nohup caffeinate -is bash -lc 'cd ~/anodizer && CARGO_BUILD_JOBS=4 \"\$BASH\" .claude/scripts/test-os-suite.sh > mac_test_gate.log 2>&1; echo \$? > mac_test_gate.rc' >/dev/null 2>&1 &" >"$CACHE/launch-macos.err" 2>&1
 }
 poll_macos() { ssh "$1" "cat ~/anodizer/mac_test_gate.rc 2>/dev/null" 2>/dev/null | rc_of; }
 
@@ -122,6 +129,20 @@ poll_macos() { ssh "$1" "cat ~/anodizer/mac_test_gate.rc 2>/dev/null" 2>/dev/nul
 # configured is reported: "Windows never ran" and
 # "Windows ran and passed" must never look alike in the verdict.
 ROLES="windows macos"
+
+launch_role() {
+  case "$1" in
+    windows) launch_windows "$2" ;;
+    macos) launch_macos "$2" ;;
+  esac
+}
+
+poll_role() {
+  case "$1" in
+    windows) poll_windows "$2" ;;
+    macos) poll_macos "$2" ;;
+  esac
+}
 HOST_OF[windows]="$WINDOWS_HOST"
 HOST_OF[macos]="$MACOS_HOST"
 
@@ -136,7 +157,7 @@ for role in $ROLES; do
   if ! reachable "$host"; then
     say "SKIP $role (unreachable)"; R[$role]="SKIP(unreachable)"; continue
   fi
-  if "launch_$role" "$host"; then
+  if launch_role "$role" "$host"; then
     ACTIVE="$ACTIVE $role"; say "launched $role"
   else
     R[$role]="FAIL(launch)"; say "$role FAILED to launch (see $CACHE/launch-$role.err)"
@@ -152,7 +173,7 @@ if [ "${TEST_OS_SKIP_LOCAL:-0}" = 1 ]; then
   R[local]="SKIP(opt-out)"
 else
   say "local: test-os-suite.sh"
-  if bash .claude/scripts/test-os-suite.sh; then R[local]=PASS; else R[local]=FAIL; fi
+  if "$BASH" .claude/scripts/test-os-suite.sh; then R[local]=PASS; else R[local]=FAIL; fi
 fi
 
 # Poll each still-running remote role to completion.
@@ -160,7 +181,7 @@ waited=0
 while [ -n "$(echo "$ACTIVE" | xargs)" ] && [ "$waited" -lt "$DEADLINE" ]; do
   still=""
   for role in $ACTIVE; do
-    rc="$("poll_$role" "${HOST_OF[$role]}")"
+    rc="$(poll_role "$role" "${HOST_OF[$role]}")"
     if [ -n "$rc" ]; then
       [ "$rc" = 0 ] && R[$role]=PASS || R[$role]="FAIL(rc=$rc)"
       say "$role finished rc=$rc"

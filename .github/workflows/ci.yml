@@ -94,8 +94,6 @@ jobs:
     name: Rustdoc
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,8 +112,6 @@ jobs:
     name: Clippy
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,6 +128,11 @@ jobs:
       - name: Clippy
         run: task clippy
 
+      # task clippy runs the canary too; this step names it in the run
+      # summary, so a lowered gate reads as its own failed step.
+      - name: Spawn gate canary
+        run: task clippy:canary
+
       - name: Install mingw for the Windows-target clippy pass
         run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
 
@@ -142,8 +143,6 @@ jobs:
     name: MSRV
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,7 +186,6 @@ jobs:
     # Job-level belt against a wedged harness; baseline is ~12 min.
     timeout-minutes: 30
     env:
-      RUSTC_WRAPPER: sccache
       # The release-binary bootstrap runs Linux-only, wherever a consumer of the
       # artifact runs — the `release` job's `--publish-only` step (consumed via
       # `from-artifact: anodizer-linux`) and the snapshot dry-run. Stated once
@@ -246,6 +244,10 @@ jobs:
         if: runner.os == 'macOS'
         run: task clippy
 
+      - name: Spawn gate canary
+        if: runner.os == 'macOS'
+        run: task clippy:canary
+
       # The runner image ships whatever Homebrew it was built with, and
       # `brew style` checks a cask against that copy's stanza order. A tap
       # lints with the current Homebrew, so the check updates first.
@@ -272,8 +274,6 @@ jobs:
     name: Package (dry-run)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -314,8 +314,6 @@ jobs:
     name: Validate README YAML
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -332,8 +330,6 @@ jobs:
     name: Check Config
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

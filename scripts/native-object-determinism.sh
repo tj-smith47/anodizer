@@ -40,18 +40,6 @@ for dep in "${DEPS[@]}"; do
     PKG_ARGS+=(-p "$dep")
 done
 
-# Bash cannot `export` a name containing a hyphen (the underscore triple form
-# below is exported for symmetry, but rustc/cc-rs also probe the hyphenated
-# form cargo itself uses) — `env NAME=value cmd` sets it in the child's
-# environment without going through the shell's identifier restriction.
-CARGO_ENV=(
-    "CC_x86_64-pc-windows-msvc=clang-cl"
-    "CC_x86_64_pc_windows_msvc=clang-cl"
-    "CXX_x86_64-pc-windows-msvc=clang-cl"
-    "CXX_x86_64_pc_windows_msvc=clang-cl"
-    "CARGO_INCREMENTAL=0"
-    "CARGO_TARGET_DIR=${TARGET_DIR}"
-)
 
 # Normalizes a .obj/.o's COFF TimeDateStamp (offset 4, 4 bytes) out of the hash
 # input entirely — hash everything except those 4 bytes, rather than zeroing
@@ -72,12 +60,20 @@ snapshot() {
     printf '%s\n' "$snap"
 }
 
+# Bash cannot `export` a name holding a hyphen, and rustc and cc-rs probe the
+# hyphenated form cargo uses; `env NAME=value` sets it in the child.
 build() {
-    env "${CARGO_ENV[@]}" cargo build --release --target "$TARGET_TRIPLE" "${PKG_ARGS[@]}"
+    env "CC_x86_64-pc-windows-msvc=clang-cl" "CC_x86_64_pc_windows_msvc=clang-cl" \
+        "CXX_x86_64-pc-windows-msvc=clang-cl" "CXX_x86_64_pc_windows_msvc=clang-cl" \
+        CARGO_INCREMENTAL=0 "CARGO_TARGET_DIR=${TARGET_DIR}" \
+        cargo build --release --target "$TARGET_TRIPLE" "${PKG_ARGS[@]}"
 }
 
 clean() {
-    env "${CARGO_ENV[@]}" cargo clean --release --target "$TARGET_TRIPLE" "${PKG_ARGS[@]}"
+    env "CC_x86_64-pc-windows-msvc=clang-cl" "CC_x86_64_pc_windows_msvc=clang-cl" \
+        "CXX_x86_64-pc-windows-msvc=clang-cl" "CXX_x86_64_pc_windows_msvc=clang-cl" \
+        CARGO_INCREMENTAL=0 "CARGO_TARGET_DIR=${TARGET_DIR}" \
+        cargo clean --release --target "$TARGET_TRIPLE" "${PKG_ARGS[@]}"
 }
 
 build
