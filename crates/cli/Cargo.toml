@@ -11,7 +11,6 @@ keywords.workspace = true
 # command-line-utilities on top of the workspace library categories.
 categories = ["command-line-utilities", "development-tools", "development-tools::build-utils"]
 rust-version.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 readme = "README.md"
 

@@ -414,7 +414,7 @@ fn test_wrap_in_directory_zip() {
     let mut zip = zip::ZipArchive::new(file).unwrap();
     assert_eq!(zip.len(), 1);
     let entry = zip.by_index(0).unwrap();
-    assert_eq!(entry.name(), "myapp-1.0.0/mybin.exe");
+    assert_eq!(entry.name().unwrap(), "myapp-1.0.0/mybin.exe");
 }
 
 #[test]
@@ -1051,7 +1051,7 @@ fn test_integration_zip_realistic_file_tree() {
     let mut found_names: Vec<String> = Vec::new();
     for i in 0..zip.len() {
         let entry = zip.by_index(i).unwrap();
-        found_names.push(entry.name().to_string());
+        found_names.push(entry.name().unwrap().into_owned());
     }
     found_names.sort();
     assert_eq!(found_names, vec!["LICENSE", "README.md", "myapp"]);
@@ -5229,7 +5229,7 @@ fn test_archive_templated_files_per_format() {
     let mut found_zip = false;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).unwrap();
-        if entry.name() == zip_dst {
+        if entry.name().unwrap() == zip_dst {
             std::io::Read::read_to_end(&mut entry, &mut zip_body).unwrap();
             found_zip = true;
             break;
@@ -7263,7 +7263,7 @@ fn round_trip_archive(format: &str, path: &Path) -> HashMap<String, Vec<u8>> {
             let mut out = HashMap::new();
             for i in 0..zip.len() {
                 let mut entry = zip.by_index(i).unwrap();
-                let name = entry.name().to_string();
+                let name = entry.name().unwrap().into_owned();
                 let mut content = Vec::new();
                 std::io::Read::read_to_end(&mut entry, &mut content).unwrap();
                 out.insert(name, content);

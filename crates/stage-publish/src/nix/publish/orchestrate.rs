@@ -364,15 +364,12 @@ pub(super) fn check_skip_guards(
         ));
         return Ok(true);
     }
-    if util::should_skip_upload(
+    util::should_skip_upload(
         nix_cfg.skip_upload.as_ref(),
         ctx,
         log,
         Some(&format!("nix for '{crate_name}'")),
-    )? {
-        return Ok(true);
-    }
-    Ok(false)
+    )
 }
 
 /// Resolves `(owner, name)` from the repository config and renders both

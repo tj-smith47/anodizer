@@ -8,7 +8,6 @@ authors.workspace = true
 keywords = ["release", "packaging", "snap", "snapcraft", "linux"]
 categories.workspace = true
 rust-version.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 readme = "README.md"
 description = "Snapcraft packaging stage for anodizer release automation"

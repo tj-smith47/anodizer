@@ -1852,21 +1852,22 @@ fn is_transient_network_failure_rejects_unrelated_errors() {
 /// Record the cargo major.minor version against which the discriminator
 /// substrings in [`is_index_propagation_failure`] were last verified.
 ///
-/// If CI upgrades to a different cargo major.minor this test fails,
+/// If CI upgrades to a newer cargo major.minor this test fails,
 /// signalling that a maintainer must confirm all three substrings still
 /// appear verbatim in the new cargo before bumping `VERIFIED_CARGO_MINOR`
-/// below.
+/// below. An older cargo passes: every minor up to the verified one was
+/// checked when it was current, and a local toolchain may trail CI's.
 ///
-/// Last verified against cargo 1.99.0 on 2026-10-06 by checking that each
+/// Last verified against cargo 1.100.0 on 2026-11-28 by checking that each
 /// substring is still present in the shipped cargo binary
 /// (`strings $(rustup which cargo) | grep -F "<substring>"`). That proves the
-/// wording survives in 1.99; it does not prove cargo emits it for an
+/// wording survives in 1.100; it does not prove cargo emits it for an
 /// index-propagation failure, which would need a live crates.io publish race.
 #[test]
 #[serial_test::serial(path_env)]
 fn cargo_version_matches_pinned_discriminator_strings() {
     // Last-verified cargo minor. Update together with re-verification.
-    const VERIFIED_CARGO_MINOR: u64 = 99;
+    const VERIFIED_CARGO_MINOR: u64 = 100;
 
     // Resolve cargo via the `CARGO` env var — the absolute path cargo
     // exports when it spawns the test binary. A peer `#[serial]`
@@ -1888,8 +1889,8 @@ fn cargo_version_matches_pinned_discriminator_strings() {
         .and_then(|v| v.split('.').nth(1))
         .and_then(|s| s.parse().ok());
     let minor = minor.unwrap_or_else(|| panic!("could not parse cargo minor from: {version_str}"));
-    assert_eq!(
-        minor, VERIFIED_CARGO_MINOR,
+    assert!(
+        minor <= VERIFIED_CARGO_MINOR,
         "cargo minor version changed from {VERIFIED_CARGO_MINOR} to {minor}. \
              Re-verify the is_index_propagation_failure substrings against \
              `cargo publish` output on the new version, then bump \

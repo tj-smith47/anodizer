@@ -12,6 +12,9 @@ use anyhow::{Context as _, Result};
 /// uses `utimensat`, so it stamps directories
 /// (which `open(O_WRONLY)` rejects with EISDIR) — leaving directory mtimes at
 /// wall-clock would leak non-reproducible bytes into the cpio Payload.
+// `std::fs::set_times`, which filetime's deprecation note names, is stable
+// since Rust 1.99 and the workspace's rust-version is older.
+#[allow(deprecated)]
 fn apply_mtime_recursive(root: &std::path::Path, mtime: std::time::SystemTime) -> Result<()> {
     let ft_time = filetime::FileTime::from_system_time(mtime);
     for entry in fs::read_dir(root).with_context(|| {

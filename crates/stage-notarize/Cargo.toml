@@ -8,7 +8,6 @@ authors.workspace = true
 keywords = ["release", "macos", "notarization", "codesign", "signing"]
 categories.workspace = true
 rust-version.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 readme = "README.md"
 description = "macOS code signing and notarization stage for anodizer release automation"

@@ -9,7 +9,6 @@ authors.workspace = true
 keywords = ["release", "packaging", "macos", "app-bundle", "dotapp"]
 categories.workspace = true
 rust-version.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 readme = "README.md"
 

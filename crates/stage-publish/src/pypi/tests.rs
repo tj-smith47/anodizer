@@ -372,7 +372,13 @@ fn wheel_contents_carry_metadata_wheel_and_record() {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).expect("open")).expect("zip");
 
     let names: Vec<String> = (0..zip.len())
-        .map(|i| zip.by_index(i).expect("by_index").name().to_string())
+        .map(|i| {
+            zip.by_index(i)
+                .expect("by_index")
+                .name()
+                .unwrap()
+                .into_owned()
+        })
         .collect();
     assert_eq!(
         names,

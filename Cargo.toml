@@ -90,7 +90,6 @@ edition = "2024"
 rust-version = "1.94"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tj-smith47/anodizer"
-homepage = "https://tj-smith47.github.io/anodizer"
 documentation = "https://tj-smith47.github.io/anodizer"
 authors = ["TJ Smith <tj@jarvispro.io>"]
 keywords = ["release", "automation", "cargo", "ci-cd", "packaging"]
@@ -151,7 +150,7 @@ regex = "1"
 semver = "1"
 flate2 = "1"
 tar = "0.4"
-zip = { version = "8", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 tempfile = "3"
 # A canonical path without the Windows `\\?\` prefix
 # (`path_util::canonicalize`), which a message prints and cargo is handed.
@@ -232,7 +231,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 # 0.40.x line because 0.14 pins `^0.40.1`; the resulting advisory is a
 # tracked ignore in `.cargo/audit.toml`, not a blocker here.
 object_store = { version = "0.14", features = ["aws", "gcp", "azure"] }
-object = { version = "0.40", default-features = false, features = ["read", "elf", "macho", "std"] }
+object = { version = "0.41", default-features = false, features = ["read", "elf", "macho", "std"] }
 serial_test = "4"
 schemars = "1.2"
 # 2.0 adopted. GoReleaser template parity is preserved by keeping every custom

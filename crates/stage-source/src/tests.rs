@@ -1479,7 +1479,7 @@ fn test_source_archive_zip_extras_match_source_compression_default_deflated() {
     let mut extra_idx: Option<usize> = None;
     for i in 0..zip.len() {
         let entry = zip.by_index(i).unwrap();
-        let name = entry.name().to_string();
+        let name = entry.name().unwrap().into_owned();
         if name.ends_with("EXTRA.txt") {
             extra_idx = Some(i);
         } else if !entry.is_dir() && source_method.is_none() {
@@ -1538,7 +1538,8 @@ fn test_source_archive_zip_extras_match_stored_source_compression() {
                 source_compression = Some(m);
             }
             let opts = zip::write::SimpleFileOptions::default().compression_method(m);
-            zw.start_file(entry.name().to_string(), opts).unwrap();
+            zw.start_file(entry.name().unwrap().into_owned(), opts)
+                .unwrap();
             let mut data = Vec::new();
             entry.read_to_end(&mut data).unwrap();
             zw.write_all(&data).unwrap();
@@ -1634,7 +1635,7 @@ fn test_source_archive_zip_extras_deterministic_under_sde() {
     // the caller's input order (alpha < mid < zeta).
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&first)).unwrap();
     let names: Vec<String> = (0..archive.len())
-        .map(|i| archive.by_index(i).unwrap().name().to_string())
+        .map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned())
         .collect();
     let positions: Vec<usize> = ["alpha.txt", "mid.txt", "zeta.txt"]
         .iter()
@@ -1719,7 +1720,7 @@ fn source_zip_rewrite_preserves_executable_mode() {
     let mut modes = std::collections::HashMap::new();
     for i in 0..zip.len() {
         let entry = zip.by_index(i).unwrap();
-        modes.insert(entry.name().to_string(), entry.unix_mode());
+        modes.insert(entry.name().unwrap().into_owned(), entry.unix_mode());
     }
     let script = modes
         .get("test-project-1.2.3/scripts/run.sh")
@@ -1790,7 +1791,7 @@ fn source_zip_rewrite_keeps_the_source_date_epoch_pin() {
             ),
             (y, mo, d, h, mi, s),
             "entry {} lost the SOURCE_DATE_EPOCH pin",
-            entry.name()
+            entry.name().unwrap()
         );
     }
 }
@@ -1872,7 +1873,7 @@ fn archive_entry_names(format: &str, path: &std::path::Path) -> Vec<String> {
         "zip" => {
             let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
             (0..zip.len())
-                .map(|i| zip.by_index(i).unwrap().name().to_string())
+                .map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned())
                 .collect()
         }
         "tar.gz" => {

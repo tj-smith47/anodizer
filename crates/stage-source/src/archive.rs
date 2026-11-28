@@ -238,7 +238,10 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
                 if let Some(t) = sde_zip_time {
                     options = options.last_modified_time(t);
                 }
-                let entry_name = entry.name().to_string();
+                let entry_name = entry
+                    .name()
+                    .context("source: read zip entry name")?
+                    .into_owned();
                 written.insert(entry_name.clone());
                 zip_writer
                     .start_file(entry_name, options)
