@@ -125,7 +125,8 @@ pub(crate) fn planned_version(
 /// A per-crate or flat-aggregate repository plans one tag per changed group;
 /// the plan returned is the highest planned version, and
 /// [`TagPlan::crate_versions`] carries each changed crate's own.
-/// `None` means no unit carries a release signal.
+/// [`NextVersion::plan`] is `None` when no unit carries a release signal,
+/// and [`NextVersion::skipped`] then says why, in the words `tag` prints.
 /// The tag family templates the plan above cuts in, resolved the way it
 /// resolves them: each crate's own family on a per-crate or flat-aggregate
 /// workspace and on a one-crate `crates:` list, the repo-level prefix
@@ -162,10 +163,17 @@ pub(crate) fn planned_tag_family_templates(root: &Path, config: &Config) -> Vec<
         .collect()
 }
 
+/// The plan [`plan_next_version`] derives, and the skip line of each unit it
+/// leaves untagged.
+pub(crate) struct NextVersion {
+    pub plan: Option<TagPlan>,
+    pub skipped: Vec<String>,
+}
+
 pub(crate) fn plan_next_version(
     config_override: Option<&Path>,
     log: &StageLogger,
-) -> Result<Option<TagPlan>> {
+) -> Result<NextVersion> {
     let opts = TagOpts {
         config_override: config_override.map(Path::to_path_buf),
         ..Default::default()
@@ -211,7 +219,7 @@ pub(crate) fn plan_next_version(
     };
 
     if let Some(groups) = groups {
-        let results = compute_per_crate_tags(
+        let PerCrateTags { results, skipped } = compute_per_crate_tags(
             &root,
             &groups,
             &opts,
@@ -239,12 +247,15 @@ pub(crate) fn plan_next_version(
             })
             .collect();
         let newest = planned.iter().max_by(|a, b| a.0.cmp(&b.0));
-        return Ok(newest.map(|(semver, tag, group)| TagPlan {
-            new_tag: tag.to_string(),
-            new_version: semver.version_string(),
-            old_tag: group.prev_tag.clone().unwrap_or_default(),
-            crate_versions,
-        }));
+        return Ok(NextVersion {
+            plan: newest.map(|(semver, tag, group)| TagPlan {
+                new_tag: tag.to_string(),
+                new_version: semver.version_string(),
+                old_tag: group.prev_tag.clone().unwrap_or_default(),
+                crate_versions,
+            }),
+            skipped,
+        });
     }
 
     let prev_tag = find_previous_tag(&root, &cfg, config.git.as_ref(), remote_tags.names())?;
@@ -257,15 +268,19 @@ pub(crate) fn plan_next_version(
             cfg.force_without_changes
         };
         if !force {
-            return Ok(None);
+            return Ok(NextVersion {
+                plan: None,
+                skipped: vec![NoCut::NoChanges { since: Some(tag) }.line(&cfg)],
+            });
         }
     }
     let messages = get_messages_for_bump(&root, &cfg, prev_tag.as_deref(), None)?;
+    let decision = decide_bump(&messages, &cfg, prev_tag.as_deref());
     let plan = planned_version(
         PlanInputs {
             cfg: &cfg,
             prev_tag: prev_tag.as_deref(),
-            bump: detect_bump_demoted(&messages, &cfg, prev_tag.as_deref()),
+            bump: decision.kind,
             cargo_current_ver: workspace
                 .as_ref()
                 .and_then(|ws| ws.workspace_package_version.clone()),
@@ -289,13 +304,27 @@ pub(crate) fn plan_next_version(
             },
         )?;
     }
+    let skipped = match plan {
+        Some(_) => Vec::new(),
+        None => vec![
+            NoCut::NoBump {
+                decision: &decision,
+                prev_tag: prev_tag.as_deref(),
+                version_flag: Some("--version"),
+            }
+            .line(&cfg),
+        ],
+    };
     // One version for the whole repository: every crate is written to it.
-    Ok(plan.map(|mut plan| {
-        plan.crate_versions = config
-            .crate_universe()
-            .iter()
-            .map(|c| (c.name.clone(), plan.new_version.clone()))
-            .collect();
-        plan
-    }))
+    Ok(NextVersion {
+        plan: plan.map(|mut plan| {
+            plan.crate_versions = config
+                .crate_universe()
+                .iter()
+                .map(|c| (c.name.clone(), plan.new_version.clone()))
+                .collect();
+            plan
+        }),
+        skipped,
+    })
 }

@@ -1,9 +1,13 @@
 use super::*;
 
+/// The groups a per-crate run tags, and a skip line for each group it does not.
+pub(crate) struct PerCrateTags {
+    pub results: Vec<GroupTagResult>,
+    /// `skipped tag for crate 'a' — <reason>`, one per group left untagged.
+    pub skipped: Vec<String>,
+}
+
 /// Compute tag results for all per-crate groups, performing change detection.
-///
-/// Returns the list of groups that need tagging, skipping groups with no
-/// changes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_per_crate_tags(
     workspace_root: &Path,
@@ -14,7 +18,7 @@ pub(crate) fn compute_per_crate_tags(
     preloaded_config: Option<&anodizer_core::config::Config>,
     remote_tags: &git::RemoteTags,
     log: &StageLogger,
-) -> Result<Vec<GroupTagResult>> {
+) -> Result<PerCrateTags> {
     use crate::commands::release::detect_changed_crates_pub;
 
     // Use the already-loaded config when available to avoid a redundant disk
@@ -48,22 +52,14 @@ pub(crate) fn compute_per_crate_tags(
         log,
     )?;
 
-    if changed_names.is_empty() {
-        return Ok(vec![]);
-    }
-
     use std::collections::HashSet;
     let changed_set: HashSet<&str> = changed_names.iter().map(|s| s.as_str()).collect();
 
     let mut results: Vec<GroupTagResult> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
 
     for group in groups {
-        // A group is selected if any of its crates appears in changed_names.
-        let group_selected = group.iter().any(|c| changed_set.contains(c.name.as_str()));
-        if !group_selected {
-            continue;
-        }
-
+        let names: Vec<&str> = group.iter().map(|c| c.name.as_str()).collect();
         let first = &group[0];
         let tag_prefix = git::per_crate_tag_prefix(&first.name, &first.tag_family_template());
 
@@ -79,13 +75,23 @@ pub(crate) fn compute_per_crate_tags(
         let prev_tag =
             find_previous_tag(workspace_root, &group_cfg, git_config, remote_tags.names())?;
 
+        // A group is selected if any of its crates appears in changed_names.
+        let group_selected = group.iter().any(|c| changed_set.contains(c.name.as_str()));
+        if !group_selected {
+            let skip = NoCut::NoChanges {
+                since: prev_tag.as_deref(),
+            };
+            skipped.push(skip.crate_line(&group_cfg, &names));
+            continue;
+        }
+
         // Scan commits across all paths in the group.
-        let mut all_messages: Vec<String> = Vec::new();
+        let mut all_messages: Vec<git::ReleaseMessage> = Vec::new();
         for crate_cfg in group {
             // Propagate a failed scan: swallowing it here turned a git error
             // into "no bump signal" and a silent no-release at default
             // verbosity. `group_cfg` (not `cfg`) matches the sibling
-            // `detect_bump_demoted` call; only `branch_history` is read.
+            // `decide_bump` call; only `branch_history` is read.
             let msgs = get_messages_for_bump(
                 workspace_root,
                 &group_cfg,
@@ -94,7 +100,7 @@ pub(crate) fn compute_per_crate_tags(
             )?;
             all_messages.extend(msgs);
         }
-        let bump = detect_bump_demoted(&all_messages, &group_cfg, prev_tag.as_deref());
+        let decision = decide_bump(&all_messages, &group_cfg, prev_tag.as_deref());
 
         // The group's own manifest version drives the same Cargo-ahead model
         // the lockstep path applies, so a first tag starts from the crate's
@@ -103,19 +109,25 @@ pub(crate) fn compute_per_crate_tags(
             PlanInputs {
                 cfg: &group_cfg,
                 prev_tag: prev_tag.as_deref(),
-                bump,
+                bump: decision.kind,
                 cargo_current_ver: group_manifest_version(group, workspace_root),
                 version_override: None,
             },
             log,
         )?
         else {
-            log.verbose(&format!(
-                "skipped group {} — no bump signal and Cargo.toml not ahead",
-                anodizer_core::text::bracketed(
-                    &group.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
-                )
-            ));
+            // A group of several crates shares one version, which `--version`
+            // cannot set.
+            let version_flag = match names.as_slice() {
+                [one] => Some(format!("--crate {one} --version")),
+                _ => None,
+            };
+            let skip = NoCut::NoBump {
+                decision: &decision,
+                prev_tag: prev_tag.as_deref(),
+                version_flag: version_flag.as_deref(),
+            };
+            skipped.push(skip.crate_line(&group_cfg, &names));
             continue;
         };
         let new_version = plan.new_version;
@@ -123,9 +135,7 @@ pub(crate) fn compute_per_crate_tags(
 
         log.verbose(&format!(
             "group {}: {} → {}{}",
-            anodizer_core::text::bracketed(
-                &group.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
-            ),
+            anodizer_core::text::bracketed(&names),
             old_tag_str,
             tag_prefix,
             new_version
@@ -182,7 +192,7 @@ pub(crate) fn compute_per_crate_tags(
         });
     }
 
-    Ok(results)
+    Ok(PerCrateTags { results, skipped })
 }
 /// Template vars + process env every tag hook site provides: `Tag`,
 /// `PrefixedTag`, `Version`, `PreviousTag` plus `ANODIZER_CURRENT_TAG` /
@@ -324,7 +334,10 @@ pub(crate) fn run_per_crate_tag(
         workspace_root,
     } = dispatch;
     let cwd = workspace_root.clone();
-    let tag_results = compute_per_crate_tags(
+    let PerCrateTags {
+        results: tag_results,
+        skipped,
+    } = compute_per_crate_tags(
         &workspace_root,
         &groups,
         opts,
@@ -334,9 +347,11 @@ pub(crate) fn run_per_crate_tag(
         controls.remote_tags,
         log,
     )?;
+    for line in &skipped {
+        log.status(line);
+    }
 
     if tag_results.is_empty() {
-        log.verbose("no changed crates — nothing to tag");
         println!("anodizer-output crates=[]");
         println!("anodizer-output versions={{}}");
         return Ok(());

@@ -284,6 +284,31 @@ the same; release it by putting `#minor` (or `#patch`) in the subject of a
 later commit, which outranks the veto. A `BREAKING CHANGE` footer in the body
 is read, the way `anodizer bump` reads it.
 
+### When nothing is cut
+
+A run that cuts no tag still exits 0 and prints `new_tag=`, `old_tag=` and
+`part=none` on stdout (a per-crate run prints `anodizer-output crates=[]`
+and `anodizer-output versions={}`). On stderr it prints one line saying why,
+at the default level (`--quiet` hides it):
+
+```text
+skipped tag — 9e5e5c4 "ci: pin the runner image #none" carries #none, which holds back the patch release 3 commits since v0.1.0 ask for ("fix: c", "fix: b" and "fix: a"); to release, push a commit carrying #patch, #minor or #major, or pass --version
+skipped tag — no release-worthy commit among 1 commit since v0.1.0, default_bump is none, and Cargo.toml is not ahead of v0.1.0
+skipped tag — no changes since v0.1.0
+skipped tag — branch 'master' is not a release branch (release_branches: main)
+```
+
+The first line is the none-token veto: it names each commit whose subject
+carries the token, the bump the commits below it asked for, and how to
+release anyway. When the commits asked for nothing it says so instead
+(`… carries #none, and no commit since v0.1.0 asks for a release`). Each
+line spells the tokens the `tag:` block sets. A per-crate run prints one
+line per crate it leaves untagged, naming the crate
+(`skipped tag for crate 'core' — no changes since core-v0.1.0`), and its
+remedy is `--crate core --version`. `anodizer bump` gives the same veto
+reason in its Reason column, and `anodizer preflight -v` gives it when it
+plans the next version.
+
 A squash-merged pull request is read by its title alone unless
 `changelog.expand_squash_merges: true` is set. With it, the PR counts as
 every commit it squashed: each body bullet whose text is a conventional

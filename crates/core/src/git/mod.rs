@@ -26,7 +26,7 @@ mod tests;
 
 pub use commits::{
     CHANGELOG_PROVENANCE_PREFIX, COMMIT_RECORD_FORMAT, Commit, CommitWithFiles, CommitterIdentity,
-    PathState, RELEASE_COMMIT_PREFIX, SHORT_COMMIT_LEN, branches_containing_sha_in,
+    PathState, RELEASE_COMMIT_PREFIX, ReleaseMessage, SHORT_COMMIT_LEN, branches_containing_sha_in,
     changelog_regenerated_marker, changelog_regenerated_recorded_in, commit_subject_in,
     commits_between_in, commits_with_subjects_in, count_commits_since_last_tag_in,
     get_all_commits_in, get_all_commits_paths_in, get_all_commits_paths_with_files_in,

@@ -2143,12 +2143,6 @@ mod tests {
         ];
         const ALLOWED: &[AllowedComparison] = &[
             (
-                "crates/cli/src/commands/tag/bump_detect.rs",
-                "detect_bump_from_tokens",
-                r#""none" | "false" => BumpKind::None,"#,
-                "default_bump is a bump keyword, `false` being its alias for none",
-            ),
-            (
                 "crates/core/src/artifact/filter.rs",
                 "is_binary_sign_output",
                 r#".is_some_and(|v| v == "true")"#,

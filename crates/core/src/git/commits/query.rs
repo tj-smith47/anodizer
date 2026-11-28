@@ -298,7 +298,7 @@ pub fn get_last_commit_messages_in(
     cwd: &Path,
     count: usize,
     expand_squash_merges: bool,
-) -> Result<Vec<String>> {
+) -> Result<Vec<ReleaseMessage>> {
     let output = git_output_in(
         cwd,
         &[
@@ -312,21 +312,59 @@ pub fn get_last_commit_messages_in(
     Ok(release_messages(&output, expand_squash_merges))
 }
 
-/// `git log` format for a release-signal read: subject and body, each
-/// NUL-terminated (see [`COMMIT_RECORD_FORMAT`] for why NUL).
-pub(crate) const RELEASE_MESSAGE_FORMAT: &str = "--pretty=format:%s%x00%b%x00";
+/// One message read as a release signal, with the commit it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseMessage {
+    /// The commit's abbreviated hash. A subject a squash merge listed in its
+    /// body carries the squash commit's hash.
+    pub short_sha: String,
+    /// The message: the subject, then the body when there is one.
+    pub text: String,
+}
+
+impl ReleaseMessage {
+    /// The first line of the message.
+    pub fn subject(&self) -> &str {
+        self.text.lines().next().unwrap_or("")
+    }
+
+    /// Each message's text, in order.
+    pub fn texts(messages: &[ReleaseMessage]) -> Vec<String> {
+        messages.iter().map(|m| m.text.clone()).collect()
+    }
+
+    fn of_commit(short_sha: &str, subject: &str, body: &str, expand: bool) -> Vec<ReleaseMessage> {
+        messages_with_squashed(subject, body, expand)
+            .into_iter()
+            .map(|text| ReleaseMessage {
+                short_sha: short_sha.to_string(),
+                text,
+            })
+            .collect()
+    }
+}
+
+/// `git log` format for a release-signal read: short hash, subject and body,
+/// each NUL-terminated (see [`COMMIT_RECORD_FORMAT`] for why NUL).
+pub(crate) const RELEASE_MESSAGE_FORMAT: &str = "--pretty=format:%h%x00%s%x00%b%x00";
 
 /// Decode [`RELEASE_MESSAGE_FORMAT`] output into the messages the auto-bump
 /// reads: each commit's own message followed, under `expand_squash_merges`,
 /// by its squashed subjects.
-pub(crate) fn release_messages(output: &str, expand_squash_merges: bool) -> Vec<String> {
+pub(crate) fn release_messages(output: &str, expand_squash_merges: bool) -> Vec<ReleaseMessage> {
     let tokens: Vec<&str> = output.split('\0').collect();
     tokens
-        .as_chunks::<2>()
+        .as_chunks::<3>()
         .0
         .iter()
-        .map(|[subject, body]| (subject.trim(), body.trim()))
-        .flat_map(|(subject, body)| messages_with_squashed(subject, body, expand_squash_merges))
+        .flat_map(|[sha, subject, body]| {
+            ReleaseMessage::of_commit(
+                sha.trim(),
+                subject.trim(),
+                body.trim(),
+                expand_squash_merges,
+            )
+        })
         .collect()
 }
 
@@ -337,7 +375,7 @@ pub fn get_commit_messages_between_in(
     from: &str,
     to: &str,
     expand_squash_merges: bool,
-) -> Result<Vec<String>> {
+) -> Result<Vec<ReleaseMessage>> {
     let output = git_output_in(
         cwd,
         &[

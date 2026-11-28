@@ -1,10 +1,11 @@
 //! Conventional-Commit → semver-level inference for `anodizer bump`.
 //!
-//! Per-commit classification is [`anodizer_core::git::classify_commit`] —
-//! the same rules the `tag` command's auto-bump layer consumes (breaking
-//! change / `<type>!:` → major, `feat:` → minor, `fix:`/`perf:`/`revert:` →
-//! patch, everything else → no bump) — so a `bump --dry-run` preview always
-//! matches what auto-tag would cut.
+//! The level is the one `anodizer tag` decides for the same window
+//! ([`decide_crate_bump`](crate::commands::tag::decide_crate_bump)): the
+//! major/minor/patch tokens, the none token's veto, the conventional-commit
+//! types, `default_bump` and pre-major demotion, so a `bump --dry-run`
+//! preview matches what auto-tag would cut and gives the same reason when
+//! the none token holds a release back.
 //!
 //! Commit scope is the crate's directory, matched against the last tag
 //! whose name starts with the crate's resolved tag prefix. If no such tag
@@ -31,8 +32,9 @@ pub fn infer_for_crate(
     workspace_root: &std::path::Path,
     m: &MemberInfo,
     tag_prefix: &str,
-    expand_squash_merges: bool,
+    config: Option<&anodizer_core::config::Config>,
 ) -> Result<InferenceResult> {
+    let expand_squash_merges = config.is_some_and(|c| c.expand_squash_merges());
     let last_tag = find_last_tag_for_prefix(workspace_root, tag_prefix)?;
 
     let rel = m
@@ -67,8 +69,41 @@ pub fn infer_for_crate(
         });
     }
 
-    let (level, counts) = classify(&messages);
-    let reason = format_reason(level, &counts, last_tag.as_deref());
+    use crate::commands::tag::{BumpKind, BumpLayer};
+    let bump = crate::commands::tag::decide_crate_bump(
+        &messages,
+        config,
+        tag_prefix,
+        last_tag.as_deref(),
+        "a level (anodizer bump patch)",
+    );
+    let level = match bump.decision.kind {
+        BumpKind::Major => BumpLevel::Major,
+        BumpKind::Minor => BumpLevel::Minor,
+        BumpKind::Patch => BumpLevel::Patch,
+        BumpKind::None => BumpLevel::Skip,
+    };
+    let scope = last_tag
+        .as_deref()
+        .map(|t| format!(" since {t}"))
+        .unwrap_or_default();
+    let texts = anodizer_core::git::ReleaseMessage::texts(&messages);
+    let reason = match (bump.veto_reason, bump.decision.layer) {
+        (Some(reason), _) => reason,
+        (None, BumpLayer::Token) => format!("a {} token{scope}", bump.decision.kind),
+        (None, BumpLayer::Default) if level != BumpLevel::Skip => {
+            format!("default_bump is {}{scope}", bump.default_bump)
+        }
+        (None, _) => {
+            let (raw, counts) = classify(&texts);
+            let reason = format_reason(raw, &counts, last_tag.as_deref());
+            if raw == level {
+                reason
+            } else {
+                format!("{reason}, held to {} before 1.0.0", bump.decision.kind)
+            }
+        }
+    };
     Ok(InferenceResult { level, reason })
 }
 
@@ -170,7 +205,7 @@ fn git_log_subjects(
     from: &str,
     rel_path: &str,
     expand_squash_merges: bool,
-) -> Result<Vec<String>> {
+) -> Result<Vec<anodizer_core::git::ReleaseMessage>> {
     let range = if from.is_empty() {
         "HEAD".to_string()
     } else {

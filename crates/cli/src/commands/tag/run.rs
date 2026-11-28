@@ -299,13 +299,14 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     if version_override.is_none() && cfg.custom_tag.is_none() && !cfg.release_branches.is_empty() {
         let current_branch = git::get_current_branch_in(&workspace_root_path)?;
         if !branch_matches(&current_branch, &cfg.release_branches) {
+            let branch_skip = NoCut::NotReleaseBranch {
+                branch: &current_branch,
+                release_branches: &cfg.release_branches,
+            };
             if dispatch_groups.is_some() {
                 // Per-crate consumers parse the `anodizer-output` lines; empty
                 // payloads are the established "nothing tagged" shape.
-                log.status(&format!(
-                    "branch '{}' is not a release branch; skipping per-crate tagging",
-                    current_branch
-                ));
+                log.status(&branch_skip.line(&cfg));
                 println!("anodizer-output crates=[]");
                 println!("anodizer-output versions={{}}");
                 return Ok(());
@@ -321,10 +322,8 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
                 None => cfg.initial_version.clone(),
             };
             let hash_tag = format!("{}{}-{}", cfg.tag_prefix, base_version, short_commit);
-            log.verbose(&format!(
-                "branch '{}' is not a release branch, producing hash-postfixed version: {}",
-                current_branch, hash_tag
-            ));
+            log.status(&branch_skip.line(&cfg));
+            log.verbose(&format!("hash-postfixed version: {hash_tag}"));
             println!("new_tag={}", hash_tag);
             println!("old_tag={}", prev_tag.as_deref().unwrap_or(""));
             println!("part=none");
@@ -660,7 +659,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
                     cfg.force_without_changes
                 };
             if !force {
-                log.verbose(&format!("skipped tag — no changes since {}", tag));
+                log.status(&NoCut::NoChanges { since: Some(tag) }.line(&cfg));
                 println!("new_tag={}", tag);
                 println!("old_tag={}", tag);
                 println!("part=none");
@@ -687,7 +686,8 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     ));
 
     // Detect bump (with pre-major demotion applied to inferred bumps).
-    let bump = detect_bump_demoted(&messages, &cfg, prev_tag.as_deref());
+    let decision = decide_bump(&messages, &cfg, prev_tag.as_deref());
+    let bump = decision.kind;
     log.verbose(&format!("detected bump {bump}"));
 
     // The current manifest version for this tagging unit: the workspace
@@ -720,7 +720,12 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         &log,
     )?
     else {
-        log.verbose("skipped tag — no bump signal and Cargo.toml not ahead");
+        let skip = NoCut::NoBump {
+            decision: &decision,
+            prev_tag: prev_tag.as_deref(),
+            version_flag: Some("--version"),
+        };
+        log.status(&skip.line(&cfg));
         println!("new_tag={}", prev_tag.as_deref().unwrap_or(""));
         println!("old_tag={}", prev_tag.as_deref().unwrap_or(""));
         println!("part=none");

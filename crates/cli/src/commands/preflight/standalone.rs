@@ -83,7 +83,16 @@ fn seed_planned_version(
         Ok(TagPosition::AtHead) => Ok(None),
         Ok(_) => match crate::commands::tag::plan_next_version(config_override, log) {
             Err(e) if e.is::<crate::commands::tag::FamilyAhead>() => return Err(e),
-            planned => planned.map_err(|e| format!("could not plan the next version: {e:#}")),
+            Ok(next) => {
+                for line in &next.skipped {
+                    log.verbose(&format!(
+                        "{line}; publisher probes use the current version {}",
+                        ctx.version()
+                    ));
+                }
+                Ok(next.plan)
+            }
+            Err(e) => Err(format!("could not plan the next version: {e:#}")),
         },
         Err(e) => Err(e),
     };

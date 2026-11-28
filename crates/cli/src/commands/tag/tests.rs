@@ -1,5 +1,59 @@
 use super::*;
 
+// Plain-message forms of the bump decision.
+
+/// [`decide_bump`]'s kind for messages read without their commits.
+fn detect_bump_demoted(
+    messages: &[String],
+    cfg: &ResolvedConfig,
+    prev_tag: Option<&str>,
+) -> BumpKind {
+    decide_bump(&untracked(messages), cfg, prev_tag).kind
+}
+
+fn untracked(messages: &[String]) -> Vec<git::ReleaseMessage> {
+    messages
+        .iter()
+        .map(|text| git::ReleaseMessage {
+            short_sha: String::new(),
+            text: text.clone(),
+        })
+        .collect()
+}
+
+/// Whether a major, minor or patch token decides the bump.
+fn has_explicit_bump_token(messages: &[String], cfg: &ResolvedConfig) -> bool {
+    decide_bump_undemoted(&untracked(messages), BumpTokens::of(cfg)).layer == BumpLayer::Token
+}
+
+/// Core bump detection over plain messages, for unit tests that need no
+/// config: [`decide_bump_undemoted`]'s kind.
+fn detect_bump_from_tokens(
+    messages: &[String],
+    major_token: &str,
+    minor_token: &str,
+    patch_token: &str,
+    none_token: &str,
+    default_bump: &str,
+) -> BumpKind {
+    decide_bump_undemoted(
+        &untracked(messages),
+        BumpTokens {
+            major: major_token,
+            minor: minor_token,
+            patch: patch_token,
+            none: none_token,
+            default_bump,
+        },
+    )
+    .kind
+}
+
+/// The strongest conventional bump in plain messages.
+fn detect_conventional_bump(messages: &[String]) -> Option<BumpKind> {
+    strongest_conventional(&untracked(messages)).map(|(kind, _)| kind)
+}
+
 // Push resolution tests
 
 /// Build a `TagOpts` carrying only the two push toggles under test;

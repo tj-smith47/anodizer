@@ -1273,7 +1273,7 @@ fn get_last_commit_messages_in_returns_n_subjects_newest_first() {
     commit_file(dir, "a", "1", "two");
     commit_file(dir, "a", "2", "three");
 
-    let msgs = get_last_commit_messages_in(dir, 2, false).unwrap();
+    let msgs = ReleaseMessage::texts(&get_last_commit_messages_in(dir, 2, false).unwrap());
     assert_eq!(msgs, vec!["three".to_string(), "two".to_string()]);
 }
 
@@ -1287,7 +1287,8 @@ fn get_commit_messages_between_in_lists_post_base_subjects() {
     commit_file(dir, "a", "1", "feat: x");
     commit_file(dir, "a", "2", "fix: y");
 
-    let msgs = get_commit_messages_between_in(dir, &base, "HEAD", false).unwrap();
+    let msgs =
+        ReleaseMessage::texts(&get_commit_messages_between_in(dir, &base, "HEAD", false).unwrap());
     assert_eq!(msgs, vec!["fix: y".to_string(), "feat: x".to_string()]);
 }
 
@@ -1299,7 +1300,8 @@ fn get_last_commit_messages_path_in_filters_to_path() {
     commit_file(dir, "keep/a", "0", "feat: keep");
     commit_file(dir, "other/b", "1", "feat: other");
 
-    let msgs = get_last_commit_messages_path_in(dir, 10, "keep", false).unwrap();
+    let msgs =
+        ReleaseMessage::texts(&get_last_commit_messages_path_in(dir, 10, "keep", false).unwrap());
     assert_eq!(msgs, vec!["feat: keep".to_string()]);
 }
 
@@ -1313,7 +1315,9 @@ fn get_commit_messages_between_path_in_filters_range_and_path() {
     commit_file(dir, "src/x", "1", "feat: src");
     commit_file(dir, "doc/y", "2", "docs: doc");
 
-    let msgs = get_commit_messages_between_path_in(dir, &base, "HEAD", "src", false).unwrap();
+    let msgs = ReleaseMessage::texts(
+        &get_commit_messages_between_path_in(dir, &base, "HEAD", "src", false).unwrap(),
+    );
     assert_eq!(msgs, vec!["feat: src".to_string()]);
 }
 
@@ -1458,8 +1462,8 @@ fn log_subjects_for_range_returns_full_bodies_for_path() {
     let bodies = log_subjects_for_range(dir, "HEAD", "watched", false).unwrap();
     assert_eq!(bodies.len(), 2);
     // %B is subject+body; newest-first.
-    assert!(bodies[0].starts_with("fix: B"));
-    assert!(bodies[1].contains("feat: A") && bodies[1].contains("body of A"));
+    assert!(bodies[0].text.starts_with("fix: B"));
+    assert!(bodies[1].text.contains("feat: A") && bodies[1].text.contains("body of A"));
 }
 
 #[test]
@@ -1795,7 +1799,8 @@ fn release_message_queries_expand_a_squash_merge_in_every_shape() {
     let message = format!("feat: squashed changes (#40)\n\n{SQUASH_BODY}");
     git_in(dir, &["commit", "-m", &message]);
 
-    let expect = |msgs: Vec<String>| {
+    let expect = |msgs: Vec<ReleaseMessage>| {
+        let msgs = ReleaseMessage::texts(&msgs);
         assert_eq!(msgs.len(), 4, "{msgs:?}");
         assert!(
             msgs[0].starts_with("feat: squashed changes (#40)\n\nCloses"),
@@ -1818,7 +1823,8 @@ fn release_message_queries_expand_a_squash_merge_in_every_shape() {
         "a path the squash did not touch sees none of its bullets"
     );
 
-    let one = |msgs: Vec<String>| {
+    let one = |msgs: Vec<ReleaseMessage>| {
+        let msgs = ReleaseMessage::texts(&msgs);
         assert_eq!(
             msgs.len(),
             1,
@@ -1894,7 +1900,10 @@ fn a_message_holding_the_old_record_markers_decodes_beside_its_neighbours() {
 
     let messages = get_commit_messages_between_in(dir, &base, "HEAD", false).unwrap();
     assert_eq!(messages.len(), 3);
-    assert_eq!(messages[1], format!("{marked_subject}\n\n{marked_body}"));
+    assert_eq!(
+        messages[1].text,
+        format!("{marked_subject}\n\n{marked_body}")
+    );
 
     let logged = log_subjects_for_range(dir, &format!("{base}..HEAD"), ".", false).unwrap();
     assert_eq!(logged, messages);
@@ -1956,7 +1965,7 @@ fn file_names_and_empty_messages_survive_the_commit_record_read() {
     assert_eq!(files, names);
 
     let messages = get_commit_messages_between_in(dir, &base, "HEAD", false).unwrap();
-    assert_eq!(messages, ["", "feat: odd names"]);
+    assert_eq!(ReleaseMessage::texts(&messages), ["", "feat: odd names"]);
 }
 
 /// Every bump commit subject is spelled through `release_bump_summary`, so

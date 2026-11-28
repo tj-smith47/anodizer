@@ -8,6 +8,9 @@ mod plan;
 pub(crate) mod repo_shape;
 mod run;
 mod single_crate;
+mod skip_reason;
+#[cfg(test)]
+mod skip_reason_tests;
 mod version_plan;
 mod workspace_bump;
 
@@ -23,6 +26,7 @@ pub(crate) use plan::*;
 pub(crate) use repo_shape::*;
 pub(crate) use run::run;
 pub(crate) use single_crate::*;
+pub(crate) use skip_reason::NoCut;
 pub(crate) use version_plan::*;
 pub(crate) use workspace_bump::*;
 
@@ -151,7 +155,7 @@ pub(crate) struct ResolvedConfig {
 }
 
 impl ResolvedConfig {
-    fn from_config(config: &Config, opts: &TagOpts) -> Self {
+    pub(crate) fn from_config(config: &Config, opts: &TagOpts) -> Self {
         let default_tag = TagConfig::default();
         let cfg = config.tag.as_ref().unwrap_or(&default_tag);
         ResolvedConfig {

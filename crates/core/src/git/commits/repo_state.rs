@@ -253,7 +253,7 @@ pub fn get_last_commit_messages_path_in(
     count: usize,
     path: &str,
     expand_squash_merges: bool,
-) -> Result<Vec<String>> {
+) -> Result<Vec<ReleaseMessage>> {
     let output = git_output_in(
         cwd,
         &[
@@ -277,7 +277,7 @@ pub fn get_commit_messages_between_path_in(
     to: &str,
     path: &str,
     expand_squash_merges: bool,
-) -> Result<Vec<String>> {
+) -> Result<Vec<ReleaseMessage>> {
     let output = git_output_in(
         cwd,
         &[
@@ -483,8 +483,9 @@ fn bump_commit_git(cwd: &Path, args: &[&str], files: &[&str]) -> Result<()> {
 }
 
 /// `git -C <workspace_root> -c log.showSignature=false log
-/// --pretty=format:%B%x00 <range> -- <rel_path>` — list commit message
-/// bodies (subject+body) for commits in `range` touching `rel_path`,
+/// --pretty=format:%h%x00%B%x00 <range> -- <rel_path>` — list commit
+/// messages (subject+body), each with its short hash, for commits in
+/// `range` touching `rel_path`,
 /// NUL-terminated so multi-line bodies survive parsing and no message can
 /// hold the separator. Under `expand_squash_merges` a squash-merged
 /// commit is followed by the subjects its body lists
@@ -501,7 +502,7 @@ pub fn log_subjects_for_range(
     range: &str,
     rel_path: &str,
     expand_squash_merges: bool,
-) -> Result<Vec<String>> {
+) -> Result<Vec<ReleaseMessage>> {
     let spec = crate::git::literal_pathspec(rel_path);
     let out = crate::git::git_command()
         .arg("-C")
@@ -510,7 +511,7 @@ pub fn log_subjects_for_range(
             "-c",
             "log.showSignature=false",
             "log",
-            "--pretty=format:%B%x00",
+            "--pretty=format:%h%x00%B%x00",
             range,
             "--",
             &spec,
@@ -532,13 +533,21 @@ pub fn log_subjects_for_range(
         bail!("{}", crate::redact::redact_process_env(&raw));
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(text
-        .split('\0')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .flat_map(|message| {
+    let tokens: Vec<&str> = text.split('\0').collect();
+    Ok(tokens
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[sha, message]| (sha.trim(), message.trim()))
+        .filter(|(_, message)| !message.is_empty())
+        .flat_map(|(sha, message)| {
             let (subject, body) = message.split_once('\n').unwrap_or((message, ""));
             messages_with_squashed(subject.trim(), body.trim(), expand_squash_merges)
+                .into_iter()
+                .map(move |text| ReleaseMessage {
+                    short_sha: sha.to_string(),
+                    text,
+                })
         })
         .collect())
 }
