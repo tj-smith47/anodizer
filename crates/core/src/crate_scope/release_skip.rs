@@ -32,11 +32,35 @@ pub fn release_skipped_by_config(
     if ctx.publisher_deselected("github-release") {
         return Ok(Some(ctx.deselected_reason("github-release")));
     }
-    if let Some(reason) = ["release", "github-release"]
-        .iter()
-        .find_map(|stage| ctx.workspace_skip_reason(crate_name, stage))
+    release_turned_off_by_config(ctx, crate_name)
+}
+
+/// [`release_skipped_by_config`] without the run's own `--skip` and
+/// `--publishers`: why no run of this release, on any leg, publishes
+/// `crate_name`'s GitHub release, or `None` when some leg would. A
+/// workspace's `skip:` counts here whether the run reads it crate by crate
+/// or a `--workspace` overlay put it in the run's `--skip` set
+/// ([`crate::config::Config::repository_workspace_of`]).
+///
+/// # Errors
+///
+/// As [`release_skipped_by_config`].
+pub fn release_turned_off_by_config(
+    ctx: &Context,
+    crate_name: &str,
+) -> anyhow::Result<Option<String>> {
+    if let Some(ws) = ctx.config.repository_workspace_of(crate_name)
+        && let Some((stage, listed)) = ["release", "github-release"].iter().find_map(|stage| {
+            ws.skip
+                .iter()
+                .find(|s| crate::context::skip_entry_covers(s, stage))
+                .map(|listed| (stage, listed))
+        })
     {
-        return Ok(Some(reason));
+        return Ok(Some(format!(
+            "skipped {stage} for crate '{crate_name}' — workspace '{}' skips {listed}",
+            ws.name
+        )));
     }
     let Some(release) = ctx
         .config
@@ -122,6 +146,30 @@ pub fn release_gate_skips(
 /// does not render is the stage's error to report, not a skip.
 pub fn release_skip_configured(ctx: &Context, crate_name: &str) -> bool {
     matches!(release_skipped_by_config(ctx, crate_name), Ok(Some(_)))
+}
+
+/// Whether this run leaves the GitHub release of a crate it carries to
+/// another leg of the same release: the run's own selection deselects
+/// github-release (`--prepare`, `--skip=release`, `--skip=github-release`,
+/// a `--publishers` list without it), and some crate among the selected
+/// crates, narrowed to `only` when given, has a `release:` block that its
+/// config does not turn off ([`release_turned_off_by_config`]). A crate
+/// whose `release.skip` does not render counts as released, since the leg
+/// that runs the release stage is the one that reports it.
+///
+/// `false` when no crate the run carries would publish a GitHub release on
+/// any leg: there is then no other leg to wait for.
+pub fn another_leg_publishes_the_release(ctx: &Context, only: Option<&[String]>) -> bool {
+    ctx.publisher_deselected("github-release")
+        && ctx
+            .config
+            .selected_crates(&ctx.options.selected_crates)
+            .into_iter()
+            .filter(|c| only.is_none_or(|names| names.iter().any(|n| n == &c.name)))
+            .any(|c| {
+                c.release.is_some()
+                    && !matches!(release_turned_off_by_config(ctx, &c.name), Ok(Some(_)))
+            })
 }
 
 /// Whether this run releases `crate_name`, the one answer every step after

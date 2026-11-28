@@ -3122,7 +3122,7 @@ fn change_detection_starts_a_suffixed_family_at_its_release_not_its_rc_in_every_
     let _cwd = anodizer_core::test_helpers::CwdGuard::new(repo.path()).unwrap();
     let log = StageLogger::new("test", Verbosity::Quiet);
     for ModeFixture { mode, config, .. } in suffixed_family_configs() {
-        let changed = detect_changed_crates(repo.path(), &config.crates, None, None, &log)
+        let changed = detect_changed_crates(repo.path(), &config.crates, None, None, None, &log)
             .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
         assert!(changed.is_empty(), "{mode}: {changed:?}");
     }
@@ -4005,10 +4005,13 @@ fn promote_make_latest_sent(
 /// refuses a shared bump below it, `check config` warns about it, the
 /// release of an older tag of the family is sent `make_latest: false`, and
 /// a promote of that tag flips it with `false`, whether the tag is held only
-/// by this clone, only by the remote, by both, by a clone with no remote or
-/// by a clone whose remote cannot be listed (with one warning saying so).
-/// A tag only an unreachable remote holds is seen by none, and a family with
-/// no newer tag is refused and warned by none and takes latest. In a
+/// by the remote, by both, by a clone with no remote or by a clone whose
+/// remote cannot be listed (with one warning saying so). A tag only this
+/// clone holds beside a listed remote is counted by none, since the remote's
+/// names decide: `check config` names it in its local-only warning, and the
+/// older tag takes latest. A tag only an unreachable remote holds is seen by
+/// none, and a family with no newer tag is refused and warned by none and
+/// takes latest. In a
 /// lockstep workspace of two families, of three, and in a `workspaces:`
 /// group sharing the version; the owner `core` skips its release so the
 /// `tools` family owns latest.
@@ -4043,9 +4046,12 @@ fn every_reader_gives_a_tag_family_one_newest_tag_wherever_it_is_held() {
         ("workspaces group", &group, &["core", "tools"], true),
     ];
     const REMOTE_ONLY: &str = " on the remote, which this clone has not fetched (git fetch --tags)";
-    const LOCAL_ONLY: &str = " in this clone only, not on the remote";
+    let local_only = "tag family 'tools-v{{ Version }}' holds tools-v0.3.0 in this clone only, \
+                      not on the remote; the remote's tags decide the shared version, so it is \
+                      not counted; if it was withdrawn on the remote, delete it here with git \
+                      tag -d tools-v0.3.0";
     let cases: [(NewestHeld, Option<&str>, bool); 7] = [
-        (NewestHeld::LocalOnly, Some(LOCAL_ONLY), false),
+        (NewestHeld::LocalOnly, None, false),
         (NewestHeld::RemoteOnly, Some(REMOTE_ONLY), false),
         (NewestHeld::Both, Some(""), false),
         (NewestHeld::NoRemote, Some(""), false),
@@ -4124,7 +4130,12 @@ fn every_reader_gives_a_tag_family_one_newest_tag_wherever_it_is_held() {
                 }
                 None => {
                     tagged.unwrap_or_else(|e| panic!("{what}: tag passes: {e:#}"));
-                    assert!(ahead.is_empty(), "{what}: {ahead:?}");
+                    let expected: &[&str] = if matches!(held, NewestHeld::LocalOnly) {
+                        &[local_only]
+                    } else {
+                        &[]
+                    };
+                    assert_eq!(ahead, expected, "{what}: check config");
                     assert_eq!(
                         release,
                         [

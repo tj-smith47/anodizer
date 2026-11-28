@@ -130,11 +130,19 @@ pub(crate) fn run_after_lanes(
 }
 
 /// [`run_after_lanes`] for a release run, which fires them once per release:
-/// on the leg that runs github-release, the leg the announce stage also
-/// runs from (`crate_scope::released_in_this_run`). A `--prepare` run, a
-/// `--publishers npm,pypi,cargo` leg and a `--skip=release` run deselect
-/// github-release and fire no after lane; the leg that publishes the GitHub
-/// release fires them once its publishers have finished.
+/// on the leg that publishes the GitHub release, the leg the announce stage
+/// also runs from (`crate_scope::released_in_this_run`). In a release split
+/// across legs that is before any publisher a later leg runs: anodizer's
+/// own workflow publishes npm, PyPI and crates.io on a leg after it.
+///
+/// A run whose own selection leaves github-release to another leg
+/// (`--prepare`, `--skip=release`, `--skip=github-release`, a `--publishers`
+/// list without it) fires no after lane while some crate it carries has a
+/// release that leg would publish
+/// (`crate_scope::another_leg_publishes_the_release`). When no crate the run
+/// carries would publish a GitHub release on any leg (no `release:` block,
+/// or a workspace `skip:` or `release.skip` that turns it off), there is no
+/// such leg, and the run fires them at its end.
 pub(crate) fn run_release_after_lanes(
     ctx: &mut Context,
     config: &Config,
@@ -142,8 +150,8 @@ pub(crate) fn run_release_after_lanes(
     dry_run: bool,
     log: &StageLogger,
 ) -> Result<()> {
-    if ctx.publisher_deselected("github-release") {
-        if !ctx.should_skip("after") && after_lanes_configured(config) {
+    if anodizer_core::crate_scope::another_leg_publishes_the_release(ctx, only) {
+        if !ctx.should_skip("after") && after_lanes_configured(ctx, config, only) {
             log.status(AFTER_LANES_SKIPPED);
         }
         return Ok(());
@@ -151,21 +159,23 @@ pub(crate) fn run_release_after_lanes(
     run_after_lanes(ctx, config, only, dry_run, log)
 }
 
-/// The line a release run that deselects github-release prints in place of
-/// its after lanes.
+/// The line a release run prints in place of its after lanes when it leaves
+/// the GitHub release to another leg.
 pub(crate) const AFTER_LANES_SKIPPED: &str =
     "skipped after hooks — this run does not run github-release; the run that does fires them";
 
-/// Whether the config holds any after hook, root or crate.
-fn after_lanes_configured(config: &Config) -> bool {
+/// Whether the run has an after hook to fire: a root one, or one of a crate
+/// the after lane would run for (the selected crates, narrowed to `only`).
+fn after_lanes_configured(ctx: &Context, config: &Config, only: Option<&[String]>) -> bool {
     let has = |b: Option<&anodizer_core::config::HooksConfig>| {
         b.and_then(|b| b.hooks.as_ref())
             .is_some_and(|h| !h.is_empty())
     };
     has(config.after.as_ref())
         || config
-            .crate_universe()
-            .iter()
+            .selected_crates(&ctx.options.selected_crates)
+            .into_iter()
+            .filter(|c| only.is_none_or(|names| names.iter().any(|n| n == &c.name)))
             .any(|c| has(c.after.as_ref()))
 }
 
@@ -469,6 +479,41 @@ mod tests {
             !out.exists(),
             "--skip=always must suppress the teardown lane on the failure path too"
         );
+    }
+
+    /// A run that leaves its after lanes to another leg prints the skip line
+    /// only for an after hook it would fire: the root block, or the block
+    /// of a crate it selected. Crate `b` has the release; crate `a` holds
+    /// the only after hook.
+    #[test]
+    fn the_after_lane_skip_line_names_only_a_hook_the_run_would_fire() {
+        let config: Config = serde_yaml_ng::from_str(
+            "project_name: p\ncrates:\n  - name: a\n    path: a\n    after:\n      hooks: [\"exit 3\"]\n  - name: b\n    path: b\n    release:\n      github: { owner: o, name: p }\n",
+        )
+        .unwrap();
+        for (selected, only, printed) in [
+            (vec![], None, true),
+            (vec!["b".to_string()], None, false),
+            (vec![], Some(vec!["b".to_string()]), false),
+        ] {
+            let mut ctx = Context::new(
+                config.clone(),
+                ContextOptions {
+                    publisher_allowlist: vec!["cargo".to_string()],
+                    selected_crates: selected.clone(),
+                    ..Default::default()
+                },
+            );
+            let (log, cap) =
+                StageLogger::with_capture("release", anodizer_core::log::Verbosity::Normal);
+            run_release_after_lanes(&mut ctx, &config, only.as_deref(), false, &log)
+                .expect("no after hook runs on a leg that leaves them to another");
+            let said = cap
+                .all_messages()
+                .iter()
+                .any(|(_, m)| m == AFTER_LANES_SKIPPED);
+            assert_eq!(said, printed, "--crate {selected:?}, only {only:?}");
+        }
     }
 
     /// A config with neither block is a no-op on both lanes.

@@ -27,7 +27,7 @@ pub(crate) use crate::git::{git_output_in, has_remote_in};
 
 pub use discover::{
     FamilyTag, RemoteTags, family_tag_versions_among, family_tag_versions_in,
-    find_family_tag_at_head_in, find_latest_tag_matching_in,
+    find_family_tag_at_head_in, find_latest_tag_matching_among_in, find_latest_tag_matching_in,
     find_latest_tag_matching_with_prefix_in, get_all_semver_tags_in, get_branch_semver_tags_in,
     list_remote_tag_names_in, list_tags_with_prefix,
 };

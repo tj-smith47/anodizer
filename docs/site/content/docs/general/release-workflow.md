@@ -85,7 +85,7 @@ anodizer release --prepare
 anodizer release --publish-only
 ```
 
-`--prepare` runs every artifact-producing stage (build / archive / nfpm / sbom / checksum / sign) and leaves them in `dist/`. It runs no custom publisher and closes no milestone: both write to an external system, so `--prepare` puts `publish` in the run's skip set (as `--skip=publish` and `--snapshot` do), and the run prints `skipped custom publishers — implied by --skip=publish` and `skipped milestone close — implied by --skip=publish`. `--publish-only` consumes that tree and runs the upload chain. The `before` hooks fire on the `--prepare` run, which builds; the `after` hooks fire once, on the `--publish-only` run, after every crate has published (see [Where each lane runs](@/docs/general/hooks.md#where-each-lane-runs)).
+`--prepare` runs every artifact-producing stage (build / archive / nfpm / sbom / checksum / sign) and leaves them in `dist/`. It runs no custom publisher and closes no milestone: both write to an external system, so `--prepare` puts `publish` in the run's skip set (as `--skip=publish` and `--snapshot` do), and the run prints `skipped custom publishers — implied by --skip=publish` and `skipped milestone close — implied by --skip=publish`. `--publish-only` consumes that tree and runs the upload chain. The `before` hooks fire on the `--prepare` run, which builds; the `after` hooks fire once, on the `--publish-only` run that publishes the GitHub release, after every crate that run publishes (see [Where each lane runs](@/docs/general/hooks.md#where-each-lane-runs)).
 
 The `--prepare-only` alias exists for scripts written for GoReleaser; it is a literal alias for `--prepare`.
 
@@ -110,6 +110,8 @@ every crate's `release.skip` is true, the run prints `skipped announce — no cr
 and sends no announcement, in every config mode (see [Announce](@/docs/announce/_index.md)).
 
 Announce runs from the leg that runs github-release; a leg that deselects github-release announces nothing and verify-release still verifies the release the other leg made.
+
+The `after` lanes fire on the leg that publishes the GitHub release. In a release split across legs, that is before any publisher a later leg runs: anodizer's own release workflow fires them on its publish job, before the job that publishes to npm, PyPI and crates.io.
 
 ## `publish` vs `continue`
 

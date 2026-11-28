@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "after": {
-      "description": "Hooks run after the release pipeline completes SUCCESSFULLY.\n\nA failed run never reaches them — route failure handling through `on_error:`, and teardown that must happen either way through `always:`.\n\nUse `--skip=after` to bypass — one token covers this block and every `crates[].after:` block.\n\n```yaml\nafter:\n  hooks:\n    - cmd: ./notify-release-succeeded.sh\n```",
+      "description": "Hooks run after the release pipeline completes SUCCESSFULLY, once per release, on the run that publishes the GitHub release. In a release split across legs that is before the publishers a later leg runs (a `--publishers npm,pypi,cargo` leg); when no crate has a GitHub release on any leg, every run fires them at its end.\n\nA failed run never reaches them — route failure handling through `on_error:`, and teardown that must happen either way through `always:`.\n\nUse `--skip=after` to bypass — one token covers this block and every `crates[].after:` block.\n\n```yaml\nafter:\n  hooks:\n    - cmd: ./notify-release-succeeded.sh\n```",
       "default": null,
       "anyOf": [
         {
@@ -4561,7 +4561,7 @@
       "type": "object",
       "properties": {
         "after": {
-          "description": "Hooks that run inside THIS crate's scope at the end of the release, after the crate's publish dispatch (and post-publish verification) completes. Per-crate counterpart of the top-level `after:` (which fires once around the whole release). Same per-crate firing semantics across all modes, template variables, and abort semantics as the per-crate `before:`.",
+          "description": "Hooks that run inside THIS crate's scope at the end of the release, after the crate's publish dispatch (and post-publish verification) completes, on the run that publishes the GitHub release (before the publishers a later leg of a split release runs). Per-crate counterpart of the top-level `after:` (which fires once around the whole release). Same per-crate firing semantics across all modes, template variables, and abort semantics as the per-crate `before:`.",
           "default": null,
           "anyOf": [
             {

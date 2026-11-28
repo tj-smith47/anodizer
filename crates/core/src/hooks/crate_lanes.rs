@@ -13,8 +13,8 @@ pub enum CrateLifecycleKind {
     /// `crates[].before`: fires where the root `before:` lane fires, after
     /// the version and tag are anchored and before the build.
     Before,
-    /// `crates[].after`: fires where the root `after:` lane fires, after
-    /// the publish.
+    /// `crates[].after`: fires where the root `after:` lane fires, on the
+    /// run that publishes the GitHub release, after that run's publishers.
     After,
 }
 

@@ -49,6 +49,7 @@ pub(crate) fn compute_per_crate_tags(
         &all_known,
         anodizer_config.git.as_ref(),
         anodizer_config.monorepo_tag_prefix(),
+        remote_tags.names(),
         log,
     )?;
 
@@ -163,6 +164,7 @@ pub(crate) fn compute_per_crate_tags(
                 git_config,
                 remote: remote_tags,
             },
+            log,
         )?;
 
         // Build per-crate tags and version updates.

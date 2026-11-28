@@ -187,11 +187,8 @@ pub(crate) fn plan_next_version(
     // The remote decides which previous tags count, as it does for
     // `anodizer tag`: a tag deleted there for a re-cut can survive in this
     // clone and would plan the version after the one the remote will cut.
-    let remote = opts
-        .push_remote
-        .as_deref()
-        .unwrap_or(super::DEFAULT_PUSH_REMOTE);
-    let remote_tags = git::RemoteTags::read(&root, remote);
+    let remote = super::push_remote(opts.push_remote.as_deref(), &root, &config);
+    let remote_tags = git::RemoteTags::read(&root, &remote);
     if let Some(warning) = remote_tags.unreadable_warning() {
         log.verbose(&warning);
     }
@@ -302,6 +299,7 @@ pub(crate) fn plan_next_version(
                 git_config: config.git.as_ref(),
                 remote: &remote_tags,
             },
+            log,
         )?;
     }
     let skipped = match plan {

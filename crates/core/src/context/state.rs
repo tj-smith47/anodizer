@@ -183,14 +183,19 @@ impl Context {
         self.run_record_priors.borrow_mut().insert(path, earlier);
     }
 
-    /// What the project's `origin` remote holds of the tags, listed on the
-    /// first call and kept for the run, so a tag family's newest tag is read
-    /// from one listing. A remote that cannot be listed warns once, under
-    /// `stage`'s logger.
+    /// What the remote the project releases from holds of the tags
+    /// ([`crate::git::release_remote_in`], the remote `anodizer tag` plans
+    /// from), listed on the first call and kept for the run, so a tag
+    /// family's newest tag is read from one listing. A remote that cannot be
+    /// listed warns once, under `stage`'s logger.
     pub fn remote_tags(&self, stage: &'static str) -> std::sync::Arc<crate::git::RemoteTags> {
         self.remote_tags
             .get_or_init(|| {
-                let remote = crate::git::RemoteTags::read(&self.project_dir(), "origin");
+                let dir = self.project_dir();
+                let remote = crate::git::RemoteTags::read(
+                    &dir,
+                    &crate::git::release_remote_in(&dir, &self.config),
+                );
                 if let Some(warning) = remote.unreadable_warning() {
                     self.logger(stage).warn(&warning);
                 }

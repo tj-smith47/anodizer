@@ -344,3 +344,50 @@ pub(crate) fn detect_owner_repo_in(cwd: &Path) -> Result<(String, String)> {
         )
     })
 }
+
+/// The remote a repository releases from, which every reader of a tag
+/// family's newest tag lists and `anodizer tag` pushes to and plans from
+/// unless `--push-remote` names another: the remote whose URL names the
+/// repository the release goes to (the `github`, `gitlab` or `gitea` block of
+/// the release owner crate's `release:`, else of the top-level `release:`),
+/// `origin` first when several do. `origin` when the config names no
+/// repository there (the release then infers it from `origin`) or no remote
+/// names it.
+pub fn release_remote_in(cwd: &Path, config: &crate::config::Config) -> String {
+    const ORIGIN: &str = "origin";
+    let owner = config.release_owner_crate_name();
+    let named = config
+        .repository_universe()
+        .into_iter()
+        .find(|c| c.name == owner)
+        .and_then(|c| c.release.as_ref())
+        .or(config.release.as_ref())
+        .and_then(|r| {
+            [&r.github, &r.gitlab, &r.gitea]
+                .into_iter()
+                .flatten()
+                .next()
+        })
+        .filter(|repo| !repo.owner.is_empty() && !repo.name.is_empty());
+    let Some(repo) = named else {
+        return ORIGIN.to_string();
+    };
+    let mut remotes = remote_names_in(cwd);
+    remotes.sort_by_key(|r| r != ORIGIN);
+    remotes
+        .into_iter()
+        .find(|remote| {
+            // The URL as written and as git expands it (`url.<base>.insteadOf`)
+            // both name the repository; either one matching is enough.
+            let key = format!("remote.{remote}.url");
+            [
+                git_output_in(cwd, &["config", "--get", &key]),
+                git_output_in(cwd, &["remote", "get-url", remote]),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|url| parse_remote_owner_repo(&url))
+            .any(|(o, n)| o.eq_ignore_ascii_case(&repo.owner) && n.eq_ignore_ascii_case(&repo.name))
+        })
+        .unwrap_or_else(|| ORIGIN.to_string())
+}

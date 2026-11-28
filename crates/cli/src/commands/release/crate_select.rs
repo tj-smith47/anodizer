@@ -23,6 +23,7 @@ pub(crate) fn resolve_selected_crates(
                 all_known_crates,
                 config.git.as_ref(),
                 config.monorepo_tag_prefix(),
+                None,
                 log,
             )?
         }
@@ -202,15 +203,26 @@ pub(crate) fn compute_skip_stages(
     }
     skip_stages
 }
-/// Detect which crates have changes since their last tag.
+
+/// Detect which crates have changes since their last tag, read among
+/// `remote`'s tag names when given (the names a listed remote holds, as the
+/// bump base is read), else among every tag of the checkout.
 pub(crate) fn detect_changed_crates_pub(
     workspace_root: &Path,
     crates: &[CrateConfig],
     git_config: Option<&anodizer_core::config::GitConfig>,
     monorepo_prefix: Option<&str>,
+    remote: Option<&std::collections::HashSet<String>>,
     log: &StageLogger,
 ) -> Result<Vec<String>> {
-    detect_changed_crates(workspace_root, crates, git_config, monorepo_prefix, log)
+    detect_changed_crates(
+        workspace_root,
+        crates,
+        git_config,
+        monorepo_prefix,
+        remote,
+        log,
+    )
 }
 
 pub(crate) fn detect_changed_crates(
@@ -218,6 +230,7 @@ pub(crate) fn detect_changed_crates(
     crates: &[CrateConfig],
     git_config: Option<&anodizer_core::config::GitConfig>,
     monorepo_prefix: Option<&str>,
+    remote: Option<&std::collections::HashSet<String>>,
     log: &StageLogger,
 ) -> Result<Vec<String>> {
     // Log when ignore_tags/ignore_tag_prefixes contain template expressions
@@ -244,12 +257,12 @@ pub(crate) fn detect_changed_crates(
 
     for c in crates {
         let template = c.tag_family_template();
-        let latest_tag = git::find_latest_tag_matching_with_prefix_in(
+        let latest_tag = git::find_latest_tag_matching_among_in(
             workspace_root,
             &template,
             git_config,
-            None,
             monorepo_prefix,
+            remote,
         )?;
         match &latest_tag {
             None => {

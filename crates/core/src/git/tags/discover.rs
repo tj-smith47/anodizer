@@ -77,6 +77,32 @@ pub fn find_latest_tag_matching_with_prefix_in(
             template_vars,
             monorepo_prefix,
             sibling_templates: &[],
+            among: None,
+        },
+        None,
+    )
+}
+
+/// [`find_latest_tag_matching_with_prefix_in`] among `among` only, when
+/// given: the tag names a listed remote holds
+/// ([`RemoteTags::names`]), so a tag withdrawn there for a re-cut, which
+/// this clone still holds, is not the family's newest.
+pub fn find_latest_tag_matching_among_in(
+    cwd: &Path,
+    tag_template: &str,
+    git_config: Option<&GitConfig>,
+    monorepo_prefix: Option<&str>,
+    among: Option<&std::collections::HashSet<String>>,
+) -> Result<Option<String>> {
+    newest_family_tag_in(
+        cwd,
+        &FamilyTagQuery {
+            tag_template,
+            git_config,
+            template_vars: None,
+            monorepo_prefix,
+            sibling_templates: &[],
+            among,
         },
         None,
     )
@@ -106,6 +132,7 @@ pub fn find_family_tag_at_head_in(
             template_vars,
             monorepo_prefix,
             sibling_templates,
+            among: None,
         },
         Some("HEAD"),
     )
@@ -118,6 +145,8 @@ struct FamilyTagQuery<'a> {
     template_vars: Option<&'a TemplateVars>,
     monorepo_prefix: Option<&'a str>,
     sibling_templates: &'a [String],
+    /// Only these tags count, when given: the names a listed remote holds.
+    among: Option<&'a std::collections::HashSet<String>>,
 }
 
 /// The newest tag of a family among every tag, or among the tags of the
@@ -133,6 +162,7 @@ fn newest_family_tag_in(
         template_vars,
         monorepo_prefix,
         sibling_templates,
+        among,
     } = *q;
     let matcher = TagTemplateMatcher::new(tag_template, monorepo_prefix)?;
 
@@ -200,6 +230,9 @@ fn newest_family_tag_in(
         false,
         Some(&matcher),
     );
+    if let Some(names) = among {
+        matching.retain(|(_, t)| names.contains(t));
+    }
     if !sibling_templates.is_empty() {
         matching.retain(|(_, t)| {
             super::family::tag_in_family_excluding_siblings(
@@ -444,6 +477,17 @@ pub struct FamilyTag {
     pub pushed: Option<bool>,
 }
 
+impl FamilyTag {
+    /// Whether the tag counts toward its family's newest tag: the remote
+    /// holds it, or the remote was not listed. Beside a listed remote the
+    /// remote's names decide, as they decide the tag a bump starts from: a
+    /// tag only this clone holds was withdrawn there for a re-cut, or never
+    /// pushed.
+    pub fn counts(&self) -> bool {
+        self.pushed != Some(false)
+    }
+}
+
 /// Every tag of the family `tag_template` creates in the repository at
 /// `cwd`: this clone's tags and, when `remote` was listed, the remote's,
 /// read by [`family_tag_versions_among`].
@@ -468,8 +512,10 @@ pub fn family_tag_versions_in(
 /// taken together, each tag once, read by the membership test
 /// [`family_tag_version`](super::family::family_tag_version) applies (the tags
 /// of any narrower family in `sibling_templates`, nightly tags and tags whose
-/// version text is not a version are left out). A tag only this clone holds
-/// counts (the operator made it), and so does one only the remote holds.
+/// version text is not a version are left out). A tag only the remote holds
+/// is listed with `fetched: false`, and one only this clone holds with
+/// `pushed: Some(false)`; [`FamilyTag::counts`] says which of them a
+/// family's newest tag is read from.
 pub fn family_tag_versions_among<'a>(
     local: impl IntoIterator<Item = &'a str>,
     remote: Option<&'a std::collections::HashSet<String>>,

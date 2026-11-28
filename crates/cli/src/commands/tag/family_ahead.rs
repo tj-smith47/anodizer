@@ -18,19 +18,50 @@ impl TagReads<'_> {
     /// The highest version tag of the family `prefix` names, prereleases
     /// included, whatever `git.tag_sort` and `tag_context` say, read by the
     /// one reader of a family's tags ([`git::family_tag_versions_in`]): this
-    /// clone's tags and the remote's together. `siblings` are the templates
-    /// of the other families beside it.
+    /// clone's tags and the remote's together, the remote's names deciding
+    /// when it was listed ([`git::FamilyTag::counts`]). `siblings` are the
+    /// templates of the other families beside it.
     pub(crate) fn newest_of_family(
         &self,
         prefix: &str,
         siblings: &[String],
-    ) -> Result<Option<git::FamilyTag>> {
+    ) -> Result<FamilyNewest> {
         let template = git::prefix_tag_template(prefix);
-        Ok(
+        let newest = |tags: Vec<git::FamilyTag>| {
+            tags.into_iter()
+                .max_by(|a, b| git::cmp_tag_versions((&a.version, &a.tag), (&b.version, &b.tag)))
+        };
+        let (counted, local_only): (Vec<_>, Vec<_>) =
             git::family_tag_versions_in(self.root, self.remote, &template, None, siblings)?
                 .into_iter()
-                .max_by(|a, b| git::cmp_tag_versions((&a.version, &a.tag), (&b.version, &b.tag))),
-        )
+                .partition(git::FamilyTag::counts);
+        Ok(FamilyNewest {
+            template,
+            counted: newest(counted),
+            local_only: newest(local_only),
+        })
+    }
+}
+
+/// A family's newest tag ([`TagReads::newest_of_family`]): the one that
+/// counts, and the highest tag only this clone holds beside a listed remote.
+pub(crate) struct FamilyNewest {
+    template: String,
+    pub(crate) counted: Option<git::FamilyTag>,
+    local_only: Option<git::FamilyTag>,
+}
+
+impl FamilyNewest {
+    /// The warning for a tag only this clone holds at or above `version`,
+    /// which the remote's names leave out of the family's newest tag.
+    pub(crate) fn local_only_warning(&self, version: &git::SemVer) -> Option<String> {
+        let tag = self.local_only.as_ref().filter(|t| t.version >= *version)?;
+        Some(format!(
+            "tag family '{}' holds {} in this clone only, not on the remote; the remote's tags \
+             decide the shared version, so it is not counted; if it was withdrawn on the remote, \
+             delete it here with git tag -d {}",
+            self.template, tag.tag, tag.tag
+        ))
     }
 }
 
@@ -59,10 +90,12 @@ fn other_templates(prefixes: &[String], prefix: &str) -> Vec<String> {
 ///
 /// A sibling family whose highest tag ([`TagReads::newest_of_family`])
 /// already carries `new_version` or a higher one is refused before any file
-/// is written: the shared version was planned from the first family's tags,
+/// is written (a tag only this clone holds beside a listed remote is named
+/// in a warning on `log` and not refused, as the remote's names decide): the shared version was planned from the first family's tags,
 /// and cutting the sibling at that version would put its newest tag below
 /// one it already holds. An explicit `--version` ([`VersionFlag::Given`]) is
 /// a hotfix or re-cut the operator asked for by number and is not refused.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn lockstep_tags_to_cut(
     new_tag: &str,
     old_tag: &str,
@@ -71,6 +104,7 @@ pub(crate) fn lockstep_tags_to_cut(
     sibling_prefixes: &[String],
     version: VersionFlag,
     reads: TagReads<'_>,
+    log: &StageLogger,
 ) -> Result<Vec<(String, Option<String>)>> {
     let mut tags = vec![(
         new_tag.to_string(),
@@ -86,14 +120,20 @@ pub(crate) fn lockstep_tags_to_cut(
             custom_tag: None,
             ..base.clone()
         };
-        if version != VersionFlag::Given
-            && let Some(newest) =
-                reads.newest_of_family(prefix, &other_templates(&families, prefix))?
-            && newest.version >= planned
-        {
-            return Err(
-                FamilyAhead(family_ahead_message(new_version, prefix, &newest, version)).into(),
-            );
+        if version != VersionFlag::Given {
+            let newest = reads.newest_of_family(prefix, &other_templates(&families, prefix))?;
+            if let Some(counted) = newest.counted.as_ref().filter(|t| t.version >= planned) {
+                return Err(FamilyAhead(family_ahead_message(
+                    new_version,
+                    prefix,
+                    counted,
+                    version,
+                ))
+                .into());
+            }
+            if let Some(warning) = newest.local_only_warning(&planned) {
+                log.warn(&warning);
+            }
         }
         tags.push((
             format!("{prefix}{new_version}"),
@@ -149,14 +189,16 @@ pub(crate) fn family_ahead_message(
     )
 }
 
-/// Where a family's newest tag is held, when that is not both this clone and
-/// the remote: a tag only the remote holds is named with the fetch that
-/// brings it.
+/// Where a family's newest tag is held, when that is not this clone: a tag
+/// only the remote holds is named with the fetch that brings it. A tag only
+/// this clone holds beside a listed remote does not count
+/// ([`git::FamilyTag::counts`]) and is named by
+/// [`FamilyNewest::local_only_warning`].
 fn where_held(newest: &git::FamilyTag) -> &'static str {
-    match (newest.fetched, newest.pushed) {
-        (false, _) => " on the remote, which this clone has not fetched (git fetch --tags)",
-        (true, Some(false)) => " in this clone only, not on the remote",
-        (true, _) => "",
+    if newest.fetched {
+        ""
+    } else {
+        " on the remote, which this clone has not fetched (git fetch --tags)"
     }
 }
 
@@ -205,7 +247,7 @@ pub(crate) fn families_ahead_warnings(config: &Config, root: &Path) -> Vec<Strin
     if families.is_empty() {
         return Vec::new();
     }
-    let remote = git::RemoteTags::read(root, super::DEFAULT_PUSH_REMOTE);
+    let remote = git::RemoteTags::read(root, &git::release_remote_in(root, config));
     let reads = TagReads {
         root,
         git_config: config.git.as_ref(),
@@ -227,10 +269,12 @@ pub(crate) fn families_ahead_warnings(config: &Config, root: &Path) -> Vec<Strin
             continue;
         };
         for prefix in &prefixes[1..] {
-            if let Some(newest) = reads
-                .newest_of_family(prefix, &other_templates(prefixes, prefix))
-                .ok()
-                .flatten()
+            let Ok(family) = reads.newest_of_family(prefix, &other_templates(prefixes, prefix))
+            else {
+                continue;
+            };
+            warnings.extend(family.local_only_warning(&start));
+            if let Some(newest) = family.counted.as_ref()
                 && newest.version > start
             {
                 warnings.push(format!(
@@ -238,7 +282,7 @@ pub(crate) fn families_ahead_warnings(config: &Config, root: &Path) -> Vec<Strin
                      `anodizer tag` refuses a shared bump that does not pass it; {}",
                     git::prefix_tag_template(prefix),
                     newest.tag,
-                    where_held(&newest),
+                    where_held(newest),
                     start.normalized_version_string(),
                     past_newest_remedy(&newest.version, version),
                 ));

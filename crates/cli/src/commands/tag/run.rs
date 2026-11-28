@@ -95,14 +95,13 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         None => None,
     };
 
-    // Push controls shared by every tagging path. `remote` defaults to origin;
     // `effective_push` per-path resolution is computed at each call site so the
     // per-crate path can carry its own (true) default.
-    let remote = opts
-        .push_remote
-        .as_deref()
-        .unwrap_or(super::DEFAULT_PUSH_REMOTE)
-        .to_string();
+    let remote = super::push_remote(
+        opts.push_remote.as_deref(),
+        &workspace_root_path,
+        &loaded_config,
+    );
     let config_push = tag_config.push;
     // Signed-tag selection is workspace-global: resolved once here and threaded
     // to every tag-creation call site (single/lockstep closure, github-api
@@ -751,6 +750,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         &sibling_prefixes,
         version_flag,
         reads,
+        &log,
     )?;
 
     if let (Some(name), Some(path), Some((inherited, siblings))) = (

@@ -225,7 +225,8 @@ pub struct CrateConfig {
     pub before: Option<HooksConfig>,
     /// Hooks that run inside THIS crate's scope at the end of the release,
     /// after the crate's publish dispatch (and post-publish verification)
-    /// completes. Per-crate counterpart of the top-level `after:` (which fires
+    /// completes, on the run that publishes the GitHub release (before the
+    /// publishers a later leg of a split release runs). Per-crate counterpart of the top-level `after:` (which fires
     /// once around the whole release). Same per-crate firing semantics across
     /// all modes, template variables, and abort semantics as the per-crate
     /// `before:`.

@@ -9118,3 +9118,112 @@ fn a_github_remote_is_told_by_its_host_in_every_spelling() {
         assert_eq!(parse_github_remote(url), None, "not github: {url}");
     }
 }
+
+/// The remote a repository releases from is the one whose URL names the
+/// repository the release publishes to (as written or as `insteadOf`
+/// expands it), `origin` first when both name it, and `origin` when the
+/// config names no repository or no remote names it.
+#[test]
+fn the_release_remote_is_the_remote_naming_the_release_repository() {
+    use crate::config::Config;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path();
+    init_repo_with_tags(dir, &[]);
+    let git = |args: &[&str]| {
+        let out = crate::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = std::process::Command::new("git");
+                cmd.args(args).current_dir(dir);
+                cmd
+            },
+            "git",
+        );
+        assert!(out.status.success(), "git {args:?}");
+    };
+    let releasing_to = |owner: &str, name: &str| {
+        serde_yaml_ng::from_str::<Config>(&format!(
+            "project_name: p\nrelease:\n  github: {{ owner: \"{owner}\", name: \"{name}\" }}\n"
+        ))
+        .unwrap()
+    };
+    let config = releasing_to("o", "proj");
+    assert_eq!(
+        super::release_remote_in(dir, &config),
+        "origin",
+        "no remote"
+    );
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/me/proj-fork.git",
+    ]);
+    git(&["remote", "add", "upstream", "git@github.com:O/Proj.git"]);
+    assert_eq!(super::release_remote_in(dir, &config), "upstream");
+    assert_eq!(
+        super::release_remote_in(dir, &Config::default()),
+        "origin",
+        "no repository named"
+    );
+    assert_eq!(
+        super::release_remote_in(dir, &releasing_to("", "proj")),
+        "origin",
+        "owner left to the origin inference"
+    );
+    assert_eq!(
+        super::release_remote_in(dir, &releasing_to("x", "y")),
+        "origin",
+        "no remote names it"
+    );
+    git(&["remote", "add", "mirror", "gh:o/proj"]);
+    git(&["config", "url.https://github.com/.insteadOf", "gh:"]);
+    git(&["remote", "remove", "upstream"]);
+    assert_eq!(
+        super::release_remote_in(dir, &config),
+        "mirror",
+        "an insteadOf spelling"
+    );
+    git(&["remote", "set-url", "origin", "https://github.com/o/proj"]);
+    assert_eq!(
+        super::release_remote_in(dir, &config),
+        "origin",
+        "origin first"
+    );
+}
+
+/// Every production function that lists a remote's tags to read a tag
+/// family's newest tag names the remote through the one resolver
+/// ([`super::release_remote_in`], or `anodizer tag`'s `push_remote`, which
+/// defers to it unless `--push-remote` is given), so `tag`, `check config`,
+/// preflight and the release's make_latest and promote list one remote.
+#[test]
+fn every_remote_tag_listing_names_its_remote_through_the_release_remote_resolver() {
+    use crate::test_helpers::test_sources::{production_corpus, without_comments};
+    let mut listers = Vec::new();
+    for source in production_corpus() {
+        if source.path.ends_with("git/tags/discover.rs") {
+            continue;
+        }
+        let path = &source.path;
+        for body in source.bodies.iter().map(|b| without_comments(b)) {
+            let lists = ["RemoteTags::read(", "list_remote_tag_names_in("]
+                .iter()
+                .any(|call| body.contains(call));
+            if !lists {
+                continue;
+            }
+            let name = body.lines().next().unwrap_or_default().trim().to_string();
+            listers.push(name.clone());
+            assert!(
+                body.contains("release_remote_in(") || body.contains("push_remote("),
+                "{} `{name}` lists a remote's tags without naming the remote through \
+                 release_remote_in or push_remote",
+                path.display()
+            );
+        }
+    }
+    assert!(
+        listers.len() >= 5,
+        "the scan found the listings it holds: {listers:#?}"
+    );
+}

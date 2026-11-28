@@ -73,7 +73,7 @@ pub use mailmap::canonical_author_email_in;
 // owner/name duplication to funnel.
 pub use remote::{
     detect_origin_remote_host_in, detect_remote_web_base_in, has_remote_in, parse_remote_web_base,
-    remote_host, remote_identity, remote_names_in,
+    release_remote_in, remote_host, remote_identity, remote_names_in,
 };
 pub use semver::{
     SemVer, cmp_tag_versions, normalized_version, parse_semver, parse_semver_tag, split_tag_family,
@@ -92,14 +92,14 @@ pub use tags::{
     create_and_push_tag_in, create_tag_local_only, delete_local_tag_in, delete_remote_tag_in,
     excluded_sibling_prefixes, extract_tag_prefix, family_tag_version, family_tag_versions_among,
     family_tag_versions_in, filter_ignored_tags, find_family_tag_at_head_in,
-    find_latest_tag_matching_in, find_latest_tag_matching_with_prefix_in, find_previous_tag_in,
-    find_previous_tag_in_family_in, find_previous_tag_with_prefix_in, get_all_semver_tags_in,
-    get_branch_semver_tags_in, get_first_commit_in, get_tags_at_head_in, get_tags_at_sha_in,
-    has_version_placeholder, head_is_at_tag, is_nightly_tag, list_remote_tag_names_in,
-    list_tags_with_prefix, per_crate_tag_prefix, prefix_tag_template,
-    push_branch_and_tags_atomic_in, render_ignore_patterns, strip_monorepo_prefix, tag_family_glob,
-    tag_family_prefix, tag_in_family, tag_in_family_excluding_siblings, tag_points_at_head_in,
-    tag_position_in,
+    find_latest_tag_matching_among_in, find_latest_tag_matching_in,
+    find_latest_tag_matching_with_prefix_in, find_previous_tag_in, find_previous_tag_in_family_in,
+    find_previous_tag_with_prefix_in, get_all_semver_tags_in, get_branch_semver_tags_in,
+    get_first_commit_in, get_tags_at_head_in, get_tags_at_sha_in, has_version_placeholder,
+    head_is_at_tag, is_nightly_tag, list_remote_tag_names_in, list_tags_with_prefix,
+    per_crate_tag_prefix, prefix_tag_template, push_branch_and_tags_atomic_in,
+    render_ignore_patterns, strip_monorepo_prefix, tag_family_glob, tag_family_prefix,
+    tag_in_family, tag_in_family_excluding_siblings, tag_points_at_head_in, tag_position_in,
 };
 pub use tree_guard::{
     EditState, ForeignEdit, PutBack, TreeGuard, edits_the_run_did_not_make, planning,

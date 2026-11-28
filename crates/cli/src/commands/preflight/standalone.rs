@@ -144,7 +144,7 @@ fn seed_planned_version(
 /// remote holding none has no last release to reach, and a listing that
 /// fails is treated as hiding one — the plan is refused rather than guessed.
 /// The remote consulted is the push remote `anodizer tag` plans from
-/// ([`crate::commands::tag::DEFAULT_PUSH_REMOTE`]); a checkout without it is
+/// ([`anodizer_core::git::release_remote_in`]); a checkout without it is
 /// asked of every remote it has, and one with no remote at all cannot be
 /// asked, so it is refused the same way.
 fn shallow_history_hides_a_tag(
@@ -157,9 +157,9 @@ fn shallow_history_hides_a_tag(
         Ok(TagPosition::AtHead | TagPosition::AncestorOfHead) => false,
         Ok(TagPosition::UnrelatedToHead) | Err(_) => true,
         Ok(TagPosition::Missing) => {
-            let push_remote = crate::commands::tag::DEFAULT_PUSH_REMOTE;
-            let remotes = if anodizer_core::git::has_remote_in(root, push_remote) {
-                vec![push_remote.to_string()]
+            let push_remote = anodizer_core::git::release_remote_in(root, config);
+            let remotes = if anodizer_core::git::has_remote_in(root, &push_remote) {
+                vec![push_remote]
             } else {
                 anodizer_core::git::remote_names_in(root)
             };

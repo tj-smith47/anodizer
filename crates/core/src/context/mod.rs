@@ -148,7 +148,7 @@ pub struct Context {
     run_record_priors: std::cell::RefCell<HashMap<PathBuf, Option<PublishReport>>>,
     /// The run record paths whose write this run announced.
     run_record_announced: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
-    /// What the `origin` remote holds of the tags, listed once per run by
+    /// What the release remote holds of the tags, listed once per run by
     /// [`Context::remote_tags`].
     remote_tags: std::cell::OnceCell<std::sync::Arc<crate::git::RemoteTags>>,
     /// SOURCE_DATE_EPOCH seed + non-determinism allow-list state for the

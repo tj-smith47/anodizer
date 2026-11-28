@@ -38,7 +38,7 @@ Reaching the remote is always an explicit opt-in:
 | `--push` | Push the bump commit (branch HEAD) atomically with the tag |
 | `--no-push` | Push nothing — the explicit, redundant form of the default (the tags and bump commit stay local) |
 | `--push-tags-only` | Push the tags but not the bump commit — the deferred-branch CI pattern: the pipeline is triggered by the tag, and the branch is fast-forwarded onto the bump commit only after publish succeeds. The branch **must** be advanced separately or the tag permanently references a commit missing from every branch |
-| `--push-remote <name>` | Push to `<name>` instead of `origin` |
+| `--push-remote <name>` | Plan from and push to `<name>` instead of the release remote (the remote whose URL names the repository `release:` publishes to, else `origin`; see [Monorepo](@/docs/advanced/monorepo.md)) |
 | `--push-dry-run` | Create the tag + bump commit locally, but only **print** the `git push` commands `--push` would run instead of executing them |
 | `--changelog` | Refresh `CHANGELOG.md` as part of this tag — opt-in; requires a `changelog:` config block |
 
@@ -512,7 +512,9 @@ lockstep, `--crate`, and per-crate auto-dispatch — is fully **local** by
 default: a bare `anodizer tag` creates the tags and bump commit in your clone
 and pushes nothing. Pass `--push` (or set `tag.push: true`) to push the bump
 commit and every tag atomically, or `--push-tags-only` for the deferred-branch
-CI pattern. Use `--push-remote <name>` to target a remote other than `origin`.
+CI pattern. Tags push to the release remote: the remote whose URL names the
+repository `release:` publishes to, else `origin`. Use `--push-remote <name>`
+to target another remote.
 
 ### `[skip ci]` on the bump commit (`skip_ci_on_bump`)
 

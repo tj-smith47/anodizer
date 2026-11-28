@@ -1423,3 +1423,35 @@ fn a_workspace_publisher_skip_asks_for_no_credential_for_its_crates_in_every_con
         }
     }
 }
+
+/// A tag behind HEAD that the release remote does not hold was deleted
+/// there for a re-cut, or never pushed: the version is not released, so the
+/// sweep applies. Once the remote holds the tag, the sweep is skipped as
+/// for any released tag HEAD has advanced past.
+#[test]
+fn reconcile_sweep_applies_to_a_tag_the_remote_does_not_hold() {
+    use anodizer_core::test_helpers::git_test_ok;
+    let Some(repo) = repo_with_tag("v0.2.0", 1) else {
+        eprintln!("skipping: git unusable on this host");
+        return;
+    };
+    let remote = tempfile::tempdir().unwrap();
+    git_test_ok(remote.path(), &["init", "-q", "--bare"]);
+    let dir = repo.path();
+    git_test_ok(
+        dir,
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    git_test_ok(dir, &["push", "-q", "origin", "HEAD:refs/heads/master"]);
+    let sweep = sweep_for("v0.2.0", dir);
+    assert!(
+        matches!(sweep, ReconcileSweep::Applies),
+        "withdrawn on the remote: {sweep:?}"
+    );
+    git_test_ok(dir, &["push", "-q", "origin", "v0.2.0"]);
+    let sweep = sweep_for("v0.2.0", dir);
+    assert!(
+        matches!(sweep, ReconcileSweep::Stale { .. }),
+        "held on the remote: {sweep:?}"
+    );
+}

@@ -76,10 +76,35 @@ fn package(dir: &Path, name: &str, version: &str) {
     std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
 }
 
+/// How [`repo_laid_out`] declares the crates and their GitHub releases.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Layout {
+    /// A top-level `crates:` list with no `release:` block.
+    NoRelease,
+    /// A top-level `crates:` list, each crate with a `release:` block.
+    Release,
+    /// Each crate in a `workspaces:` group of its own (`wa` holds `a`, `wb`
+    /// holds `b`), each with a `release:` block; `wa` lists `release` in its
+    /// `skip:`.
+    WorkspaceSkipsRelease,
+}
+
+/// [`repo_laid_out`] with crates that have no GitHub release.
+fn repo(mode: Mode, dir: &Path, log: &Path, failing_after: Option<&str>, extra: &str) {
+    repo_laid_out(mode, dir, log, failing_after, extra, Layout::NoRelease);
+}
+
 /// A repository laid out as `mode`, tagged at HEAD, whose root and crate
 /// lanes append to `log`. `failing_after` names a crate whose `after` lane
 /// fails after its line is written; `extra` is appended to the config.
-fn repo(mode: Mode, dir: &Path, log: &Path, failing_after: Option<&str>, extra: &str) {
+fn repo_laid_out(
+    mode: Mode,
+    dir: &Path,
+    log: &Path,
+    failing_after: Option<&str>,
+    extra: &str,
+    layout: Layout,
+) {
     std::fs::create_dir_all(dir).unwrap();
     let workspace = match mode {
         Mode::Single => {
@@ -109,9 +134,14 @@ fn repo(mode: Mode, dir: &Path, log: &Path, failing_after: Option<&str>, extra: 
     let host = host_triple();
     let shell = HookShell::on_this_host();
     let mut yaml = format!(
-        "project_name: lanes\nbefore:\n  hooks: [{}]\nafter:\n  hooks: [{}]\ncrates:\n",
+        "project_name: lanes\nbefore:\n  hooks: [{}]\nafter:\n  hooks: [{}]\n{}",
         lane_hook("root-before", log),
-        lane_hook("root-after", log)
+        lane_hook("root-after", log),
+        if layout == Layout::WorkspaceSkipsRelease {
+            "workspaces:\n"
+        } else {
+            "crates:\n"
+        }
     );
     for name in mode.crates() {
         let path = if mode == Mode::Single {
@@ -128,10 +158,29 @@ fn repo(mode: Mode, dir: &Path, log: &Path, failing_after: Option<&str>, extra: 
         if failing_after == Some(*name) {
             after = format!("{after}, {}", yaml_quoted(&shell.fail("")));
         }
-        yaml.push_str(&format!(
-            "  - name: {name}\n    path: {path}\n    tag_template: \"{tag_template}\"\n    builds:\n      - id: {name}\n        binary: lane-{name}\n        targets: [\"{host}\"]\n    archives:\n      - id: {name}\n    before:\n      hooks: [{}]\n    after:\n      hooks: [{after}]\n",
+        let release = if layout == Layout::NoRelease {
+            String::new()
+        } else {
+            "  release:\n    github: { owner: o, name: lanes }\n".to_string()
+        };
+        let entry = format!(
+            "- name: {name}\n  path: {path}\n  tag_template: \"{tag_template}\"\n  builds:\n    - id: {name}\n      binary: lane-{name}\n      targets: [\"{host}\"]\n  archives:\n    - id: {name}\n  before:\n    hooks: [{}]\n  after:\n    hooks: [{after}]\n{release}",
             lane_hook("crate-before", log),
-        ));
+        );
+        let indent = if layout == Layout::WorkspaceSkipsRelease {
+            let skip = if *name == "a" {
+                "    skip: [release]\n"
+            } else {
+                ""
+            };
+            yaml.push_str(&format!("  - name: w{name}\n{skip}    crates:\n"));
+            "      "
+        } else {
+            "  "
+        };
+        for line in entry.lines() {
+            yaml.push_str(&format!("{indent}{line}\n"));
+        }
     }
     yaml.push_str(extra);
     std::fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
@@ -260,13 +309,43 @@ fn tools_present() -> bool {
     true
 }
 
-/// The CI flow: `check determinism --preserve-dist` fires the before lanes
-/// once per rebuild and no after lane; the publish leg that runs
-/// github-release fires each after lane once, in crate order, and a second
-/// run of it on the same dist passes; the leg that runs only the hosted
-/// publishers fires none and says so.
+/// The after lanes a dry run previews, in the order it previews them.
+fn previewed_after_lanes(out: &str) -> Vec<String> {
+    out.lines()
+        .filter(|l| l.contains("(dry-run) would run after hook via"))
+        .filter_map(|l| {
+            ["crate-after [a]", "crate-after [b]", "root-after [-]"]
+                .into_iter()
+                .find(|lane| l.contains(lane))
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// The sentence the hooks page and the release workflow page give for the
+/// after lanes of a release split across legs.
+const SPLIT_LEG_SENTENCE: &str = "The `after` lanes fire on the leg that publishes the GitHub \
+     release. In a release split across legs, that is before any publisher a later leg runs: \
+     anodizer's own release workflow fires them on its publish job, before the job that \
+     publishes to npm, PyPI and crates.io.";
+
+/// The CI flow of a project whose crates have a GitHub release, the
+/// sentence both pages give for it, and what each leg does:
+/// `check determinism --preserve-dist` fires the before lanes once per
+/// rebuild and no after lane; the leg that runs only the hosted publishers
+/// fires none and says so; the leg that publishes the GitHub release fires
+/// each after lane once, in crate order (a dry run of it, since the release
+/// itself would reach GitHub).
 #[test]
 fn the_ci_flow_fires_each_before_lane_per_rebuild_and_each_after_lane_once_in_every_config_mode() {
+    for page in ["general/hooks.md", "general/release-workflow.md"] {
+        let text = anodizer_core::test_helpers::docs_pages::read_docs_page(page).replace('\n', " ");
+        assert_eq!(
+            text.matches(SPLIT_LEG_SENTENCE).count(),
+            1,
+            "{page} states it once"
+        );
+    }
     if !tools_present() {
         return;
     }
@@ -275,7 +354,7 @@ fn the_ci_flow_fires_each_before_lane_per_rebuild_and_each_after_lane_once_in_ev
         let tmp = tempfile::TempDir::new().unwrap();
         let dir = tmp.path().join("repo");
         let log = tmp.path().join("lanes.log");
-        repo(mode, &dir, &log, None, "");
+        repo_laid_out(mode, &dir, &log, None, "", Layout::Release);
         let preserved = tmp.path().join("preserved");
         anodizer_ok(
             &dir,
@@ -299,26 +378,6 @@ fn the_ci_flow_fires_each_before_lane_per_rebuild_and_each_after_lane_once_in_ev
         assert_own_tags(mode, &rebuilds);
 
         copy_tree(&preserved, &dir.join("dist"));
-        let leg = [
-            "release",
-            "--publish-only",
-            "--skip=preflight,announce,verify-release,npm,pypi,cargo",
-        ];
-        anodizer_ok(&dir, &leg);
-        let publish = lane_lines(&log, rebuilds.len());
-        assert_eq!(lanes(&publish), after_lanes(mode), "{mode:?}: {publish:?}");
-        assert!(
-            publish.iter().all(|l| l.version == "0.1.0"),
-            "{mode:?}: {publish:?}"
-        );
-        assert_own_tags(mode, &publish);
-
-        // A second run of the same leg on the same dist reconciles.
-        let seen = rebuilds.len() + publish.len();
-        anodizer_ok(&dir, &leg);
-        let seen = seen + lane_lines(&log, seen).len();
-
-        copy_tree(&preserved, &dir.join("dist"));
         let hosted = anodizer_ok(
             &dir,
             &[
@@ -329,14 +388,93 @@ fn the_ci_flow_fires_each_before_lane_per_rebuild_and_each_after_lane_once_in_ev
                 "--skip=preflight,verify-release",
             ],
         );
-        assert_eq!(lane_lines(&log, seen), [], "{mode:?}: the hosted leg");
+        assert_eq!(
+            lane_lines(&log, rebuilds.len()),
+            [],
+            "{mode:?}: the hosted leg"
+        );
         assert!(hosted.contains(SKIP_LINE), "{mode:?}:\n{hosted}");
+
+        copy_tree(&preserved, &dir.join("dist"));
+        let publish = anodizer_ok(
+            &dir,
+            &[
+                "release",
+                "--publish-only",
+                "--dry-run",
+                "--skip=preflight,announce,verify-release,npm,pypi,cargo",
+            ],
+        );
+        assert_eq!(
+            previewed_after_lanes(&publish),
+            after_lanes(mode),
+            "{mode:?}:\n{publish}"
+        );
+        assert!(!publish.contains(SKIP_LINE), "{mode:?}:\n{publish}");
     }
 }
 
-/// `--prepare` builds and stops before github-release, so it fires the
-/// before lanes and no after lane, and the dist it leaves is published by
-/// `release --publish-only`, which fires the after lanes.
+/// A project with no GitHub release has no leg that publishes one, so each
+/// publish leg fires the after lanes, in crate order, and a second run of a
+/// leg on the same dist fires them again.
+#[test]
+fn every_publish_leg_of_a_project_without_a_github_release_fires_the_after_lanes_in_every_config_mode()
+ {
+    if !tools_present() {
+        return;
+    }
+    let host = host_triple();
+    for mode in MODES {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("repo");
+        let log = tmp.path().join("lanes.log");
+        repo(mode, &dir, &log, None, "");
+        let preserved = tmp.path().join("preserved");
+        preserve_as_ci_does(mode, &dir, &preserved, &host);
+        let mut seen = lane_lines(&log, 0).len();
+        for leg in [
+            &[
+                "release",
+                "--publish-only",
+                "--skip=preflight,announce,verify-release,npm,pypi,cargo",
+            ][..],
+            &[
+                "release",
+                "--publish-only",
+                "--skip=preflight,announce,verify-release,npm,pypi,cargo",
+            ][..],
+            &[
+                "release",
+                "--publish-only",
+                "--publishers",
+                "npm,pypi,cargo",
+                "--skip=preflight,verify-release",
+            ][..],
+        ] {
+            copy_tree(&preserved, &dir.join("dist"));
+            let out = anodizer_ok(&dir, leg);
+            let fired = lane_lines(&log, seen);
+            assert_eq!(
+                lanes(&fired),
+                after_lanes(mode),
+                "{mode:?} {leg:?}: {fired:?}"
+            );
+            assert!(
+                fired.iter().all(|l| l.version == "0.1.0"),
+                "{mode:?}: {fired:?}"
+            );
+            assert_own_tags(mode, &fired);
+            assert!(!out.contains(SKIP_LINE), "{mode:?} {leg:?}:\n{out}");
+            seen += fired.len();
+        }
+    }
+}
+
+/// `--prepare` builds and stops before github-release, so for crates with a
+/// GitHub release it fires the before lanes and no after lane, and the
+/// `release --publish-only` run of the dist it leaves fires them (a dry run
+/// of it, since the release itself would reach GitHub). A project with no
+/// GitHub release fires the after lanes at the end of the prepare run too.
 #[test]
 fn a_prepared_dist_fires_its_after_lanes_on_the_publish_run_in_every_config_mode() {
     if !tools_present() {
@@ -346,24 +484,111 @@ fn a_prepared_dist_fires_its_after_lanes_on_the_publish_run_in_every_config_mode
         let tmp = tempfile::TempDir::new().unwrap();
         let dir = tmp.path().join("repo");
         let log = tmp.path().join("lanes.log");
-        repo(mode, &dir, &log, None, "");
+        repo_laid_out(mode, &dir, &log, None, "", Layout::Release);
         let prepared = anodizer_ok(&dir, &["release", "--prepare", "--skip=preflight"]);
         let prepare = lane_lines(&log, 0);
         assert_eq!(lanes(&prepare), before_lanes(mode), "{mode:?}: {prepare:?}");
         assert!(prepared.contains(SKIP_LINE), "{mode:?}:\n{prepared}");
         assert!(dir.join("dist/context.json").is_file(), "{mode:?}");
 
-        anodizer_ok(
+        let publish = anodizer_ok(
             &dir,
             &[
                 "release",
                 "--publish-only",
+                "--dry-run",
                 "--skip=preflight,announce,verify-release",
             ],
         );
-        let publish = lane_lines(&log, prepare.len());
-        assert_eq!(lanes(&publish), after_lanes(mode), "{mode:?}: {publish:?}");
-        assert_own_tags(mode, &publish);
+        assert_eq!(
+            previewed_after_lanes(&publish),
+            after_lanes(mode),
+            "{mode:?}:\n{publish}"
+        );
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("repo");
+        let log = tmp.path().join("lanes.log");
+        repo(mode, &dir, &log, None, "");
+        let prepared = anodizer_ok(&dir, &["release", "--prepare", "--skip=preflight"]);
+        let prepare = lane_lines(&log, 0);
+        let mut expected = before_lanes(mode);
+        expected.extend(after_lanes(mode));
+        assert_eq!(lanes(&prepare), expected, "{mode:?}: {prepare:?}");
+        assert!(!prepared.contains(SKIP_LINE), "{mode:?}:\n{prepared}");
+    }
+}
+
+/// A run fires its after lanes at its end when no crate it carries has a
+/// GitHub release that any run would publish: a workspace whose `skip:`
+/// lists `release`, and a project with no `release:` block that runs
+/// `--skip=release` or `--skip=github-release` every time. A run that
+/// leaves out github-release while one of its crates has a release (`wb`'s
+/// `b`) fires none and says so.
+#[test]
+fn a_run_no_other_leg_follows_fires_the_after_lanes_in_every_config_mode() {
+    if !tools_present() {
+        return;
+    }
+    let skip = "--skip=preflight,announce,verify-release";
+    for mode in MODES {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("repo");
+        let log = tmp.path().join("lanes.log");
+        repo_laid_out(mode, &dir, &log, None, "", Layout::WorkspaceSkipsRelease);
+        let out = anodizer_ok(&dir, &["release", "--workspace", "wa", skip]);
+        let fired = lane_lines(&log, 0);
+        assert_eq!(
+            lanes(&fired),
+            [
+                "root-before [-]",
+                "crate-before [a]",
+                "crate-after [a]",
+                "root-after [-]"
+            ],
+            "{mode:?} --workspace wa: {fired:?}\n{out}"
+        );
+        assert!(!out.contains(SKIP_LINE), "{mode:?}:\n{out}");
+        if mode != Mode::Single {
+            let seen = fired.len();
+            let _ = std::fs::remove_dir_all(dir.join("dist"));
+            let out = anodizer_ok(
+                &dir,
+                &[
+                    "release",
+                    "--workspace",
+                    "wb",
+                    "--publishers",
+                    "cargo",
+                    skip,
+                ],
+            );
+            let fired = lane_lines(&log, seen);
+            assert_eq!(
+                lanes(&fired),
+                ["root-before [-]", "crate-before [b]"],
+                "{mode:?} --workspace wb --publishers cargo: {fired:?}\n{out}"
+            );
+            assert!(out.contains(SKIP_LINE), "{mode:?}:\n{out}");
+        }
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("repo");
+        let log = tmp.path().join("lanes.log");
+        repo(mode, &dir, &log, None, "");
+        let mut seen = 0;
+        for left_out in ["release", "github-release"] {
+            let _ = std::fs::remove_dir_all(dir.join("dist"));
+            let skip = format!("--skip=preflight,announce,verify-release,{left_out}");
+            let out = anodizer_ok(&dir, &["release", &skip]);
+            let fired = lane_lines(&log, seen);
+            let mut expected = before_lanes(mode);
+            expected.extend(after_lanes(mode));
+            assert_eq!(lanes(&fired), expected, "{mode:?} {skip}: {fired:?}\n{out}");
+            assert_own_tags(mode, &fired);
+            assert!(!out.contains(SKIP_LINE), "{mode:?}:\n{out}");
+            seen += fired.len();
+        }
     }
 }
 

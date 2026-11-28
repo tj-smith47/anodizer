@@ -342,7 +342,7 @@ build inputs, does not fire there.
 Per-crate hooks are a separate setting with per-crate cardinality:
 
 ```yaml
-after:                              # once per run, after the last crate
+after:                              # once per release, on the run that publishes the GitHub release, after the last crate
   hooks: ["./notify.sh released"]
 
 crates:
@@ -361,9 +361,9 @@ release --publish-only   [core → post-core.sh] → [cli → post-cli.sh]
 
 A crate's own `before` and `after` blocks run where the root blocks run.
 A `before` lane fires on every invocation that builds; an `after` lane fires
-once per release, on the run that runs github-release, after every crate
-has published, after the custom publishers and the milestone close, and
-after the required-publisher check. A publish-only run builds nothing, so
+once per release, on the run that publishes the GitHub release, after every
+crate that run publishes, after the custom publishers and the milestone
+close, and after the required-publisher check. A publish-only run builds nothing, so
 it runs no `before` lane; a flat dist fires the `after` block of each crate
 whose artifacts it carries, and a `dist/<crate>/` tree fires each crate's
 once every crate's pass is through.
@@ -376,9 +376,11 @@ once every crate's pass is through.
 | `release --snapshot` | ✅ | ✅ | ✅ | ✅ |
 | `release --split` (each shard) | ✅ | ✅ | — | — |
 | `release --merge` | ✅ | ✅ | ✅ | ✅ |
-| `release --prepare` | ✅ | ✅ | — | — |
+| `release --prepare` (a crate has a GitHub release) | ✅ | ✅ | — | — |
 | `release --publish-only` (flat dist or `dist/<crate>/`) | — | — | ✅ | ✅ |
-| `release --publish-only --publishers npm,pypi,cargo`, or `--skip=release` | — | — | — | — |
+| `release --publish-only --publishers npm,pypi,cargo`, or `--skip=release` (a crate has a GitHub release) | — | — | — | — |
+| `release --prepare` (no crate has a GitHub release) | ✅ | ✅ | ✅ | ✅ |
+| `release --publish-only --publishers npm,pypi,cargo`, or `--skip=release` (no crate has a GitHub release) | — | — | ✅ | ✅ |
 | `release --announce-only` | — | — | ✅ | ✅ |
 | `check determinism` (each rebuild) | ✅ | ✅ | — | — |
 | `build` | ✅ | ✅ | ✅ | ✅ |
@@ -386,15 +388,23 @@ once every crate's pass is through.
 | `continue --merge` | ✅ | ✅ | ✅ | ✅ |
 
 A run that leaves github-release out (`--prepare`, `--skip=release`,
-`--skip=github-release`, a `--publishers` list without it) fires no `after`
-lane and prints, when the config has an `after` hook:
+`--skip=github-release`, a `--publishers` list without it) while a crate it
+carries has a GitHub release another run would publish fires no `after`
+lane and prints, when the run has an `after` hook (the root block, or the
+block of a crate the run selected):
 
 ```
 skipped after hooks — this run does not run github-release; the run that does fires them
 ```
 
-So a release split across CI jobs fires each `after` lane once, on the leg
-that publishes the GitHub release. A custom publisher, a milestone close or
+When no crate of the run has a GitHub release that any run would publish
+(no `release:` block, a `release.skip` that is true, or a workspace whose
+`skip:` lists `release` or `github-release`), no other run fires them, so
+the run fires its `after` lanes at its end, whatever it leaves out.
+
+The `after` lanes fire on the leg that publishes the GitHub release. In a release split across legs, that is before any publisher a later leg runs: anodizer's own release workflow fires them on its publish job, before the job that publishes to npm, PyPI and crates.io.
+
+So a release split across CI jobs fires each `after` lane once. A custom publisher, a milestone close or
 a required publisher that fails ends the run before its `after` lanes. A
 crate's `after` hook that fails does not stop another crate's: every
 crate's `after` block runs, the run fails naming each crate whose hooks

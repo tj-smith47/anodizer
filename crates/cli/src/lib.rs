@@ -593,7 +593,7 @@ pub enum Commands {
         #[arg(
             long,
             value_name = "NAME",
-            help = "Remote to push to (default: origin)"
+            help = "Remote to push to and plan from (default: the remote whose URL names the repository release: publishes to, else origin)"
         )]
         push_remote: Option<String>,
         #[arg(

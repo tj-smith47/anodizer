@@ -107,6 +107,20 @@ impl Config {
             .find(|ws| ws.crates.iter().any(|c| c.name == name))
     }
 
+    /// The workspace the repository declares `crate_name` in, whatever this
+    /// run's `--workspace` overlay did: [`Self::workspace_declaring`], else
+    /// the record the overlay kept ([`Config::repository_workspaces`]) for a
+    /// crate the overlay made top-level. `None` for a crate the config
+    /// itself lists at the top level.
+    pub fn repository_workspace_of(&self, crate_name: &str) -> Option<&WorkspaceConfig> {
+        self.workspace_declaring(crate_name).or_else(|| {
+            self.repository_workspaces
+                .iter()
+                .flatten()
+                .find(|ws| ws.crates.iter().any(|c| c.name == crate_name))
+        })
+    }
+
     /// The `skip:` list of the workspace declaring `crate_name`
     /// ([`Self::workspace_declaring`]), empty for a top-level crate.
     pub fn workspace_skip_for(&self, crate_name: &str) -> &[String] {

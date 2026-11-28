@@ -154,9 +154,9 @@ pub(super) struct RunOpts {
 /// root or crate, as the build run already did. Once the pipeline and the
 /// required-failure gate are through, each crate the dist carries has its
 /// `crates[].after` hooks fired in its own scope and the root `after:` lane
-/// closes last, on the run that runs github-release
-/// (`helpers::run_release_after_lanes`), the order a full release fires
-/// them in.
+/// closes last, unless another run publishes a GitHub release of a crate
+/// the dist carries (`helpers::run_release_after_lanes`), the order a full
+/// release fires them in.
 pub(super) fn run(
     ctx: &mut Context,
     config: &Config,

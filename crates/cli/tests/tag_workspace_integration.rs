@@ -2293,6 +2293,204 @@ fn a_shared_bump_below_a_familys_newest_tag_is_refused_before_any_write() {
             "{shape}: tools-v0.4.0 cut:\n{out}"
         );
     }
+    for (shape, config, members, first, _) in shared_version_shapes("") {
+        a_bump_re_cut_after_its_tags_were_withdrawn_on_the_remote_is_not_refused(
+            shape, &config, members, first,
+        );
+    }
+}
+
+/// The tags of 0.2.0 were cut in every family, pushed, then deleted on the
+/// remote for a re-cut, and this clone still holds them. The remote's names
+/// decide, as they decide the tag the bump starts from: `tag` plans 0.2.0
+/// again and is not refused, and `tag`, `check config` and `preflight` each
+/// name the sibling family's tag held in this clone only in one warning.
+fn a_bump_re_cut_after_its_tags_were_withdrawn_on_the_remote_is_not_refused(
+    shape: &str,
+    config: &str,
+    members: Members<'_>,
+    first: &str,
+) {
+    let families: Vec<String> = members
+        .iter()
+        .map(|(n, _)| match *n {
+            "core" => first.to_string(),
+            other => format!("{other}-v"),
+        })
+        .collect();
+    let tags_of = |version: &str| -> Vec<String> {
+        families.iter().map(|f| format!("{f}{version}")).collect()
+    };
+    let released = tags_of("0.1.0");
+    let released: Vec<&str> = released.iter().map(String::as_str).collect();
+    let tmp = version_source_repo(members, config, &released, "feat: core thing");
+    let root = tmp.path();
+    let parent = TempDir::new().unwrap();
+    let origin = parent.path().join("origin.git");
+    run_git(
+        parent.path(),
+        &["init", "-q", "--bare", "-b", "master", "origin.git"],
+    );
+    run_git(root, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    run_git(root, &["push", "-q", "origin", "master", "--tags"]);
+    let withdrawn = tags_of("0.2.0");
+    for tag in &withdrawn {
+        run_git(root, &["tag", tag]);
+    }
+    run_git(root, &["push", "-q", "origin", "--tags"]);
+    let deletes: Vec<String> = withdrawn
+        .iter()
+        .map(|t| format!(":refs/tags/{t}"))
+        .collect();
+    let mut push = vec!["push", "-q", "origin"];
+    push.extend(deletes.iter().map(String::as_str));
+    run_git(root, &push);
+
+    let warning = |tag: &str| {
+        let family = tag.trim_end_matches("0.2.0");
+        format!(
+            "tag family '{family}{{{{ Version }}}}' holds {tag} in this clone only, not on the \
+             remote; the remote's tags decide the shared version, so it is not counted; if it \
+             was withdrawn on the remote, delete it here with git tag -d {tag}"
+        )
+    };
+    assert!(
+        anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/monorepo.md")
+            .lines()
+            .any(|l| l == warning("tools-v0.2.0")),
+        "the monorepo page quotes the warning a run prints"
+    );
+    let (ok, out) = run_anodizer(root, &["tag", "--dry-run"]);
+    assert!(ok, "{shape}: the re-cut is not refused:\n{out}");
+    assert!(
+        out.contains(&format!("{first}0.2.0")),
+        "{shape}: 0.2.0 planned again:\n{out}"
+    );
+    assert!(!out.contains("cannot tag version"), "{shape}:\n{out}");
+    for tag in &withdrawn[1..] {
+        assert_eq!(
+            out.matches(&warning(tag)).count(),
+            1,
+            "{shape}: tag names {tag}:\n{out}"
+        );
+    }
+    let (ok, out) = run_anodizer(root, &["check", "config"]);
+    assert!(ok, "{shape}: check config warns only:\n{out}");
+    assert!(!out.contains("already holds"), "{shape}:\n{out}");
+    for tag in &withdrawn[1..] {
+        assert_eq!(
+            out.matches(&warning(tag)).count(),
+            1,
+            "{shape}: check config names {tag}:\n{out}"
+        );
+    }
+}
+
+/// Crates tagged on their own cadence: core's 0.2.0 tag was pushed, then
+/// deleted on the remote for a re-cut, and this clone still holds it. Change
+/// detection reads the remote's names as the bump base does, so `tag` sees
+/// core changed since core-v0.1.0 and plans core-v0.2.0 again.
+#[test]
+fn a_per_crate_re_cut_after_its_tag_was_withdrawn_on_the_remote_plans_the_same_version() {
+    let config = "project_name: proj\ncrates:\n  - name: core\n    path: core\n    tag_template: \"core-v{{ Version }}\"\n  - name: app\n    path: app\n    tag_template: \"app-v{{ Version }}\"\n";
+    let tmp = version_source_repo(
+        &[
+            ("core", "version = \"0.1.0\""),
+            ("app", "version = \"0.1.0\""),
+        ],
+        config,
+        &["core-v0.1.0", "app-v0.1.0"],
+        "feat: core thing",
+    );
+    let root = tmp.path();
+    let parent = TempDir::new().unwrap();
+    run_git(
+        parent.path(),
+        &["init", "-q", "--bare", "-b", "master", "origin.git"],
+    );
+    let origin = parent.path().join("origin.git");
+    run_git(root, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    run_git(root, &["push", "-q", "origin", "master", "--tags"]);
+    run_git(root, &["tag", "core-v0.2.0"]);
+    run_git(root, &["push", "-q", "origin", "core-v0.2.0"]);
+    run_git(root, &["push", "-q", "origin", ":refs/tags/core-v0.2.0"]);
+
+    let (ok, out) = run_anodizer(root, &["tag", "--dry-run"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("core-v0.2.0"),
+        "core-v0.2.0 planned again:\n{out}"
+    );
+    assert!(!out.contains("no changes since core-v"), "{out}");
+}
+
+/// Every reader of a tag family's newest tag lists the remote the
+/// repository releases from: the remote whose URL names the repository the
+/// release publishes to, here `upstream` (reached through
+/// `url.<path>.insteadOf`), while `origin` is a fork that never held the
+/// family's newest tag. `tag` and `check config` read `upstream` and refuse
+/// or warn on the tag it holds; `--push-remote origin` plans from the fork,
+/// which holds none, in each shape.
+#[test]
+fn the_newest_tag_readers_list_the_remote_the_release_publishes_to() {
+    let release = "release:\n  github: { owner: o, name: proj }\n";
+    for (shape, config, members, first, group) in shared_version_shapes(release) {
+        let first_tag = format!("{first}0.1.0");
+        let mut tags = vec![first_tag.as_str()];
+        if members.len() == 3 {
+            tags.push("app-v0.1.0");
+        }
+        let tmp = version_source_repo(members, &config, &tags, "feat: core thing");
+        let root = tmp.path();
+        let parent = TempDir::new().unwrap();
+        for bare in ["fork.git", "upstream.git"] {
+            run_git(
+                parent.path(),
+                &["init", "-q", "--bare", "-b", "master", bare],
+            );
+        }
+        let upstream = parent.path().join("upstream.git");
+        let fork = parent.path().join("fork.git");
+        run_git(root, &["remote", "add", "origin", fork.to_str().unwrap()]);
+        run_git(
+            root,
+            &["remote", "add", "upstream", "https://github.com/o/proj.git"],
+        );
+        run_git(
+            root,
+            &[
+                "config",
+                &format!("url.{}.insteadOf", upstream.display()),
+                "https://github.com/o/proj.git",
+            ],
+        );
+        for remote in ["origin", "upstream"] {
+            run_git(root, &["push", "-q", remote, "master", "--tags"]);
+        }
+        run_git(root, &["tag", "tools-v0.3.0"]);
+        run_git(root, &["push", "-q", "upstream", "tools-v0.3.0"]);
+        run_git(root, &["tag", "-d", "tools-v0.3.0"]);
+
+        let (ok, out) = run_anodizer(root, &["tag", "--dry-run"]);
+        assert!(!ok, "{shape}: upstream's newer tag refuses:\n{out}");
+        assert!(
+            out.contains(&family_ahead_refusal(
+                "tools-v0.3.0",
+                "0.3.0",
+                ON_THE_REMOTE_ONLY,
+                group
+            )),
+            "{shape}: read from upstream:\n{out}"
+        );
+        let (ok, out) = run_anodizer(root, &["check", "config"]);
+        assert!(ok, "{shape}: {out}");
+        assert!(
+            out.contains("already holds tools-v0.3.0 on the remote"),
+            "{shape}: check config reads upstream:\n{out}"
+        );
+        let (ok, out) = run_anodizer(root, &["tag", "--dry-run", "--push-remote", "origin"]);
+        assert!(ok, "{shape}: the fork holds no newer tag:\n{out}");
+    }
 }
 
 /// A family's newest tag is its highest version tag, prereleases included,

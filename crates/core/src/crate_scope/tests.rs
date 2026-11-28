@@ -2880,7 +2880,8 @@ fn call_arguments(body: &str, name: &str) -> Vec<String> {
 /// a publisher, through `deselected_reason` or `report_deselected`) narrows the crate selection through `narrow_selection_for`
 /// with the same argument, so crates sharing one tag drop the workspace's
 /// crates alone. The announce stage reads `workspace_skip_reason` per crate,
-/// and the release stage reads it through `release_skipped_by_config`.
+/// and the release stage reads the workspace through
+/// `release_turned_off_by_config` (`Config::repository_workspace_of`).
 #[test]
 fn every_per_crate_publishing_stage_reads_the_workspace_skip() {
     use crate::test_helpers::test_sources::{production_corpus, without_comments};
@@ -2909,11 +2910,16 @@ fn every_per_crate_publishing_stage_reads_the_workspace_skip() {
         "stage-release/src/run.rs::run plans its releases through plan_releases (shared.rs), which reads each \
          crate's release skip through the one reader"
     );
-    for (path, fn_name) in [
-        (
+    assert!(
+        body_of(
             "core/src/crate_scope/release_skip.rs",
-            "release_skipped_by_config",
-        ),
+            "release_turned_off_by_config"
+        )
+        .contains("repository_workspace_of("),
+        "release_turned_off_by_config reads each crate's workspace skip, through a \
+         --workspace overlay too"
+    );
+    for (path, fn_name) in [
         ("stage-announce/src/run.rs", "announce_body"),
         (
             "stage-announce/src/render_check.rs",
@@ -3196,13 +3202,14 @@ fn a_run_building_a_target_subset_plans_the_owner_the_publish_names_in_every_con
 }
 
 /// The bodies that may read a part of a crate's release skip itself: the one
-/// reader and the gate it asks. Every other body asks
-/// [`release_skipped_by_config`] (or [`release_gate_skips`] for the gate
-/// alone).
+/// reader of what the config turns off and the gate it asks. Every other
+/// body asks [`release_skipped_by_config`] (or
+/// [`release_turned_off_by_config`] for the config alone,
+/// [`release_gate_skips`] for the gate alone).
 const RELEASE_SKIP_READERS: &[(&str, &str)] = &[
     (
         "crates/core/src/crate_scope/release_skip.rs",
-        "release_skipped_by_config",
+        "release_turned_off_by_config",
     ),
     (
         "crates/core/src/crate_scope/release_skip.rs",
@@ -3228,7 +3235,7 @@ fn release_skip_part(body: &str) -> Option<&'static str> {
         return Some("`nightly.skip_if_no_changes`");
     }
     let text = without_comments(body);
-    if text.contains("workspace_skip_reason(")
+    if (text.contains("workspace_skip_reason(") || text.contains("repository_workspace_of("))
         && cached_regex(r#""(github-)?release""#).is_match(&text)
     {
         return Some("a workspace's `skip:` for the release");
@@ -3368,6 +3375,7 @@ fn the_release_skip_scan_tells_the_one_reader_from_a_second_one() {
             "fn nightly() {\n    n.and_then(|n| n.publish_release);\n}",
             "fn changes() {\n    n.skip_if_no_changes == Some(true);\n}",
             "fn workspace() {\n    ctx.workspace_skip_reason(c, \"github-release\");\n}",
+            "fn recorded() {\n    ctx.config.repository_workspace_of(c).map(|w| w.skip.contains(\"release\"));\n}",
             "fn if_let() {\n    if let Some(r) = c.release.as_ref() {\n        r.skip.clone();\n    }\n}",
             "fn mapped() {\n    c.release.as_ref().map(|r| &r.skip);\n}",
             "fn chained() {\n    c.release.as_ref().unwrap().skip.clone();\n}",
@@ -3390,6 +3398,7 @@ fn the_release_skip_scan_tells_the_one_reader_from_a_second_one() {
             "nightly",
             "changes",
             "workspace",
+            "recorded",
             "if_let",
             "mapped",
             "chained",
@@ -3477,5 +3486,74 @@ fn a_version_reading_release_skip_on_an_untagged_crate_is_refused_naming_the_cra
         release_skipped_by_config(&ctx_of(false), "core").expect("core is tagged"),
         Some("release skipped for crate 'core'".to_string()),
         "the tagged crate's gate renders under core-v1.0.0"
+    );
+}
+
+/// A run leaves its after lanes to another leg only when its own selection
+/// deselects github-release and a crate it carries has a release its config
+/// does not turn off: a workspace `skip:` (read crate by crate, or recorded
+/// by a `--workspace` overlay) and a `release.skip` turn it off, and a crate
+/// outside the selection or `only` does not count.
+#[test]
+fn another_leg_publishes_the_release_only_for_a_release_the_config_keeps() {
+    let config = |yaml: &str| -> crate::config::Config {
+        serde_yaml_ng::from_str(&format!("project_name: p\n{yaml}")).unwrap()
+    };
+    let released = "release:\n      github: { owner: o, name: p }\n";
+    let flat = config(&format!(
+        "crates:\n  - name: a\n    path: a\n    {released}  - name: b\n    path: b\n"
+    ));
+    let opts = |skip: &[&str], publishers: &[&str], selected: &[&str]| ContextOptions {
+        skip_stages: skip.iter().map(|s| s.to_string()).collect(),
+        publisher_allowlist: publishers.iter().map(|s| s.to_string()).collect(),
+        selected_crates: selected.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    };
+    let asks = |config: &crate::config::Config, o: ContextOptions, only: Option<&[String]>| {
+        another_leg_publishes_the_release(&Context::new(config.clone(), o), only)
+    };
+    assert!(
+        !asks(&flat, opts(&[], &[], &[]), None),
+        "github-release runs here"
+    );
+    for o in [
+        opts(&["release"], &[], &[]),
+        opts(&["github-release"], &[], &[]),
+        opts(&[], &["cargo"], &[]),
+    ] {
+        assert!(asks(&flat, o, None), "a's release is left to another leg");
+    }
+    assert!(
+        !asks(&flat, opts(&["release"], &[], &["b"]), None),
+        "b has no release"
+    );
+    let only_b = ["b".to_string()];
+    assert!(!asks(&flat, opts(&["release"], &[], &[]), Some(&only_b)));
+
+    let gated = config(
+        "crates:\n  - name: a\n    path: a\n    release:\n      github: { owner: o, name: p }\n      skip: \"true\"\n",
+    );
+    assert!(
+        !asks(&gated, opts(&["release"], &[], &[]), None),
+        "release.skip"
+    );
+
+    let workspaces = config(&format!(
+        "workspaces:\n  - name: wa\n    skip: [release]\n    crates:\n      - name: a\n        path: a\n        {}",
+        released.replace("\n    ", "\n        ")
+    ));
+    for o in [opts(&["release"], &[], &[]), opts(&[], &["cargo"], &[])] {
+        assert!(
+            !asks(&workspaces, o, None),
+            "the workspace skips a's release"
+        );
+    }
+
+    let mut overlaid = workspaces.clone();
+    overlaid.record_repository_crates();
+    overlaid.crates = overlaid.workspaces.take().unwrap()[0].crates.clone();
+    assert!(
+        !asks(&overlaid, opts(&["release"], &[], &[]), None),
+        "the overlay's record still skips a's release"
     );
 }

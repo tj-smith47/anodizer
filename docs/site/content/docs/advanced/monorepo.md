@@ -81,15 +81,47 @@ $ anodizer tag
 ```
 
 A family's newest tag is its highest version tag, a prerelease included,
-whatever `git.tag_sort` says, read from this clone's tags and the `origin`
-remote's together. `anodizer tag`, `anodizer check config`, the release's
-`make_latest` and `anodizer promote` all read it this way, so they give one
-answer. A clone that has not fetched the newer tag is refused too, and a tag
-made in this clone and never pushed counts as well; the line says where the
-tag is: `already holds tools-v0.3.0 on the remote, which this clone has not
-fetched (git fetch --tags)`, or `already holds tools-v0.3.0 in this clone
-only, not on the remote`. When the remote cannot be listed, the clone's own
-tags decide and one warning says so:
+whatever `git.tag_sort` says, read from this clone's tags and the release
+remote's together. `anodizer tag`, `anodizer check config`, `anodizer
+preflight`, the release's `make_latest` and `anodizer promote` all read it
+this way, so they give one answer. A clone that has not fetched the newer tag
+is refused too, and the line says so: `already holds tools-v0.3.0 on the
+remote, which this clone has not fetched (git fetch --tags)`.
+
+The remote's tags decide, as they decide the tag a bump starts from. A tag
+only this clone holds was deleted on the remote for a re-cut, or never
+pushed, so it does not count and does not refuse the bump; `anodizer tag`,
+`anodizer preflight` and `anodizer check config` name it in one warning:
+
+```text
+tag family 'tools-v{{ Version }}' holds tools-v0.2.0 in this clone only, not on the remote; the remote's tags decide the shared version, so it is not counted; if it was withdrawn on the remote, delete it here with git tag -d tools-v0.2.0
+```
+
+The release remote is the remote whose URL names the repository the release
+publishes to (the `github`, `gitlab` or `gitea` block of `release:`), as
+written or as git's `url.<base>.insteadOf` expands it, with `origin` first
+when several name it. When `release:` names no repository, or no remote
+names it, the release remote is `origin`, the remote the release infers its
+repository from. `anodizer tag --push-remote <name>` plans from and pushes
+to `<name>` instead.
+
+```yaml
+release:
+  github: { owner: acme, name: widget }   # the remote whose URL is acme/widget
+```
+
+```text
+$ git remote -v
+origin    https://github.com/me/widget-fork.git (fetch)
+upstream  https://github.com/acme/widget.git (fetch)
+```
+
+Here `upstream` is the release remote: `anodizer tag` plans from its tags and
+pushes to it, and `check config`, preflight, `make_latest` and `promote`
+read its tags.
+
+When the remote cannot be listed, the clone's own tags decide and one
+warning says so:
 
 ```text
 could not list tags on remote 'origin' (…); tags are read from this clone alone, so a tag only the remote holds is not counted and a tag deleted on the remote still is

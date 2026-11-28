@@ -827,6 +827,10 @@ enum ReconcileSweep {
 /// to `HEAD` says nothing about whether it is the version being published, and
 /// the sweep always applies.
 ///
+/// A tag this clone holds behind HEAD that the release remote, once listed,
+/// does not hold ([`Context::remote_tags`]) is not released: it was deleted
+/// there for a re-cut, or never pushed, so the sweep applies.
+///
 /// A git failure yields [`ReconcileSweep::Applies`]: an unanswerable position
 /// question must not silently disable the divergence gate.
 fn reconcile_sweep(ctx: &Context, log: &StageLogger) -> ReconcileSweep {
@@ -838,7 +842,22 @@ fn reconcile_sweep(ctx: &Context, log: &StageLogger) -> ReconcileSweep {
     }
     let tag = git_info.tag.as_str();
     let root = ctx.project_dir();
-    match anodizer_core::git::tag_position_in(&root, tag) {
+    let position = anodizer_core::git::tag_position_in(&root, tag);
+    // The remote's names decide which tags are released, as they decide the
+    // tag a bump starts from: a tag only this clone holds was withdrawn on
+    // the remote for a re-cut, or never pushed, so this run is the one that
+    // cuts it.
+    if matches!(
+        position,
+        Ok(TagPosition::AncestorOfHead | TagPosition::UnrelatedToHead)
+    ) && ctx
+        .remote_tags("preflight")
+        .names()
+        .is_some_and(|names| !names.contains(tag))
+    {
+        return ReconcileSweep::Applies;
+    }
+    match position {
         // A tag that does not exist is the version about to be cut; a tag AT
         // HEAD is the genuine resume / backfill / `--publish-only` case, where
         // a required `Diverged` is exactly the signal the operator needs.

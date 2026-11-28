@@ -414,9 +414,11 @@ impl TagFamily {
     }
 
     /// The family's highest stable tag among the checkout's tags and the
-    /// `origin` remote's together ([`anodizer_core::git::family_tag_versions_in`],
-    /// the one reader `anodizer tag` and `check config` read too; nightly
-    /// tags left out), or `None` when it has only prereleases. Holding no
+    /// release remote's together ([`anodizer_core::git::family_tag_versions_in`],
+    /// the one reader `anodizer tag` and `check config` read too, the
+    /// remote's names deciding when it was listed
+    /// ([`anodizer_core::git::FamilyTag::counts`]); nightly tags left out),
+    /// or `None` when it has only prereleases. Holding no
     /// tag of the family at all is an error: a shallow clone
     /// without its tags would otherwise read as a family with no stable
     /// release, and every tag would take latest. `purpose` completes "read
@@ -453,7 +455,7 @@ impl TagFamily {
         }
         Ok(tags
             .into_iter()
-            .filter(|t| !t.version.is_prerelease())
+            .filter(|t| t.counts() && !t.version.is_prerelease())
             .map(|t| (t.tag, t.version))
             .max_by(|a, b| a.1.cmp(&b.1)))
     }

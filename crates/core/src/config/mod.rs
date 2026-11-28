@@ -82,7 +82,11 @@ pub struct Config {
     /// Use `--skip=before` to bypass — one token covers this block and every
     /// `crates[].before:` block.
     pub before: Option<HooksConfig>,
-    /// Hooks run after the release pipeline completes SUCCESSFULLY.
+    /// Hooks run after the release pipeline completes SUCCESSFULLY, once per
+    /// release, on the run that publishes the GitHub release. In a release
+    /// split across legs that is before the publishers a later leg runs (a
+    /// `--publishers npm,pypi,cargo` leg); when no crate has a GitHub release
+    /// on any leg, every run fires them at its end.
     ///
     /// A failed run never reaches them — route failure handling through
     /// `on_error:`, and teardown that must happen either way through
