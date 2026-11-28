@@ -84,6 +84,9 @@ impl CommitRef {
 pub(crate) struct BumpDecision {
     /// The bump to cut, pre-major demotion applied to an inferred bump.
     pub kind: BumpKind,
+    /// The bump the deciding layer asked for before the pre-1.0 demotion
+    /// (`None` under the veto, whose held-back bump is `held_back`).
+    pub undemoted: BumpKind,
     pub layer: BumpLayer,
     /// The commits whose subject carries the none token.
     pub vetoed_by: Vec<CommitRef>,
@@ -127,19 +130,16 @@ impl<'a> BumpTokens<'a> {
 /// A bump driven by an explicit major/minor/patch token is operator intent
 /// and is returned untouched. A bump derived from the conventional-commit
 /// layer or the `default_bump` fallback is subject to [`demote_pre_major`]
-/// when the governing major (from `prev_tag`, or `0` when there is no prior
-/// tag) is still `0`. The tagging paths, the release preflight's plan and
-/// `anodizer bump` all read the bump from here.
+/// while `base_major`, the major of the version the bump applies to
+/// ([`bump_base_major`]), is still `0`. The tagging paths, the release
+/// preflight's plan and `anodizer bump` all read the bump from here.
 pub(crate) fn decide_bump(
     messages: &[git::ReleaseMessage],
     cfg: &ResolvedConfig,
-    prev_tag: Option<&str>,
+    base_major: u64,
 ) -> BumpDecision {
     let mut decision = decide_bump_undemoted(messages, BumpTokens::of(cfg));
     if decision.layer != BumpLayer::Token {
-        let base_major = prev_tag
-            .and_then(|t| tag_version(cfg, t))
-            .map_or(0, |sv| sv.major);
         let demote = |bump| {
             demote_pre_major(
                 bump,
@@ -244,6 +244,7 @@ pub(crate) fn decide_bump_undemoted(
     if let Some((_, kind)) = explicit {
         return BumpDecision {
             kind,
+            undemoted: kind,
             layer: BumpLayer::Token,
             vetoed_by: Vec::new(),
             held_back: BumpKind::None,
@@ -258,6 +259,7 @@ pub(crate) fn decide_bump_undemoted(
     if !vetoed_by.is_empty() {
         return BumpDecision {
             kind: BumpKind::None,
+            undemoted: BumpKind::None,
             layer: BumpLayer::Veto,
             vetoed_by,
             held_back: inferred,
@@ -267,6 +269,7 @@ pub(crate) fn decide_bump_undemoted(
     }
     BumpDecision {
         kind: inferred,
+        undemoted: inferred,
         layer: inferred_layer,
         vetoed_by,
         held_back: BumpKind::None,
@@ -332,46 +335,5 @@ pub(crate) fn apply_bump(major: u64, minor: u64, patch: u64, bump: &BumpKind) ->
         BumpKind::Minor => (major, minor + 1, 0),
         BumpKind::Patch => (major, minor, patch + 1),
         BumpKind::None => (major, minor, patch),
-    }
-}
-
-/// The bump `anodizer tag` would cut for one crate's commit window, read with
-/// the tag settings of `config` (the defaults when there is none).
-pub(crate) struct CrateBump {
-    pub decision: BumpDecision,
-    /// The skip reason `tag` prints for a window the none token held back.
-    pub veto_reason: Option<String>,
-    pub default_bump: String,
-}
-
-/// [`decide_bump`] for a crate in the tag family `tag_prefix`, its window read
-/// over the whole range since `prev_tag` (`anodizer bump` reads no
-/// `branch_history`). `version_flag` is the remedy the veto reason names
-/// besides a token commit.
-pub(crate) fn decide_crate_bump(
-    messages: &[git::ReleaseMessage],
-    config: Option<&Config>,
-    tag_prefix: &str,
-    prev_tag: Option<&str>,
-    version_flag: &str,
-) -> CrateBump {
-    let default_config = Config::default();
-    let mut cfg =
-        ResolvedConfig::from_config(config.unwrap_or(&default_config), &TagOpts::default());
-    cfg.tag_prefix = tag_prefix.to_string();
-    cfg.branch_history = "compare".to_string();
-    let decision = decide_bump(messages, &cfg, prev_tag);
-    let veto_reason = (decision.layer == BumpLayer::Veto).then(|| {
-        NoCut::NoBump {
-            decision: &decision,
-            prev_tag,
-            version_flag: Some(version_flag),
-        }
-        .reason(&cfg)
-    });
-    CrateBump {
-        veto_reason,
-        default_bump: cfg.default_bump.clone(),
-        decision,
     }
 }

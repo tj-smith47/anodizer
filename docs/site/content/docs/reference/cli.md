@@ -14,7 +14,7 @@ Release Rust projects with ease
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--config` | `-f` | Path to config file (overrides auto-detection); the command moves into that file's directory before it runs, so the run reads and writes as if started there |
-| `--verbose` | — | Enable verbose output |
+| `--verbose` | `-v` | Enable verbose output |
 | `--debug` | — | Enable debug output |
 | `--quiet` | `-q` | Suppress non-error output |
 | `--strict` | — | Strict mode: configured features that silently skip become hard errors |
@@ -30,7 +30,7 @@ Release Rust projects with ease
 | `101` | anodizer panicked, which is a bug; the panic message is on stderr |
 | `124` | the run reached its `--timeout`; every process it started was ended first |
 
-A wrapper that retries a failed run can stop on `2` or on the line `anodizer-error-class: deterministic` and retry on `1`. On Unix, a run ended by SIGINT or SIGTERM ends every process it started and then ends by the same signal, so a shell reports `130` or `143`.
+A wrapper that retries a failed run can stop on `2` or on the line `anodizer-error-class: deterministic` and retry on `1`. On Unix, a run ended by SIGINT or SIGTERM ends every process it started and then ends by the same signal, so a shell reports `130` or `143`. On Windows, a run ended by Ctrl+C or Ctrl+Break ends every process it started and then lets Windows end it, so it exits `0xC000013A` (`3221225786`, `STATUS_CONTROL_C_EXIT`).
 
 ## Commands
 
@@ -259,7 +259,7 @@ Auto-tag based on commit message directives
 | `--dry-run` | — | — | Show what tag would be created, without creating it |
 | `--custom-tag` | — | — | Override bump logic with a specific tag value |
 | `--version` | — | — | Tag exactly this semver version, bypassing autotag derivation and the Cargo.toml-ahead guard |
-| `--default-bump` | — | — | Override default bump type (patch/minor/major) |
+| `--default-bump` | — | — | Override default_bump (patch/minor/major/none) |
 | `--crate` | — | — | Tag a specific crate in a workspace |
 | `--push` | — | — | Push the version-sync bump commit to the release branch atomically with the tag |
 | `--no-push` | — | — | Do not push anything; the tags and version-sync bump commit stay local |
@@ -336,7 +336,7 @@ Promote an already-published artifact from a pre-release track to a stable track
 
 ### `anodizer bump`
 
-Bump crate versions (Conventional Commits → semver level)
+Bump crate versions (inferred the way `anodizer tag` decides its bump, or an explicit level)
 
 
 | Flag | Short | Default | Description |
@@ -346,6 +346,7 @@ Bump crate versions (Conventional Commits → semver level)
 | `--workspace` | — | — | Bump every workspace member (excluding publish=false) |
 | `--exclude` | — | — | Exclude a crate from --workspace (repeatable) |
 | `--pre` | — | — | Append a prerelease identifier (e.g. rc.1) |
+| `--default-bump` | — | — | Override default_bump (patch/minor/major/none) |
 | `--exact` | — | — | Do not rewrite dependents' [dependencies] version specs |
 | `--allow-dirty` | — | — | Proceed even if the working tree has uncommitted changes; with --commit, a file the bump writes must still have none |
 | `--yes` | `-y` | — | Skip confirmation prompt |

@@ -99,6 +99,10 @@ pub struct Context {
     /// that reads a crate's version from its manifest or its latest tag
     /// probes the version the release will carry after the tag writeback.
     pub planned_crate_versions: std::collections::HashMap<String, String>,
+    /// Set by the standalone preflight when the plan `anodizer tag` would
+    /// cut found no release signal since the last tag, so the reconcile
+    /// sweep can say that nothing is published from this tree.
+    pub no_release_signal: bool,
     /// The tag each tag family's `tag_template` names at HEAD, keyed by the
     /// template, for every family the config releases. Filled once by the
     /// git-context resolution on a run that releases a real tag (empty under
@@ -315,6 +319,7 @@ impl Context {
             workspace_skip: None,
             workspace_left_out: Vec::new(),
             planned_crate_versions: std::collections::HashMap::new(),
+            no_release_signal: false,
             head_family_tags: std::collections::BTreeMap::new(),
             release_stops: Vec::new(),
             verify_release: None,

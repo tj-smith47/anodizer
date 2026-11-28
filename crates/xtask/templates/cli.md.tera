@@ -24,7 +24,7 @@ template = "docs.html"
 {% for row in exit_codes -%}
 | `{{ row.code }}` | {{ row.meaning }} |
 {% endfor %}
-A wrapper that retries a failed run can stop on `2` or on the line `{{ class_marker }}` and retry on `1`. On Unix, a run ended by SIGINT or SIGTERM ends every process it started and then ends by the same signal, so a shell reports `130` or `143`.
+A wrapper that retries a failed run can stop on `2` or on the line `{{ class_marker }}` and retry on `1`. On Unix, a run ended by SIGINT or SIGTERM ends every process it started and then ends by the same signal, so a shell reports `130` or `143`. On Windows, a run ended by Ctrl+C or Ctrl+Break ends every process it started and then lets Windows end it, so it exits `0xC000013A` (`3221225786`, `STATUS_CONTROL_C_EXIT`).
 
 ## Commands
 {% for cmd in commands %}

@@ -54,6 +54,12 @@ are tagged together and never drift from the manifest. See
 [Version Files](@/docs/general/version-files.md) for enrollment and the
 `anodizer check version-files` CI guard.
 
+A crate tagged on its own (a single crate, or `tag --crate`) makes the bump
+commit only under `version_sync.enabled: true`. Without it the tag leaves
+the enrolled files and the changelog as they are and says so, in the dry
+run too:
+`version_sync is off for 'app', so the tag leaves docs/install.md, the changelog as they are and makes no bump commit; set version_sync.enabled: true on the crate to rewrite them in the bump commit`.
+
 ### Uncommitted edits in a file the bump writes
 
 Before the version writeback writes anything, `anodizer tag` and
@@ -128,7 +134,9 @@ an enrolled version file that is missing or whose `match` selects nothing)
 exits `2` with the `anodizer-error-class: deterministic` line, since running
 again without a change fails the same way. A dry run stops on a missing
 version file or a `match` that selects nothing with the same error, since
-its preview reads the same file. A `cargo update` that fails
+its preview reads the same file. `anodizer bump --commit --dry-run` stops
+the same way on a refusal its writeback meets (a root `Cargo.toml` with no
+`[workspace.package]` table, say) instead of warning and going on. A `cargo update` that fails
 after the writeback wrote exits `1`, with the files put back. Every exit
 code is listed under [Exit codes](@/docs/reference/cli.md#exit-codes).
 
@@ -284,6 +292,22 @@ the same; release it by putting `#minor` (or `#patch`) in the subject of a
 later commit, which outranks the veto. A `BREAKING CHANGE` footer in the body
 is read, the way `anodizer bump` reads it.
 
+`anodizer bump` with no level reads every layer of this table the way
+`anodizer tag` does, for the tagging unit that moves each crate:
+
+| Input | Read as `tag` reads it |
+|---|---|
+| the previous tag | the unit's tag family, the release remote's tags deciding |
+| the commit window | the commits since that tag touching the unit's crates; every commit when a crate sits at the top of the repository, so an empty `git commit --allow-empty -m "chore: release #minor"` counts |
+| `branch_history` | the same setting |
+| the layers above | tokens, the `#none` veto, Conventional Commits, `default_bump` (or `--default-bump`, on both commands) |
+| the [pre-1.0 demotion](#pre-1-0-demotion) | from the higher major of the previous tag and the manifest |
+
+```bash
+$ anodizer tag --dry-run                  # the bump tag would cut
+$ anodizer bump --dry-run --output json   # the same level per crate, with its reason
+```
+
 ### When nothing is cut
 
 A run that cuts no tag still exits 0 and prints `new_tag=`, `old_tag=` and
@@ -306,7 +330,7 @@ line spells the tokens the `tag:` block sets. A per-crate run prints one
 line per crate it leaves untagged, naming the crate
 (`skipped tag for crate 'core' — no changes since core-v0.1.0`), and its
 remedy is `--crate core --version`. `anodizer bump` gives the same veto
-reason in its Reason column, and `anodizer preflight -v` gives it when it
+reason in its Reason column, and `anodizer preflight --verbose` gives it when it
 plans the next version.
 
 A squash-merged pull request is read by its title alone unless
@@ -387,11 +411,22 @@ The bumped version comes from the latest git tag. Given a
 `patch` bump and the latest tag `v0.3.4`, the result is `v0.3.5` — regardless
 of what `Cargo.toml` currently says.
 
-`Cargo.toml` only enters the picture when `version_sync` is enabled and its
-version is strictly greater than the bumped version. In that case the higher
-`Cargo.toml` wins and no further bump is applied — this protects manual
-pre-bumps (e.g., `version = "2.0.0"` committed in advance of a major release)
-from being downgraded to `v1.1.0`.
+The manifest version (the crate's `[package].version`, or
+`[workspace.package].version` in a lockstep workspace) is read whether or
+not `version_sync` is enabled, in three places:
+
+| Where | Effect |
+|---|---|
+| a version strictly greater than the bumped one | the manifest wins and no further bump is applied, which keeps a manual pre-bump (`version = "2.0.0"` committed ahead of a major release) from being downgraded to `v1.1.0`; a manifest ahead of the last tag is a release signal on its own |
+| the first tag of a family that has none | the manifest version is the first tag when it is above `initial_version`, so an untagged crate at `1.2.0` is first tagged `v1.2.0` |
+| the [pre-1.0 demotion](#pre-1-0-demotion) | it reads the higher major of the previous tag and the manifest, so an untagged crate at `1.2.0` is not demoted |
+
+For a crate tagged on its own (a single crate, or `tag --crate`),
+`version_sync` decides whether a bump commit is made at all: with it, the
+commit writes the new version into the manifest, the enrolled
+`version_files` and, under `--changelog`, the changelog. A lockstep
+workspace and a bare `tag` of per-crate tags make the bump commit whatever
+`version_sync` says.
 
 ### Which tags count as versions
 

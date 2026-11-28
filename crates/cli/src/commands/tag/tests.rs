@@ -8,7 +8,12 @@ fn detect_bump_demoted(
     cfg: &ResolvedConfig,
     prev_tag: Option<&str>,
 ) -> BumpKind {
-    decide_bump(&untracked(messages), cfg, prev_tag).kind
+    decide_bump(
+        &untracked(messages),
+        cfg,
+        bump_base_major(cfg, prev_tag, None),
+    )
+    .kind
 }
 
 fn untracked(messages: &[String]) -> Vec<git::ReleaseMessage> {
@@ -2122,16 +2127,10 @@ fn detect_conventional_bump_major_wins_over_minor_and_patch() {
     assert_eq!(detect_conventional_bump(&msgs), Some(BumpKind::Major));
 }
 
-/// The same commit corpus must classify identically through the `tag`
-/// consumer (`detect_conventional_bump`, feeding the auto-tag precedence
-/// layers) and the `bump` consumer (`inference::classify`, feeding the
-/// dry-run plan) — the two commands previewing/cutting different releases
-/// from the same range is the drift this guards against.
+/// The conventional layer's classification, over the corpus `bump` previews
+/// through the same decision.
 #[test]
-fn conventional_classification_is_lockstep_between_tag_and_bump() {
-    use crate::commands::bump::inference;
-    use crate::commands::bump::plan::BumpLevel;
-
+fn conventional_classification_reads_every_marker() {
     let corpus: &[(&[&str], Option<BumpKind>)] = &[
         (&["revert: undo broken feature"], Some(BumpKind::Patch)),
         (
@@ -2161,18 +2160,7 @@ fn conventional_classification_is_lockstep_between_tag_and_bump() {
         assert_eq!(
             detect_conventional_bump(&msgs),
             *expected_tag,
-            "tag-side classification for {msgs:?}"
-        );
-        let expected_bump = match expected_tag {
-            Some(BumpKind::Major) => BumpLevel::Major,
-            Some(BumpKind::Minor) => BumpLevel::Minor,
-            Some(BumpKind::Patch) => BumpLevel::Patch,
-            Some(BumpKind::None) | None => BumpLevel::Skip,
-        };
-        let (level, _) = inference::classify(&msgs);
-        assert_eq!(
-            level, expected_bump,
-            "bump-side classification for {msgs:?}"
+            "classification for {msgs:?}"
         );
     }
 }
@@ -3004,6 +2992,50 @@ fn a_lock_refresh_cargo_refuses_stops_the_bump_with_cargos_message() {
             && text.contains("gone"),
         "{text}"
     );
+}
+
+/// A refusal `bump`'s writeback meets in the plan pass (a root manifest with
+/// no `[workspace.package]` table) stops `bump --commit --dry-run` as it
+/// stops the real run, with or without `--allow-dirty`, and nothing is
+/// written; an error that is not deterministic is left to the real run.
+#[test]
+fn a_plan_pass_refusal_stops_a_bump_dry_run_as_it_stops_the_real_run() {
+    let log = StageLogger::new("bump", Verbosity::Quiet);
+    let repo = tempfile::tempdir().unwrap();
+    let manifest = "[workspace]\nmembers = []\nresolver = \"2\"\n";
+    std::fs::write(repo.path().join("Cargo.toml"), manifest).unwrap();
+    commit_all_in_a_new_repo(repo.path());
+    let root_manifest = repo.path().join("Cargo.toml");
+    for dry_run in [true, false] {
+        for allow_dirty in [false, true] {
+            let case = format!("dry_run={dry_run} allow_dirty={allow_dirty}");
+            let err = refuse_writes_over_edits(repo.path(), dry_run, allow_dirty, &log, |_| {
+                crate::commands::bump::cargo_edit::rewrite_workspace_package_version(
+                    &root_manifest,
+                    "1.0.1",
+                )
+            })
+            .expect_err(&case);
+            assert!(
+                anodizer_core::error_class::is_deterministic(&err),
+                "{case}: {err:#}"
+            );
+            assert_eq!(
+                format!("{err:#}"),
+                "root Cargo.toml has no [workspace.package] table",
+                "{case}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&root_manifest).unwrap(),
+                manifest,
+                "{case}"
+            );
+        }
+        refuse_writes_over_edits(repo.path(), dry_run, true, &log, |_| -> Result<()> {
+            anyhow::bail!("a failure the real run meets again")
+        })
+        .unwrap_or_else(|err| panic!("dry_run={dry_run}: {err:#}"));
+    }
 }
 
 /// The three ways the repo-level bump can find no version to write, each with

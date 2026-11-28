@@ -20,7 +20,8 @@ pub(crate) struct TagPlan {
 pub(crate) struct PlanInputs<'a> {
     pub cfg: &'a ResolvedConfig,
     pub prev_tag: Option<&'a str>,
-    /// The bump `detect_bump_demoted` read from the commits since `prev_tag`.
+    /// The bump `decide_bump` read from the commits since `prev_tag`
+    /// (`BumpDecision::kind`).
     pub bump: BumpKind,
     /// The manifest version of the tagging unit (`[workspace.package].version`
     /// in lockstep mode, the crate's own `[package].version` otherwise).
@@ -209,6 +210,7 @@ pub(crate) fn plan_next_version(
         }
     }
 
+    let single = matches!(repo_shape, RepoShape::Single);
     let groups: Option<Vec<Vec<CrateConfig>>> = match repo_shape {
         RepoShape::PerCrate(groups) => Some(groups),
         RepoShape::FlatAggregate(crates) => Some(vec![crates]),
@@ -255,32 +257,51 @@ pub(crate) fn plan_next_version(
         });
     }
 
-    let prev_tag = find_previous_tag(&root, &cfg, config.git.as_ref(), remote_tags.names())?;
-    if let Some(ref tag) = prev_tag
-        && !git::has_commits_since_tag_in(&root, tag)?
-    {
-        let force = if cfg.prerelease {
-            cfg.force_without_changes_pre
-        } else {
-            cfg.force_without_changes
-        };
-        if !force {
-            return Ok(NextVersion {
-                plan: None,
-                skipped: vec![NoCut::NoChanges { since: Some(tag) }.line(&cfg)],
-            });
-        }
-    }
-    let messages = get_messages_for_bump(&root, &cfg, prev_tag.as_deref(), None)?;
-    let decision = decide_bump(&messages, &cfg, prev_tag.as_deref());
+    // The single crate of a one-entry `crates:` list is read over its own
+    // directory and manifest, as `tag` reads it; any other repository over
+    // every commit and the shared version.
+    let sole_crate = match config.crate_universe().as_slice() {
+        [only] if single => load_crate_tag_info(&config, &only.name).map(|info| info.path),
+        _ => None,
+    };
+    let shared = workspace
+        .as_ref()
+        .and_then(|ws| ws.workspace_package_version.clone());
+    let (paths, manifest): (Vec<&str>, Option<String>) = match sole_crate.as_deref() {
+        Some(path) => (vec![path], crate_manifest_version(&root, path).or(shared)),
+        None => (Vec::new(), shared),
+    };
+    let reads = TagReads {
+        root: &root,
+        git_config: config.git.as_ref(),
+        remote: &remote_tags,
+    };
+    let unit = repo_unit(
+        &root,
+        cfg.clone(),
+        reads,
+        &paths,
+        manifest,
+        UnitScope::EveryCrate,
+    )?;
+    let prev_tag = unit.prev_tag;
+    let Some(decision) = unit.decision else {
+        return Ok(NextVersion {
+            plan: None,
+            skipped: vec![
+                NoCut::NoChanges {
+                    since: prev_tag.as_deref(),
+                }
+                .line(&cfg),
+            ],
+        });
+    };
     let plan = planned_version(
         PlanInputs {
             cfg: &cfg,
             prev_tag: prev_tag.as_deref(),
             bump: decision.kind,
-            cargo_current_ver: workspace
-                .as_ref()
-                .and_then(|ws| ws.workspace_package_version.clone()),
+            cargo_current_ver: unit.manifest,
             version_override: None,
         },
         log,

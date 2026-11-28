@@ -18,6 +18,9 @@ pub(crate) struct BumpOpts {
     pub workspace: bool,
     pub exclude: Vec<String>,
     pub pre: Option<String>,
+    /// Overrides the config's `tag.default_bump` for an inferred level, as
+    /// `tag --default-bump` does.
+    pub default_bump: Option<String>,
     pub exact: bool,
     pub allow_dirty: bool,
     pub yes: bool,
@@ -113,7 +116,7 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
         &workspace_root,
     )?;
 
-    let rows = plan::build_plan(&workspace_root, &opts, bump_config.as_ref())
+    let rows = plan::build_plan(&workspace_root, &opts, bump_config.as_ref(), &log)
         .context("failed to build bump plan")?;
 
     if rows.is_empty() {
@@ -537,6 +540,7 @@ mod tests {
             workspace: false,
             exclude: vec![],
             pre: None,
+            default_bump: None,
             exact: false,
             allow_dirty: true,
             yes: true,

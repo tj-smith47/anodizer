@@ -96,14 +96,15 @@ fn parse_positional(arg: &Option<String>) -> Result<Positional> {
 /// Read every workspace member and build the plan.
 ///
 /// `anodizer_cfg` is the command's single shared `.anodizer.yaml` load
-/// (`None` when the repo has no config) — used so per-crate `tag_template`
-/// overrides bump's `<crate-name>-v` fallback. Without it, crates whose tag
-/// is bare `v{{ Version }}` (e.g. cfgd's primary crate) match no tag and
-/// inference scans all-of-history instead of the just-released range.
+/// (`None` when the repo has no config). An inferred level is the bump
+/// `anodizer tag` decides for the tagging unit that moves the crate
+/// ([`UnitBumps`](crate::commands::tag::UnitBumps)), so the preview reads the
+/// same tags, commit window and tag settings the tag run reads.
 pub fn build_plan(
     workspace_root: &Path,
     opts: &BumpOpts,
     anodizer_cfg: Option<&anodizer_core::config::Config>,
+    log: &anodizer_core::log::StageLogger,
 ) -> Result<Vec<PlanRow>> {
     let ws = cargo_edit::load_workspace(workspace_root)?
         .with_context(|| {
@@ -142,6 +143,18 @@ pub fn build_plan(
         }
     }
 
+    let default_config = anodizer_core::config::Config::default();
+    let tag_config = anodizer_cfg.unwrap_or(&default_config);
+    let units = match positional {
+        Positional::Infer => Some(crate::commands::tag::UnitBumps::read(
+            workspace_root,
+            tag_config,
+            opts.default_bump.as_deref(),
+            log,
+        )?),
+        _ => None,
+    };
+
     let mut rows: Vec<PlanRow> = Vec::new();
     for m in targets {
         let current_ver_str = resolve_member_version(m, &ws)?;
@@ -175,14 +188,22 @@ pub fn build_plan(
                 (*lv, next, r)
             }
             Positional::Infer => {
-                let tag_template = anodizer_cfg
-                    .as_ref()
-                    .and_then(|cfg| find_crate_in_config(cfg, &m.name))
-                    .map(|c| c.tag_family_template())
-                    .unwrap_or_default();
-                let tag_prefix = anodizer_core::git::per_crate_tag_prefix(&m.name, &tag_template);
-                let inferred =
-                    inference::infer_for_crate(workspace_root, m, &tag_prefix, anodizer_cfg)?;
+                let units = units.as_ref().expect("read for an inferred level");
+                let alone;
+                let unit = match units.unit_of(&m.name, ws.members.len()) {
+                    Some(unit) => unit,
+                    None => {
+                        alone = units.crate_alone(
+                            workspace_root,
+                            tag_config,
+                            &m.name,
+                            &inference::crate_dir_pathspec(workspace_root, m),
+                            &current_ver_str,
+                        )?;
+                        &alone
+                    }
+                };
+                let inferred = inference::infer_for_crate(unit);
                 match inferred.level {
                     BumpLevel::Skip => (BumpLevel::Skip, current.clone(), inferred.reason),
                     other => (

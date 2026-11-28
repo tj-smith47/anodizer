@@ -747,6 +747,13 @@ fn preflight_keeps_the_current_version_when_the_plan_fails() {
         "the plan arm must degrade; stderr:\n{stderr}"
     );
     assert!(
+        stderr.contains(&format!(
+            "skipped — {RECONCILE_TAG} is already released and HEAD has advanced past it, so \
+             this run does not publish that version"
+        )),
+        "an unplanned tree must not claim a release signal either way; stderr:\n{stderr}"
+    );
+    assert!(
         stderr.contains("Reconcile state") && stderr.contains("chocolatey"),
         "the report must still print; stderr:\n{stderr}"
     );
@@ -1507,12 +1514,196 @@ fn reconcile_sweep_skipped_end_to_end_when_head_advanced_past_the_tag() {
     assert_eq!(rows[0]["publisher"], "*");
     assert_eq!(rows[0]["state"], "skipped");
     assert_eq!(rows[0]["blocking"], false);
-    assert!(
-        rows[0]["detail"]
-            .as_str()
-            .is_some_and(|d| d.contains(RECONCILE_TAG) && d.contains("advanced past it")),
-        "the marker must name the version and why it was skipped: {rows:?}"
+    let detail = rows[0]["detail"].as_str().unwrap_or_default();
+    assert_eq!(
+        detail,
+        format!(
+            "{RECONCILE_TAG} is already released and HEAD has advanced past it with no \
+             release signal, so this tree publishes nothing"
+        ),
+        "the marker must name the version and why nothing is published: {rows:?}"
     );
+    // The page quotes the same detail for v0.22.2, in the text row and in
+    // the JSON marker.
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("general/preflight.md");
+    let quoted: Vec<String> = page
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            l.strip_prefix("•   skipped — ")
+                .or_else(|| {
+                    l.strip_prefix("\"detail\": \"")
+                        .and_then(|d| d.strip_suffix("\","))
+                })
+                .map(|d| d.replace("v0.22.2", RECONCILE_TAG))
+        })
+        .collect();
+    let unplanned = format!(
+        "{RECONCILE_TAG} is already released and HEAD has advanced past it, so this run \
+         does not publish that version"
+    );
+    assert_eq!(
+        quoted,
+        vec![detail.to_string(), unplanned, detail.to_string()],
+        "the page quotes the no-signal skip twice and the unplanned skip once"
+    );
+}
+
+/// A repository in `mode` ("single", "lockstep", "per-crate",
+/// "workspaces"): `fx-core`, and beside it `fx-cli` outside the single
+/// mode, tagged at 0.1.0 in their families, then one commit `subject`
+/// changing `fx-core` alone. `fx-core` publishes to a chocolatey feed that
+/// answers 404.
+fn signal_fixture(mode: &str, subject: &str) -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let crates: &[&str] = if mode == "single" {
+        &["fx-core"]
+    } else {
+        &["fx-core", "fx-cli"]
+    };
+    let lockstep = mode == "lockstep";
+    let members: Vec<String> = crates.iter().map(|c| format!("\"{c}\"")).collect();
+    let package = if lockstep {
+        "\n[workspace.package]\nversion = \"0.1.0\"\n"
+    } else {
+        ""
+    };
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            "[workspace]\nmembers = [{}]\nresolver = \"2\"\n{package}",
+            members.join(", ")
+        ),
+    )
+    .unwrap();
+    let (addr, _requests) =
+        anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder(vec![]);
+    let mut entries = String::new();
+    for name in crates {
+        std::fs::create_dir_all(dir.join(name).join("src")).unwrap();
+        let version = if lockstep {
+            "version.workspace = true".to_string()
+        } else {
+            "version = \"0.1.0\"".to_string()
+        };
+        std::fs::write(
+            dir.join(name).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\n{version}\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(name).join("src/lib.rs"), "").unwrap();
+        let template = match mode {
+            "single" | "lockstep" => "    tag_template: \"v{{ Version }}\"\n".to_string(),
+            _ => String::new(),
+        };
+        let publish = if *name == "fx-core" {
+            format!(
+                "    publish:\n      chocolatey:\n        required: true\n        api_key: fixture-key\n        source_repo: \"http://{addr}\"\n"
+            )
+        } else {
+            String::new()
+        };
+        let entry = format!("  - name: {name}\n    path: {name}\n{template}{publish}");
+        if mode == "workspaces" {
+            entries.push_str(&format!("  - name: w{name}\n    crates:\n"));
+            for line in entry.lines() {
+                entries.push_str(&format!("    {line}\n"));
+            }
+        } else {
+            entries.push_str(&entry);
+        }
+    }
+    let key = if mode == "workspaces" {
+        "workspaces"
+    } else {
+        "crates"
+    };
+    std::fs::write(
+        dir.join(".anodizer.yaml"),
+        format!("project_name: fx\n{key}:\n{entries}"),
+    )
+    .unwrap();
+    run_git(dir, &["init", "-q", "-b", "master"]);
+    run_git(dir, &["config", "user.email", "test@test.com"]);
+    run_git(dir, &["config", "user.name", "Test"]);
+    run_git(dir, &["add", "-A"]);
+    run_git(dir, &["commit", "-q", "-m", "fixture"]);
+    let tags: &[&str] = match mode {
+        "single" | "lockstep" => &["v0.1.0"],
+        _ => &["fx-core-v0.1.0", "fx-cli-v0.1.0"],
+    };
+    for tag in tags {
+        run_git(dir, &["tag", tag]);
+    }
+    std::fs::write(dir.join("fx-core/src/lib.rs"), "// one\n").unwrap();
+    run_git(dir, &["add", "-A"]);
+    run_git(dir, &["commit", "-q", "-m", subject]);
+    tmp
+}
+
+const CURRENT_VERSION_SUFFIX: &str = "; publisher probes use the current version";
+
+/// The suffix naming the current version rides only on a skip line of a
+/// run that found no plan: with a plan, an unchanged crate's skip line
+/// stands alone and the probes use the planned version. The reconcile
+/// sweep says nothing is published only when the plan found no release
+/// signal.
+#[test]
+fn the_current_version_suffix_and_the_sweep_say_whether_a_plan_was_found_in_every_config_mode() {
+    if !tool_on_path("git") {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    if !tool_on_path("xmllint") {
+        eprintln!("skipping: xmllint not on PATH (chocolatey's tool requirement)");
+        return;
+    }
+    for mode in ["single", "lockstep", "per-crate", "workspaces"] {
+        let tmp = signal_fixture(mode, "feat: one");
+        let (out, stderr) = run_verbose_preflight(tmp.path());
+        assert!(out.status.success(), "[{mode}] feat:\n{stderr}");
+        assert!(
+            stderr.contains("publisher probes use the planned version 0.2.0"),
+            "[{mode}] a plan names its version:\n{stderr}"
+        );
+        assert!(
+            !stderr.contains(CURRENT_VERSION_SUFFIX),
+            "[{mode}] no skip line carries the current-version suffix beside a plan:\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("with no release signal"),
+            "[{mode}] a planned run never says nothing is published:\n{stderr}"
+        );
+        if matches!(mode, "per-crate" | "workspaces") {
+            assert!(
+                stderr
+                    .contains("skipped tag for crate 'fx-cli' — no changes since fx-cli-v0.1.0\n"),
+                "[{mode}] the unchanged crate's skip line stands alone:\n{stderr}"
+            );
+        }
+
+        let tmp = signal_fixture(mode, "chore: tidy");
+        let (out, stderr) = run_verbose_preflight(tmp.path());
+        assert!(out.status.success(), "[{mode}] chore:\n{stderr}");
+        assert!(
+            stderr.contains(&format!("{CURRENT_VERSION_SUFFIX} 0.1.0")),
+            "[{mode}] with no plan the skip line names the current version:\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("publisher probes use the planned version"),
+            "[{mode}] no plan is named:\n{stderr}"
+        );
+        if matches!(mode, "single" | "lockstep") {
+            assert!(
+                stderr.contains(
+                    "v0.1.0 is already released and HEAD has advanced past it with no \
+                     release signal, so this tree publishes nothing"
+                ),
+                "[{mode}] the sweep says nothing is published:\n{stderr}"
+            );
+        }
+    }
 }
 
 /// End-to-end, HEAD EXACTLY AT the tag: the resolved version IS the version

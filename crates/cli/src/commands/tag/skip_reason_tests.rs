@@ -14,6 +14,15 @@ fn default_cfg() -> ResolvedConfig {
     cfg_of(TagConfig::default())
 }
 
+/// [`decide_bump`] with the demotion read from the previous tag alone.
+fn decide(
+    messages: &[git::ReleaseMessage],
+    cfg: &ResolvedConfig,
+    prev_tag: Option<&str>,
+) -> BumpDecision {
+    decide_bump(messages, cfg, bump_base_major(cfg, prev_tag, None))
+}
+
 fn msgs(commits: &[(&str, &str)]) -> Vec<git::ReleaseMessage> {
     commits
         .iter()
@@ -43,7 +52,7 @@ const CFGD_SHAPE: &[(&str, &str)] = &[
 
 #[test]
 fn a_token_decides_and_is_named_as_the_token_layer() {
-    let d = decide_bump(
+    let d = decide(
         &msgs(&[("aaaaaaa", "fix: a"), ("bbbbbbb", "chore: b #minor")]),
         &default_cfg(),
         Some("v1.0.0"),
@@ -54,11 +63,12 @@ fn a_token_decides_and_is_named_as_the_token_layer() {
 
 #[test]
 fn the_veto_names_its_commit_the_bump_it_held_back_and_the_commits_asking() {
-    let d = decide_bump(&msgs(CFGD_SHAPE), &default_cfg(), Some("v0.3.0"));
+    let d = decide(&msgs(CFGD_SHAPE), &default_cfg(), Some("v0.3.0"));
     assert_eq!(
         d,
         BumpDecision {
             kind: BumpKind::None,
+            undemoted: BumpKind::None,
             layer: BumpLayer::Veto,
             vetoed_by: refs(&[("4f1112c", "ci: pin the runner image #none")]),
             held_back: BumpKind::Patch,
@@ -78,7 +88,7 @@ fn a_veto_over_default_bump_holds_back_what_default_bump_asks_for() {
         default_bump: Some("patch".to_string()),
         ..Default::default()
     });
-    let d = decide_bump(
+    let d = decide(
         &msgs(&[("aaaaaaa", "chore: a #none")]),
         &cfg,
         Some("v1.0.0"),
@@ -89,7 +99,7 @@ fn a_veto_over_default_bump_holds_back_what_default_bump_asks_for() {
 
 #[test]
 fn a_veto_holding_nothing_back_reads_none() {
-    let d = decide_bump(
+    let d = decide(
         &msgs(&[("aaaaaaa", "chore: a #none"), ("bbbbbbb", "docs: b")]),
         &default_cfg(),
         Some("v1.0.0"),
@@ -103,7 +113,7 @@ fn the_held_back_bump_is_demoted_as_the_bump_itself_would_be() {
         bump_minor_pre_major: Some(true),
         ..Default::default()
     });
-    let d = decide_bump(
+    let d = decide(
         &msgs(&[("aaaaaaa", "feat!: a"), ("bbbbbbb", "ci: b #none")]),
         &cfg,
         Some("v0.4.0"),
@@ -113,7 +123,7 @@ fn the_held_back_bump_is_demoted_as_the_bump_itself_would_be() {
 
 #[test]
 fn the_conventional_layer_names_the_commits_of_the_strongest_type() {
-    let d = decide_bump(
+    let d = decide(
         &msgs(&[("aaaaaaa", "fix: a"), ("bbbbbbb", "feat: b")]),
         &default_cfg(),
         Some("v1.0.0"),
@@ -127,7 +137,7 @@ fn the_conventional_layer_names_the_commits_of_the_strongest_type() {
 
 #[test]
 fn default_bump_decides_a_window_with_no_release_worthy_commit() {
-    let d = decide_bump(
+    let d = decide(
         &msgs(&[("aaaaaaa", "chore: a")]),
         &default_cfg(),
         Some("v1.0.0"),
@@ -137,7 +147,7 @@ fn default_bump_decides_a_window_with_no_release_worthy_commit() {
 
 #[test]
 fn a_squash_merges_listed_subjects_count_with_their_commit() {
-    let d = decide_bump(
+    let d = decide(
         &msgs(&[
             ("aaaaaaa", "feat: squash (#1)"),
             ("aaaaaaa", "fix: inner"),
@@ -152,7 +162,7 @@ fn a_squash_merges_listed_subjects_count_with_their_commit() {
 #[test]
 fn the_veto_line_names_the_commit_the_held_back_bump_and_the_remedy() {
     let cfg = default_cfg();
-    let d = decide_bump(&msgs(CFGD_SHAPE), &cfg, Some("v0.3.0"));
+    let d = decide(&msgs(CFGD_SHAPE), &cfg, Some("v0.3.0"));
     let skip = NoCut::NoBump {
         decision: &d,
         prev_tag: Some("v0.3.0"),
@@ -176,7 +186,7 @@ fn every_line_spells_the_tokens_the_config_sets() {
         major_string_token: Some("[break]".to_string()),
         ..Default::default()
     });
-    let d = decide_bump(
+    let d = decide(
         &msgs(&[("aaaaaaa", "ci: x [hold]"), ("bbbbbbb", "fix: y")]),
         &cfg,
         Some("v1.0.0"),
@@ -199,7 +209,7 @@ fn every_line_spells_the_tokens_the_config_sets() {
 #[test]
 fn a_veto_holding_nothing_and_default_bump_name_their_window() {
     let cfg = default_cfg();
-    let held_nothing = decide_bump(
+    let held_nothing = decide(
         &msgs(&[("aaaaaaa", "ci: a #none"), ("bbbbbbb", "ci: b #none")]),
         &cfg,
         Some("v1.0.0"),
@@ -214,7 +224,7 @@ fn a_veto_holding_nothing_and_default_bump_name_their_window() {
         "aaaaaaa \"ci: a #none\" and bbbbbbb \"ci: b #none\" carry #none, and no commit since \
          v1.0.0 asks for a release"
     );
-    let no_signal = decide_bump(
+    let no_signal = decide(
         &msgs(&[("aaaaaaa", "chore: a"), ("bbbbbbb", "docs: b")]),
         &cfg,
         Some("v1.0.0"),
@@ -234,7 +244,7 @@ fn a_veto_holding_nothing_and_default_bump_name_their_window() {
 #[test]
 fn more_than_three_commits_are_counted_after_the_first_three() {
     let cfg = default_cfg();
-    let d = decide_bump(
+    let d = decide(
         &msgs(&[
             ("0000000", "ci: x #none"),
             ("1111111", "fix: 1"),
@@ -291,24 +301,25 @@ fn the_branch_and_no_change_lines_and_the_per_crate_form() {
 }
 
 #[test]
-fn bump_gives_the_veto_reason_tag_gives() {
-    let config = Config::default();
-    let bump = decide_crate_bump(
-        &msgs(CFGD_SHAPE),
-        Some(&config),
-        "v",
-        Some("v0.3.0"),
-        "--version",
+fn the_demotion_reads_the_version_the_bump_applies_to_and_never_a_missing_tag_as_zero() {
+    let cfg = cfg_of(TagConfig {
+        bump_minor_pre_major: Some(true),
+        ..Default::default()
+    });
+    let breaking = msgs(&[("a1a1a1a", "feat!: break")]);
+    let base = |tag, manifest| bump_base_major(&cfg, tag, manifest);
+    assert_eq!(base(None, Some("1.2.0")), 1, "an untagged 1.x crate");
+    assert_eq!(base(None, None), 0, "initial_version 0.0.0");
+    assert_eq!(base(Some("v0.3.0"), Some("1.0.0")), 1, "a manifest ahead");
+    assert_eq!(base(Some("v2.0.0"), Some("0.1.0")), 2, "a tag ahead");
+    assert_eq!(
+        decide_bump(&breaking, &cfg, base(None, Some("1.2.0"))).kind,
+        BumpKind::Major
     );
-    let cfg = default_cfg();
-    let tag_reason = NoCut::NoBump {
-        decision: &decide_bump(&msgs(CFGD_SHAPE), &cfg, Some("v0.3.0")),
-        prev_tag: Some("v0.3.0"),
-        version_flag: Some("--version"),
-    }
-    .reason(&cfg);
-    assert_eq!(bump.veto_reason.as_deref(), Some(tag_reason.as_str()));
-    assert_eq!(bump.decision.kind, BumpKind::None);
+    assert_eq!(
+        decide_bump(&breaking, &cfg, base(Some("v0.3.0"), Some("0.3.0"))).kind,
+        BumpKind::Minor
+    );
 }
 
 /// A tag run that cuts nothing prints its stdout payload (`part=none`, or the

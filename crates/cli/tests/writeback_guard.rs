@@ -847,6 +847,7 @@ fn every_pre_write_refusal_of_tag_and_bump_exits_2_in_every_config_mode() {
     for sentence in [
         "Every refusal made before the writeback writes anything (an uncommitted edit in a file it writes, a dirty tree for `bump`, a missing git identity, an enrolled version file that is missing or whose `match` selects nothing) exits `2` with the `anodizer-error-class: deterministic` line",
         "A dry run stops on a missing version file or a `match` that selects nothing with the same error, since its preview reads the same file.",
+        "`anodizer bump --commit --dry-run` stops the same way on a refusal its writeback meets (a root `Cargo.toml` with no `[workspace.package]` table, say) instead of warning and going on.",
         "A `cargo update` that fails after the writeback wrote exits `1`, with the files put back.",
         "Every exit code is listed under [Exit codes](@/docs/reference/cli.md#exit-codes).",
     ] {
@@ -943,6 +944,103 @@ fn every_pre_write_refusal_of_tag_and_bump_exits_2_in_every_config_mode() {
         let (_tools, path) = refusing_cargo();
         let (code, out) = anodizer_status(&proj, &tag_args(mode, name), Some(&path));
         assert_eq!(code, Some(1), "{mode} refused lock refresh: {out}");
+    }
+}
+
+/// A crate tagged on its own (a single crate, or `tag --crate`) with
+/// `version_sync` off makes no bump commit, so `tag` leaves its enrolled
+/// version file and its changelog as they are and says so, naming them and
+/// the setting that rewrites them, in the dry run and the real run. A
+/// lockstep repository and a bare `tag` of per-crate tags rewrite the file
+/// whatever `version_sync` says, and print no such warning.
+#[test]
+fn a_single_crate_without_version_sync_says_it_leaves_its_version_files_in_every_config_mode() {
+    assert!(
+        tool_on_path("git") && tool_on_path("cargo"),
+        "this test runs git and cargo"
+    );
+    // (mode, `--crate` given, the crate the warning names when it is printed)
+    let cases: [(&str, bool, Option<&str>); 6] = [
+        ("single crate", false, Some("n")),
+        ("lockstep", false, None),
+        ("per-crate", true, Some("b")),
+        ("per-crate", false, None),
+        ("workspaces", true, Some("b")),
+        ("workspaces", false, None),
+    ];
+    for (mode, by_crate, warned) in cases {
+        let base = if mode == "workspaces" {
+            "per-crate"
+        } else {
+            mode
+        };
+        let (_top, repo, proj, name) = fixture(base, Lock::Tracked, "");
+        let label = format!("{mode} (--crate: {by_crate})");
+        let config = proj.join(".anodizer.yaml");
+        let text = if mode == "workspaces" {
+            "workspaces:\n  - name: wa\n    crates:\n      - name: a\n        path: a\n        tag_template: \"a-v{{ .Version }}\"\n  - name: wb\n    crates:\n      - name: b\n        path: b\n        tag_template: \"b-v{{ .Version }}\"\n".to_string()
+        } else {
+            std::fs::read_to_string(&config)
+                .unwrap()
+                .replace("    version_sync:\n      enabled: true\n", "")
+        };
+        write(&config, &text);
+        write(&proj.join("docs/install.md"), "install 1.0.0\n");
+        write(&proj.join("CHANGELOG.md"), "# Changelog\n");
+        run_git(&repo, &["add", "-A"]);
+        enroll(
+            &repo,
+            &proj,
+            "version_files:\n  - docs/install.md\nchangelog: {}\n",
+        );
+        let mut args = if by_crate {
+            tag_args(base, name)
+        } else {
+            vec!["tag".to_string()]
+        };
+        args.push("--changelog".to_string());
+        let mut dry = args.clone();
+        dry.push("--dry-run".to_string());
+        let (ok, dry_out) = anodizer(&proj, &dry, None);
+        assert!(ok, "{label}: {dry_out}");
+        let (ok, out) = anodizer(&proj, &args, None);
+        assert!(ok, "{label}: {out}");
+        let install = std::fs::read_to_string(proj.join("docs/install.md")).unwrap();
+        if let Some(owner) = warned {
+            let warning = format!(
+                "Warning version_sync is off for '{owner}', so the tag leaves docs/install.md, the changelog as they are and makes no bump commit; set version_sync.enabled: true on the crate to rewrite them in the bump commit"
+            );
+            for text in [&dry_out, &out] {
+                assert!(
+                    text.lines().any(|l| l.trim_start() == warning),
+                    "{label}: {text}"
+                );
+            }
+            let page =
+                anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/auto-tagging.md")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+            let quoted = warning
+                .trim_start_matches("Warning ")
+                .replace(&format!("'{owner}'"), "'app'");
+            assert!(
+                page.contains(&format!("`{quoted}`")),
+                "{label}: the page quotes {quoted}"
+            );
+            assert_eq!(install, "install 1.0.0\n", "{label}");
+            let tag = if owner == "n" { "v1.1.0" } else { "b-v1.1.0" };
+            assert_eq!(
+                git_out(&repo, &["tag", "--points-at", "HEAD"]),
+                tag,
+                "{label}"
+            );
+        } else {
+            for text in [&dry_out, &out] {
+                assert!(!text.contains("version_sync is off"), "{label}: {text}");
+            }
+            assert_eq!(install, "install 1.1.0\n", "{label}: {out}");
+        }
     }
 }
 

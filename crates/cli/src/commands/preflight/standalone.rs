@@ -84,12 +84,20 @@ fn seed_planned_version(
         Ok(_) => match crate::commands::tag::plan_next_version(config_override, log) {
             Err(e) if e.is::<crate::commands::tag::FamilyAhead>() => return Err(e),
             Ok(next) => {
+                // With a plan, the skipped lines name crates left out of it
+                // and the probes use the planned versions, so only a run
+                // with no plan at all keeps the current version.
                 for line in &next.skipped {
-                    log.verbose(&format!(
-                        "{line}; publisher probes use the current version {}",
-                        ctx.version()
-                    ));
+                    if next.plan.is_some() {
+                        log.verbose(line);
+                    } else {
+                        log.verbose(&format!(
+                            "{line}; publisher probes use the current version {}",
+                            ctx.version()
+                        ));
+                    }
                 }
+                ctx.no_release_signal = next.plan.is_none();
                 Ok(next.plan)
             }
             Err(e) => Err(format!("could not plan the next version: {e:#}")),

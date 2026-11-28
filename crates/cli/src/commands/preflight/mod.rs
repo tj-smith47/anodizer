@@ -863,10 +863,17 @@ fn reconcile_sweep(ctx: &Context, log: &StageLogger) -> ReconcileSweep {
         // a required `Diverged` is exactly the signal the operator needs.
         Ok(TagPosition::Missing) | Ok(TagPosition::AtHead) => ReconcileSweep::Applies,
         Ok(TagPosition::AncestorOfHead) => ReconcileSweep::Stale {
-            reason: format!(
-                "{tag} is already released and HEAD has advanced past it; \
-                 this tree will cut a new version"
-            ),
+            reason: if ctx.no_release_signal {
+                format!(
+                    "{tag} is already released and HEAD has advanced past it \
+                     with no release signal, so this tree publishes nothing"
+                )
+            } else {
+                format!(
+                    "{tag} is already released and HEAD has advanced past it, \
+                     so this run does not publish that version"
+                )
+            },
         },
         // A tag off HEAD's history (an older checkout, a divergent branch) is
         // just as unpublishable from here, but claiming HEAD advanced past it

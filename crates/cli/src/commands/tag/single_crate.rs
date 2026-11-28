@@ -1,5 +1,31 @@
 use super::*;
 
+/// The warning a single crate's `tag` prints when `version_sync` is off and
+/// the config still names files the bump commit would carry: the enrolled
+/// version files and the changelog are left as they are, since that commit
+/// is made only under `version_sync`. `None` when nothing is left.
+pub(crate) fn version_sync_off_warning(
+    owner: &str,
+    version_files: &[anodizer_core::config::VersionFileEntry],
+    changelog: bool,
+) -> Option<String> {
+    let mut left: Vec<String> = version_files.iter().map(|f| f.path().to_string()).collect();
+    left.dedup();
+    if changelog {
+        left.push("the changelog".to_string());
+    }
+    if left.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "version_sync is off for '{owner}', so the tag leaves {} as {} and makes no bump commit; \
+         set version_sync.enabled: true on the crate to rewrite {} in the bump commit",
+        left.join(", "),
+        if left.len() == 1 { "it is" } else { "they are" },
+        if left.len() == 1 { "it" } else { "them" },
+    ))
+}
+
 /// Bring one configured crate's manifests to `new_version`: rewrite its own
 /// `[package].version`, propagate that version into sibling `path + version`
 /// dep minimums, and heal every remaining stale minimum in the Cargo workspace

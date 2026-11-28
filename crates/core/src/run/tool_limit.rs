@@ -578,12 +578,6 @@ mod tests {
             ),
             (
                 "core/src/git/commits/repo_state.rs",
-                "log_subjects_for_range",
-                1,
-                "a git command over the checkout, which takes seconds",
-            ),
-            (
-                "core/src/git/commits/repo_state.rs",
                 "paths_changed_since_tag_in",
                 1,
                 "a git command over the checkout, which takes seconds",

@@ -108,6 +108,36 @@ fn a_put_back_that_fails_goes_on_and_names_what_it_left() {
     assert!(note.ends_with("; see `git status`"), "{note}");
 }
 
+/// A path whose index entries git could not list when the run recorded it
+/// gets its bytes back, and the note names the index entry it could not give
+/// back with git's words; a path read cleanly beside it is put back whole.
+#[test]
+#[serial(tree_guard)]
+fn an_index_entry_unread_at_its_record_is_named_as_left() {
+    let tmp = repo();
+    let dir = tmp.path();
+    let index = dir.join(".git/index");
+    let guard = TreeGuard::take(dir);
+    write_recorded(&dir.join("a.txt"), "a1\n").unwrap();
+    let saved = std::fs::read(&index).unwrap();
+    std::fs::write(&index, "not an index").unwrap();
+    write_recorded(&dir.join("b.txt"), "b1\n").unwrap();
+    std::fs::write(&index, saved).unwrap();
+    let outcome = guard.put_back();
+    drop(guard);
+    assert_eq!(read(&dir.join("a.txt")), "a0\n");
+    assert_eq!(read(&dir.join("b.txt")), "b0\n");
+    let note = outcome.note().unwrap();
+    assert!(note.starts_with("the run put back "), "{note}");
+    assert!(note.contains("a.txt; could not put back "), "{note}");
+    assert!(
+        note.contains(
+            "b.txt (the file is put back; index entry: could not read it when the run recorded it ("
+        ),
+        "{note}"
+    );
+}
+
 #[test]
 #[serial(tree_guard)]
 fn a_panic_in_the_writeback_puts_the_files_back() {

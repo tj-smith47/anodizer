@@ -52,8 +52,9 @@ struct Entry {
     /// The path's index entries when it was recorded (empty when the index
     /// did not hold it), so a change staged while the run went on, the
     /// worktree left alone (`git add -p`), is told from the run's own
-    /// staging; `None` outside a checkout.
-    index_before: Option<Vec<IndexEntry>>,
+    /// staging; `None` outside a checkout. Git's words when they could not be
+    /// read, so the put-back names the entry it cannot give back.
+    index_before: Option<Result<Vec<IndexEntry>, String>>,
 }
 
 /// An edit a bump commit would carry that the run did not make.
@@ -259,7 +260,7 @@ pub fn record_before_write(path: &Path) -> std::io::Result<()> {
     let edited = top.as_deref().and_then(|top| path_edit_state(top, &path));
     let index_before = top
         .as_deref()
-        .and_then(|top| read_path_index(top, &rel_in(top, &path)?).ok());
+        .and_then(|top| Some(read_path_index(top, &rel_in(top, &path)?)));
     let before = match std::fs::read(&path) {
         Ok(bytes) => Before::Bytes(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Before::Absent,
@@ -410,7 +411,7 @@ pub fn edits_the_run_did_not_make(paths: &[PathBuf]) -> Vec<(PathBuf, ForeignEdi
                     path: p,
                     before_the_run,
                     written: entry.written.clone(),
-                    index_before: entry.index_before.clone(),
+                    index_before: entry.index_before.clone().and_then(Result::ok),
                 })
             })
             .collect();
@@ -606,7 +607,7 @@ fn put_back_journal(journal: &Mutex<Journal>) -> PutBack {
             },
         };
         let rel = checkout.as_ref().and_then(|c| rel_in(&c.top, &entry.path));
-        if let (Some(rel), Some(was)) = (rel, &entry.index_before)
+        if let (Some(rel), Some(Ok(was))) = (rel, &entry.index_before)
             && !matches!(entry.before, Before::Unreadable(_))
         {
             index_paths.push(IndexWork {
@@ -625,6 +626,13 @@ fn put_back_journal(journal: &Mutex<Journal>) -> PutBack {
             Fate::Restored => outcome.restored.push(entry.path.clone()),
             Fate::Merged => outcome.merged.push(entry.path.clone()),
             Fate::Left(why) => outcome.left.push((entry.path.clone(), why)),
+        }
+        if let Some(Err(why)) = &entry.index_before {
+            index_failed(
+                &mut outcome,
+                &entry.path,
+                &format!("could not read it when the run recorded it ({why})"),
+            );
         }
     }
     if let Some(checkout) = checkout {

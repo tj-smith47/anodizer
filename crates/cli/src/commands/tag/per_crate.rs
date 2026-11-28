@@ -19,8 +19,6 @@ pub(crate) fn compute_per_crate_tags(
     remote_tags: &git::RemoteTags,
     log: &StageLogger,
 ) -> Result<PerCrateTags> {
-    use crate::commands::release::detect_changed_crates_pub;
-
     // Use the already-loaded config when available to avoid a redundant disk
     // read; fall back to a fresh load, then to an empty default for fixture
     // repos that have no config file (e.g. integration-test temp dirs).
@@ -38,70 +36,33 @@ pub(crate) fn compute_per_crate_tags(
         &fallback
     };
 
-    // Run change detection across ALL crates so depends_on propagation works.
-    let all_known: Vec<CrateConfig> = anodizer_config
-        .crate_universe()
-        .into_iter()
-        .cloned()
-        .collect();
-    let changed_names = detect_changed_crates_pub(
-        workspace_root,
-        &all_known,
-        anodizer_config.git.as_ref(),
-        anodizer_config.monorepo_tag_prefix(),
-        remote_tags.names(),
-        log,
-    )?;
-
-    use std::collections::HashSet;
-    let changed_set: HashSet<&str> = changed_names.iter().map(|s| s.as_str()).collect();
+    // Change detection runs across ALL crates so depends_on propagation works.
+    let changed = changed_crates(workspace_root, anodizer_config, remote_tags, log)?;
+    let reads = TagReads {
+        root: workspace_root,
+        git_config,
+        remote: remote_tags,
+    };
 
     let mut results: Vec<GroupTagResult> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
 
     for group in groups {
         let names: Vec<&str> = group.iter().map(|c| c.name.as_str()).collect();
-        let first = &group[0];
-        let tag_prefix = git::per_crate_tag_prefix(&first.name, &first.tag_family_template());
-
-        // Determine the previous tag for this group (use first crate's template).
-        // Per-group only the tag_prefix (from this group's template) and
-        // custom_tag (never applies in per-crate dispatch) differ from `cfg`.
-        let group_cfg = ResolvedConfig {
-            tag_prefix: tag_prefix.clone(),
-            custom_tag: None,
-            ..cfg.clone()
-        };
-
-        let prev_tag =
-            find_previous_tag(workspace_root, &group_cfg, git_config, remote_tags.names())?;
-
-        // A group is selected if any of its crates appears in changed_names.
-        let group_selected = group.iter().any(|c| changed_set.contains(c.name.as_str()));
-        if !group_selected {
+        let GroupWindow {
+            cfg: group_cfg,
+            prev_tag,
+            manifest,
+            decision,
+        } = group_window(workspace_root, group, cfg, reads, &changed)?;
+        let tag_prefix = group_cfg.tag_prefix.clone();
+        let Some(decision) = decision else {
             let skip = NoCut::NoChanges {
                 since: prev_tag.as_deref(),
             };
             skipped.push(skip.crate_line(&group_cfg, &names));
             continue;
-        }
-
-        // Scan commits across all paths in the group.
-        let mut all_messages: Vec<git::ReleaseMessage> = Vec::new();
-        for crate_cfg in group {
-            // Propagate a failed scan: swallowing it here turned a git error
-            // into "no bump signal" and a silent no-release at default
-            // verbosity. `group_cfg` (not `cfg`) matches the sibling
-            // `decide_bump` call; only `branch_history` is read.
-            let msgs = get_messages_for_bump(
-                workspace_root,
-                &group_cfg,
-                prev_tag.as_deref(),
-                Some(&crate_cfg.path),
-            )?;
-            all_messages.extend(msgs);
-        }
-        let decision = decide_bump(&all_messages, &group_cfg, prev_tag.as_deref());
+        };
 
         // The group's own manifest version drives the same Cargo-ahead model
         // the lockstep path applies, so a first tag starts from the crate's
@@ -111,7 +72,7 @@ pub(crate) fn compute_per_crate_tags(
                 cfg: &group_cfg,
                 prev_tag: prev_tag.as_deref(),
                 bump: decision.kind,
-                cargo_current_ver: group_manifest_version(group, workspace_root),
+                cargo_current_ver: manifest,
                 version_override: None,
             },
             log,

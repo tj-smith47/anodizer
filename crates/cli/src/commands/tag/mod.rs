@@ -11,6 +11,7 @@ mod single_crate;
 mod skip_reason;
 #[cfg(test)]
 mod skip_reason_tests;
+mod unit_bump;
 mod version_plan;
 mod workspace_bump;
 
@@ -31,6 +32,7 @@ pub(crate) use repo_shape::*;
 pub(crate) use run::run;
 pub(crate) use single_crate::*;
 pub(crate) use skip_reason::NoCut;
+pub(crate) use unit_bump::*;
 pub(crate) use version_plan::*;
 pub(crate) use workspace_bump::*;
 
@@ -136,7 +138,7 @@ fn resolve_effective_sign(opts: &TagOpts, config_sign: Option<bool>) -> bool {
 /// Resolved tag configuration with defaults applied.
 #[derive(Clone)]
 pub(crate) struct ResolvedConfig {
-    default_bump: String,
+    pub(crate) default_bump: String,
     bump_minor_pre_major: bool,
     bump_patch_for_minor_pre_major: bool,
     tag_prefix: String,

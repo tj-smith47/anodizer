@@ -72,7 +72,7 @@ pub struct Cli {
         help = "Path to config file (overrides auto-detection); the command moves into that file's directory before it runs, so the run reads and writes as if started there"
     )]
     pub config: Option<PathBuf>,
-    #[arg(long, global = true, help = "Enable verbose output")]
+    #[arg(long, short = 'v', global = true, help = "Enable verbose output")]
     pub verbose: bool,
     #[arg(long, global = true, help = "Enable debug output")]
     pub debug: bool,
@@ -558,7 +558,7 @@ pub enum Commands {
         /// recovery where the operator must pin a precise version.
         #[arg(long = "version", value_name = "VERSION")]
         version_override: Option<String>,
-        #[arg(long, help = "Override default bump type (patch/minor/major)")]
+        #[arg(long, help = "Override default_bump (patch/minor/major/none)")]
         default_bump: Option<String>,
         #[arg(long = "crate", help = "Tag a specific crate in a workspace")]
         crate_name: Option<String>,
@@ -757,10 +757,13 @@ pub enum Commands {
         )]
         dry_run: bool,
     },
-    /// Bump crate versions (Conventional Commits → semver level)
+    /// Bump crate versions (inferred the way `anodizer tag` decides its bump, or an explicit level)
     ///
-    /// Infers the per-crate level from commits since each crate's last tag
-    /// when no positional argument is given. `patch|minor|major`, an explicit
+    /// With no positional argument, each crate's level is the bump `anodizer
+    /// tag` would cut for the tagging unit that moves it: the same tags (the
+    /// release remote's deciding), commit window, `branch_history`, bump
+    /// tokens, none-token veto, Conventional Commits, `default_bump` (or
+    /// `--default-bump`) and pre-1.0 demotion. `patch|minor|major`, an explicit
     /// version, or `release` (strip prerelease) are also accepted.
     Bump {
         #[arg(help = "patch | minor | major | <version> | release (omit to infer)")]
@@ -788,6 +791,8 @@ pub enum Commands {
         exclude: Vec<String>,
         #[arg(long, help = "Append a prerelease identifier (e.g. rc.1)")]
         pre: Option<String>,
+        #[arg(long, help = "Override default_bump (patch/minor/major/none)")]
+        default_bump: Option<String>,
         #[arg(long, help = "Do not rewrite dependents' [dependencies] version specs")]
         exact: bool,
         #[arg(

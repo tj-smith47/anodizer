@@ -1449,50 +1449,6 @@ fn head_commit_timestamp_in_returns_pinned_committer_epoch() {
     );
 }
 
-// log_subjects_for_range
-
-#[test]
-fn log_subjects_for_range_returns_full_bodies_for_path() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    init_bare_repo(dir);
-    commit_file(dir, "watched", "0", "feat: A\n\nbody of A");
-    commit_file(dir, "watched", "1", "fix: B");
-
-    let bodies = log_subjects_for_range(dir, "HEAD", "watched", false).unwrap();
-    assert_eq!(bodies.len(), 2);
-    // %B is subject+body; newest-first.
-    assert!(bodies[0].text.starts_with("fix: B"));
-    assert!(bodies[1].text.contains("feat: A") && bodies[1].text.contains("body of A"));
-}
-
-#[test]
-fn log_subjects_for_range_returns_empty_when_range_invalid() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    init_bare_repo(dir);
-    commit_file(dir, "a", "0", "initial");
-    // A range referencing a non-existent ref makes git fail; the helper
-    // maps that to an empty Vec, not an error.
-    let bodies = log_subjects_for_range(dir, "no-such-ref..HEAD", "a", false).unwrap();
-    assert!(bodies.is_empty());
-}
-
-/// A pathspec fatal (empty pathspec) is a REAL failure, not an empty
-/// history — collapsing it into `Ok(vec![])` made `bump` preview Skip
-/// for root-level crates.
-#[test]
-fn log_subjects_for_range_propagates_pathspec_fatal() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    init_bare_repo(dir);
-    commit_file(dir, "a", "0", "initial");
-    let err = log_subjects_for_range(dir, "HEAD", "", false)
-        .expect_err("empty pathspec must be an error, not empty success")
-        .to_string();
-    assert!(err.contains("git log HEAD failed"), "{err}");
-}
-
 // stage_and_commit_in
 
 fn quiet_log() -> crate::log::StageLogger {
@@ -1815,7 +1771,6 @@ fn release_message_queries_expand_a_squash_merge_in_every_shape() {
     expect(get_last_commit_messages_in(dir, 1, true).unwrap());
     expect(get_commit_messages_between_path_in(dir, "v0.1.0", "HEAD", "crates", true).unwrap());
     expect(get_last_commit_messages_path_in(dir, 1, "crates", true).unwrap());
-    expect(log_subjects_for_range(dir, "v0.1.0..HEAD", "crates", true).unwrap());
     assert!(
         get_commit_messages_between_path_in(dir, "v0.1.0", "HEAD", "base", true)
             .unwrap()
@@ -1836,7 +1791,6 @@ fn release_message_queries_expand_a_squash_merge_in_every_shape() {
     one(get_last_commit_messages_in(dir, 1, false).unwrap());
     one(get_commit_messages_between_path_in(dir, "v0.1.0", "HEAD", "crates", false).unwrap());
     one(get_last_commit_messages_path_in(dir, 1, "crates", false).unwrap());
-    one(log_subjects_for_range(dir, "v0.1.0..HEAD", "crates", false).unwrap());
 }
 
 #[test]
@@ -1905,7 +1859,7 @@ fn a_message_holding_the_old_record_markers_decodes_beside_its_neighbours() {
         format!("{marked_subject}\n\n{marked_body}")
     );
 
-    let logged = log_subjects_for_range(dir, &format!("{base}..HEAD"), ".", false).unwrap();
+    let logged = get_commit_messages_between_path_in(dir, &base, "HEAD", ".", false).unwrap();
     assert_eq!(logged, messages);
 
     let pairs = commits_with_subjects_in(dir, &base).unwrap();

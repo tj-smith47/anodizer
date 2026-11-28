@@ -640,69 +640,59 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
 
     // Check for changes since last tag.  When a crate path is known, scope
     // to that directory so unrelated commits don't trigger a spurious bump.
-    if let Some(ref tag) = prev_tag {
-        let has_changes = if let Some(ref path) = crate_path {
-            git::has_changes_since_in(&workspace_root_path, tag, path)?
-        } else {
-            git::has_commits_since_tag_in(&workspace_root_path, tag)?
-        };
-        if !has_changes {
-            // An explicit `--version` is an authoritative release request, so it
-            // forces past the "no changes since last tag" skip the same way
-            // `force_without_changes` does (release-recovery re-tags often carry
-            // no new commits).
-            let force = version_override.is_some()
-                || if cfg.prerelease {
-                    cfg.force_without_changes_pre
-                } else {
-                    cfg.force_without_changes
-                };
-            if !force {
-                log.status(&NoCut::NoChanges { since: Some(tag) }.line(&cfg));
-                println!("new_tag={}", tag);
-                println!("old_tag={}", tag);
-                println!("part=none");
-                return Ok(());
-            }
-            log.verbose(&format!(
-                "no changes since {}, but force_without_changes is enabled",
-                tag
-            ));
+    let unit_paths: Vec<&str> = crate_path.as_deref().into_iter().collect();
+    if let Some(ref tag) = prev_tag
+        && !changed_since(&workspace_root_path, tag, &unit_paths)?
+    {
+        // An explicit `--version` is an authoritative release request, so it
+        // forces past the "no changes since last tag" skip the same way
+        // `force_without_changes` does (release-recovery re-tags often carry
+        // no new commits).
+        let force = version_override.is_some() || forced_without_changes(&cfg);
+        if !force {
+            log.status(&NoCut::NoChanges { since: Some(tag) }.line(&cfg));
+            println!("new_tag={}", tag);
+            println!("old_tag={}", tag);
+            println!("part=none");
+            return Ok(());
         }
+        log.verbose(&format!(
+            "no changes since {}, but force_without_changes is enabled",
+            tag
+        ));
     }
 
-    // Scan commit messages to determine bump.  When a crate path is set,
-    // only consider commits that actually touched that directory.
-    let messages = get_messages_for_bump(
+    // The current manifest version for this tagging unit: the workspace
+    // `[workspace.package].version` in lockstep mode, else the crate's own
+    // `Cargo.toml` (whether or not `version_sync` rewrites it, so a first tag
+    // starts from it as a per-crate group's does). Read once and reused by the
+    // demotion, the `cargo_ahead` release signal and the downgrade guard so
+    // they never drift on which manifest they consult.
+    let cargo_current_ver: Option<String> = if let Some(ws) = workspace_info {
+        ws.workspace_package_version.clone()
+    } else {
+        crate_path
+            .as_deref()
+            .and_then(|path| crate_manifest_version(&workspace_root_path, path))
+            .or_else(|| {
+                crate_path.as_ref()?;
+                loaded_workspace.as_ref()?.workspace_package_version.clone()
+            })
+    };
+
+    // When a crate path is set, only commits that touched that directory count.
+    let decision = window_decision(
         &workspace_root_path,
         &cfg,
         prev_tag.as_deref(),
-        crate_path.as_deref(),
+        &unit_paths,
+        cargo_current_ver.as_deref(),
     )?;
-    log.verbose(&format!(
-        "scanned {}",
-        anodizer_core::text::count_noun(messages.len(), "commit message", "commit messages")
-    ));
-
-    // Detect bump (with pre-major demotion applied to inferred bumps).
-    let decision = decide_bump(&messages, &cfg, prev_tag.as_deref());
     let bump = decision.kind;
-    log.verbose(&format!("detected bump {bump}"));
-
-    // The current manifest version for this tagging unit: the workspace
-    // `[workspace.package].version` in lockstep mode, else the version-synced
-    // crate's own `Cargo.toml`. Read+parsed once here and reused by both the
-    // `cargo_ahead` release-signal check and the downgrade guard so the two
-    // never drift on which manifest they consult.
-    let cargo_current_ver: Option<String> = if let Some(ws) = workspace_info {
-        ws.workspace_package_version.clone()
-    } else if version_sync_enabled && let Some(ref path) = crate_path {
-        // Resolve against the discovered workspace root so the manifest read
-        // matches the git working dir when `tag` runs from a subdirectory.
-        anodizer_stage_build::version_sync::read_cargo_version(&workspace_root_path, path).ok()
-    } else {
-        None
-    };
+    log.verbose(&format!(
+        "detected bump {bump} from {}",
+        anodizer_core::text::count_noun(decision.commits, "commit", "commits")
+    ));
 
     let version_flag = match version_override {
         Some(_) => VersionFlag::Given,
@@ -839,6 +829,16 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
             },
             &log,
         )?;
+    } else if crate_path.is_some()
+        && let Some(warning) = version_sync_off_warning(
+            opts.crate_name
+                .as_deref()
+                .unwrap_or(&loaded_config.project_name),
+            &crate_version_files,
+            changelog_enabled,
+        )
+    {
+        log.warn(&warning);
     } else if crate_path.is_none()
         && !crate_version_files.is_empty()
         && let Some(manifest_dir) = repo_level_manifest_dir(&loaded_config)

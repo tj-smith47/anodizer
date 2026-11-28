@@ -245,10 +245,10 @@ version this tree would release, so the command derives it the way
 | commits since the last tag carry a release signal (`#major` / `#minor` / `#patch`, a conventional `feat:` / `fix:`, …) | the version `anodizer tag` would cut next |
 | commits since the last tag carry no release signal | the current version; the reconcile sweep is skipped (below) |
 
-Under `-v` the derivation is printed:
+Under `--verbose` the derivation is printed:
 
 ```text
-$ anodizer preflight -v
+$ anodizer preflight --verbose
    • HEAD is not tagged; publisher probes use the planned version 0.27.1 (v0.27.0 → v0.27.1)
 ```
 
@@ -260,8 +260,10 @@ registries about the version the LAST release published, which reads as
 refused before any probe runs. A shallow clone deep enough to still hold the
 last tag plans the same bump a full clone plans, and a shallow clone of a
 repository whose remote holds no tag of a family this tree releases in has no
-last release to reach and plans the first version. The remote asked is
-`origin`; a checkout without one is asked of every remote it has. When the
+last release to reach and plans the first version. The remote asked is the
+one `anodizer tag` plans from (the remote naming the repository `release:`
+publishes to, else `origin`); a checkout without it is asked of every remote
+it has. When the
 remote's tags cannot be listed, or there is no remote to ask, the checkout is
 refused, and anodizer does not guess:
 
@@ -279,7 +281,15 @@ and skips the whole sweep:
 
 ```text
    • Reconcile state
-   •   skipped — v0.22.2 is already released and HEAD has advanced past it; this tree will cut a new version
+   •   skipped — v0.22.2 is already released and HEAD has advanced past it with no release signal, so this tree publishes nothing
+```
+
+When the next version could not be planned at all (a git failure, which a
+`-v` line names), anodizer cannot say whether the commits carry a release
+signal, and the skip reads:
+
+```text
+   •   skipped — v0.22.2 is already released and HEAD has advanced past it, so this run does not publish that version
 ```
 
 | Tag for the resolved version | Behaviour |
@@ -357,7 +367,7 @@ is the whole-set wildcard `*`:
     {
       "publisher": "*",
       "state": "skipped",
-      "detail": "v0.22.2 is already released and HEAD has advanced past it; this tree will cut a new version",
+      "detail": "v0.22.2 is already released and HEAD has advanced past it with no release signal, so this tree publishes nothing",
       "blocking": false
     }
   ]
