@@ -603,11 +603,17 @@ mod family_tag_version_tests {
             crate::test_helpers::git_test_ok(repo.path(), &["tag", t]);
         }
         let template = "v{{ Version }}-linux";
-        let mut listed: Vec<String> = family_tag_versions_in(repo.path(), template, None, &[])
-            .unwrap()
-            .into_iter()
-            .map(|(t, _)| t)
-            .collect();
+        let mut listed: Vec<String> = family_tag_versions_in(
+            repo.path(),
+            &crate::git::RemoteTags::NoRemote,
+            template,
+            None,
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|t| t.tag)
+        .collect();
         listed.sort();
         assert_eq!(
             listed,
@@ -622,6 +628,60 @@ mod family_tag_version_tests {
         )
         .unwrap();
         assert_eq!(latest.as_deref(), Some("v1.2.0-linux"));
+    }
+
+    /// A family's tags are this clone's and the remote's together: a tag only
+    /// this clone holds counts, one only the remote holds counts and is not
+    /// fetched, and with no remote listing the clone's tags stand alone. A
+    /// remote that cannot be listed is read as no listing, with its warning.
+    #[test]
+    fn a_familys_tags_are_the_clones_and_the_remotes_together() {
+        use crate::git::{FamilyTag, RemoteTags, family_tag_versions_among};
+        let remote: std::collections::HashSet<String> = ["v0.1.0", "v0.4.0", "tools-v0.9.0"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let local = ["v0.1.0", "v0.3.0", "tools-v0.2.0"];
+        let siblings = ["tools-v{{ Version }}".to_string()];
+        let read = |remote: Option<&std::collections::HashSet<String>>| {
+            let mut tags: Vec<FamilyTag> =
+                family_tag_versions_among(local, remote, "v{{ Version }}", None, &siblings)
+                    .unwrap();
+            tags.sort_by(|a, b| a.tag.cmp(&b.tag));
+            tags.into_iter()
+                .map(|t| (t.tag, t.fetched, t.pushed))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            read(Some(&remote)),
+            vec![
+                ("v0.1.0".to_string(), true, Some(true)),
+                ("v0.3.0".to_string(), true, Some(false)),
+                ("v0.4.0".to_string(), false, Some(true)),
+            ]
+        );
+        assert_eq!(
+            read(None),
+            vec![
+                ("v0.1.0".to_string(), true, None),
+                ("v0.3.0".to_string(), true, None),
+            ]
+        );
+        let unreadable = RemoteTags::Unreadable {
+            remote: "origin".into(),
+            error: "exit 128".into(),
+        };
+        assert!(unreadable.names().is_none());
+        assert_eq!(
+            unreadable.unreadable_warning().as_deref(),
+            Some(
+                "could not list tags on remote 'origin' (exit 128); tags are read from this \
+                 clone alone, so a tag only the remote holds is not counted and a tag \
+                 deleted on the remote still is"
+            )
+        );
+        assert!(RemoteTags::NoRemote.unreadable_warning().is_none());
+        assert!(RemoteTags::Listed(remote).unreadable_warning().is_none());
     }
 
     /// `anodizer tag`'s base listing and the latest-tag search break a SemVer
@@ -1027,4 +1087,92 @@ fn the_points_at_session_quoted_in_the_git_docs_is_what_git_prints() {
     };
     assert_eq!(at_head(None).as_deref(), Some("v1.2.0-rc.1"));
     assert_eq!(at_head(Some(&dash)).as_deref(), Some("v1.2.0"));
+}
+
+/// A tag family's tags are listed by one reader,
+/// [`crate::git::family_tag_versions_in`] over
+/// [`crate::git::family_tag_versions_among`], which takes this clone's tags
+/// and the remote's together. A production body that calls it is one of the
+/// readers named here (the family-ahead check `anodizer tag` and
+/// `check config` share, and `TagFamily::newest_stable`, which the Latest
+/// decision and promote read); a body that lists tags and reads a family
+/// version itself is a second listing and fails unless it is named in
+/// `OTHER_LISTINGS` with its reason, and the remote is listed only by
+/// `RemoteTags::read` and the entries of `REMOTE_LISTINGS`.
+#[test]
+fn a_familys_tags_are_listed_by_the_one_reader() {
+    const READERS: &[(&str, usize)] = &[
+        ("cli/src/commands/tag/family_ahead.rs", 1),
+        ("stage-release/src/flags.rs", 1),
+    ];
+    const OTHER_LISTINGS: &[(&str, usize, &str)] = &[(
+        "cli/src/commands/changelog.rs",
+        1,
+        "the changelog range's previous tag, the predecessor in the bump base listing",
+    )];
+    const REMOTE_LISTINGS: &[(&str, usize, &str)] = &[(
+        "cli/src/commands/preflight/standalone.rs",
+        1,
+        "whether a shallow checkout's remote holds any planned family tag, not a family's newest tag",
+    )];
+    const LISTS_TAGS: &[&str] = &[
+        "\"tag\", \"--list\"",
+        "list_tags_with_prefix(",
+        "get_all_semver_tags_in(",
+        "get_branch_semver_tags_in(",
+        "list_remote_tag_names_in(",
+    ];
+    let count = |needle: &dyn Fn(&str) -> bool| {
+        let mut found: std::collections::BTreeMap<String, usize> = Default::default();
+        for source in crate::test_helpers::test_sources::production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            if path.ends_with("core/src/git/tags/discover.rs") {
+                continue;
+            }
+            for body in &source.bodies {
+                if needle(body) {
+                    let key = path.split("crates/").last().unwrap_or(&path).to_string();
+                    *found.entry(key).or_default() += 1;
+                }
+            }
+        }
+        found
+    };
+    let expect = |listed: &[(&str, usize)]| -> std::collections::BTreeMap<String, usize> {
+        listed.iter().map(|(p, n)| (p.to_string(), *n)).collect()
+    };
+    let readers = count(&|b| {
+        b.contains("family_tag_versions_in(") || b.contains("family_tag_versions_among(")
+    });
+    assert_eq!(
+        readers,
+        expect(READERS),
+        "the bodies that read a family's tags through the one reader"
+    );
+    let listings = count(&|b| {
+        LISTS_TAGS.iter().any(|l| b.contains(l))
+            && (b.contains("family_tag_version(") || b.contains("family_tag_version_by("))
+    });
+    assert_eq!(
+        listings,
+        expect(
+            &OTHER_LISTINGS
+                .iter()
+                .map(|(p, n, _)| (*p, *n))
+                .collect::<Vec<_>>()
+        ),
+        "a body lists tags and reads a family version itself: read the family through \
+         family_tag_versions_in, or name the body in OTHER_LISTINGS with its reason"
+    );
+    let remote = count(&|b| b.contains("list_remote_tag_names_in("));
+    assert_eq!(
+        remote,
+        expect(
+            &REMOTE_LISTINGS
+                .iter()
+                .map(|(p, n, _)| (*p, *n))
+                .collect::<Vec<_>>()
+        ),
+        "the remote's tags are listed through RemoteTags::read"
+    );
 }

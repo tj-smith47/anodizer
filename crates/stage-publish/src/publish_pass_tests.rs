@@ -1124,6 +1124,7 @@ const NOT_A_PUBLISHER_FIELDS: &[(&str, &str)] = &[
     ("filled_from_defaults", "filled at load"),
     ("hook_keys", "filled at load"),
     ("repository_crates", "filled by the workspace overlay"),
+    ("repository_workspaces", "filled by the workspace overlay"),
 ];
 
 #[test]

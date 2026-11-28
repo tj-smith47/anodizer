@@ -353,6 +353,14 @@ pub(crate) enum TagReader {
 }
 
 impl TagReader {
+    /// The logger a warning about the tag read goes under.
+    fn stage(self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::Promote => "promote",
+        }
+    }
+
     fn remedy(self) -> &'static str {
         match self {
             // A release dry run sends no release, so it reads no tags.
@@ -405,9 +413,11 @@ impl TagFamily {
         )
     }
 
-    /// The family's highest stable tag among the checkout's tags (nightly
-    /// tags left out), or `None` when it has only prereleases. A checkout
-    /// holding no tag of the family at all is an error: a shallow clone
+    /// The family's highest stable tag among the checkout's tags and the
+    /// `origin` remote's together ([`anodizer_core::git::family_tag_versions_in`],
+    /// the one reader `anodizer tag` and `check config` read too; nightly
+    /// tags left out), or `None` when it has only prereleases. Holding no
+    /// tag of the family at all is an error: a shallow clone
     /// without its tags would otherwise read as a family with no stable
     /// release, and every tag would take latest. `purpose` completes "read
     /// the tags of crate '<name>' (<family>) to …".
@@ -426,8 +436,10 @@ impl TagFamily {
             "run from a git checkout with its tags fetched (git fetch --tags){}",
             reader.remedy()
         );
+        let remote = ctx.remote_tags(reader.stage());
         let tags = anodizer_core::git::family_tag_versions_in(
             &cwd,
+            &remote,
             &self.template,
             self.monorepo_prefix.as_deref(),
             &self.siblings,
@@ -441,7 +453,8 @@ impl TagFamily {
         }
         Ok(tags
             .into_iter()
-            .filter(|(_, v)| !v.is_prerelease())
+            .filter(|t| !t.version.is_prerelease())
+            .map(|t| (t.tag, t.version))
             .max_by(|a, b| a.1.cmp(&b.1)))
     }
 }

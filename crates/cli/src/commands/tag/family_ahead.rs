@@ -1,58 +1,36 @@
 use super::*;
 
 /// Where `anodizer tag` reads a family's tags: the repository root, its
-/// `git:` block, and the remote's tag names when the remote was listed.
+/// `git:` block, and what the remote holds, listed once per run.
 #[derive(Clone, Copy)]
 pub(crate) struct TagReads<'a> {
     pub(crate) root: &'a Path,
     pub(crate) git_config: Option<&'a GitConfig>,
-    pub(crate) remote_tags: Option<&'a std::collections::HashSet<String>>,
-}
-
-/// A family's highest version tag, and whether this clone holds it.
-pub(crate) struct NewestTag {
-    pub(crate) tag: String,
-    pub(crate) version: git::SemVer,
-    pub(crate) fetched: bool,
+    pub(crate) remote: &'a git::RemoteTags,
 }
 
 impl TagReads<'_> {
     /// The tag a bump of `cfg`'s family starts from ([`find_previous_tag`]).
     pub(crate) fn previous_tag(&self, cfg: &ResolvedConfig) -> Result<Option<String>> {
-        find_previous_tag(self.root, cfg, self.git_config, self.remote_tags)
+        find_previous_tag(self.root, cfg, self.git_config, self.remote.names())
     }
 
     /// The highest version tag of the family `prefix` names, prereleases
-    /// included, read through the family's membership test
-    /// ([`git::family_tag_versions_among`]) whatever `git.tag_sort` and
-    /// `tag_context` say. With the remote's names listed, those are the
-    /// family's tags: a tag that only this clone holds was deleted on the
-    /// remote for a re-cut and does not count, and one only the remote holds
-    /// does. `siblings` are the templates of the other families beside it.
+    /// included, whatever `git.tag_sort` and `tag_context` say, read by the
+    /// one reader of a family's tags ([`git::family_tag_versions_in`]): this
+    /// clone's tags and the remote's together. `siblings` are the templates
+    /// of the other families beside it.
     pub(crate) fn newest_of_family(
         &self,
         prefix: &str,
         siblings: &[String],
-    ) -> Result<Option<NewestTag>> {
+    ) -> Result<Option<git::FamilyTag>> {
         let template = git::prefix_tag_template(prefix);
-        let local = git::family_tag_versions_in(self.root, &template, None, siblings)?;
-        let tags = match self.remote_tags {
-            Some(remote) => git::family_tag_versions_among(
-                remote.iter().map(String::as_str),
-                &template,
-                None,
-                siblings,
-            )?,
-            None => local.clone(),
-        };
-        Ok(tags
-            .into_iter()
-            .max_by(|a, b| git::cmp_tag_versions((&a.1, &a.0), (&b.1, &b.0)))
-            .map(|(tag, version)| NewestTag {
-                fetched: local.iter().any(|(t, _)| *t == tag),
-                tag,
-                version,
-            }))
+        Ok(
+            git::family_tag_versions_in(self.root, self.remote, &template, None, siblings)?
+                .into_iter()
+                .max_by(|a, b| git::cmp_tag_versions((&a.version, &a.tag), (&b.version, &b.tag))),
+        )
     }
 }
 
@@ -159,28 +137,36 @@ fn past_newest_remedy(newest: &git::SemVer, version: VersionFlag) -> String {
 pub(crate) fn family_ahead_message(
     planned: &str,
     prefix: &str,
-    newest: &NewestTag,
+    newest: &git::FamilyTag,
     version: VersionFlag,
 ) -> String {
     format!(
         "cannot tag version {planned}: tag family '{}' already holds {}{}; {}",
         git::prefix_tag_template(prefix),
         newest.tag,
-        if newest.fetched {
-            ""
-        } else {
-            " on the remote, which this clone has not fetched (git fetch --tags)"
-        },
+        where_held(newest),
         past_newest_remedy(&newest.version, version),
     )
 }
 
+/// Where a family's newest tag is held, when that is not both this clone and
+/// the remote: a tag only the remote holds is named with the fetch that
+/// brings it.
+fn where_held(newest: &git::FamilyTag) -> &'static str {
+    match (newest.fetched, newest.pushed) {
+        (false, _) => " on the remote, which this clone has not fetched (git fetch --tags)",
+        (true, Some(false)) => " in this clone only, not on the remote",
+        (true, _) => "",
+    }
+}
+
 /// One warning per tag family a shared bump would cut below its own newest
-/// tag, read from the checkout's tags: each family of a lockstep repository,
-/// and each family of a release group that merges crates taking the one
+/// tag, read as `anodizer tag` reads it (this clone's tags and the remote's
+/// together, [`TagReads`]): each family of a lockstep repository, and each
+/// family of a release group that merges crates taking the one
 /// `[workspace.package].version`, against the version the shared bump starts
-/// from (the higher of that field and the first family's newest tag).
-/// Empty outside a git checkout.
+/// from (the higher of that field and the first family's bump base). When the
+/// remote cannot be listed, one warning says so. Empty outside a git checkout.
 pub(crate) fn families_ahead_warnings(config: &Config, root: &Path) -> Vec<String> {
     if !git::is_git_repo_in(root) {
         return Vec::new();
@@ -215,33 +201,44 @@ pub(crate) fn families_ahead_warnings(config: &Config, root: &Path) -> Vec<Strin
             ),
             RepoShape::Single | RepoShape::FlatAggregate(_) => (Vec::new(), VersionFlag::Unset),
         };
+    let families: Vec<&Vec<String>> = families.iter().filter(|p| p.len() > 1).collect();
+    if families.is_empty() {
+        return Vec::new();
+    }
+    let remote = git::RemoteTags::read(root, super::DEFAULT_PUSH_REMOTE);
     let reads = TagReads {
         root,
         git_config: config.git.as_ref(),
-        remote_tags: None,
+        remote: &remote,
     };
-    let mut warnings = Vec::new();
-    for prefixes in families.iter().filter(|p| p.len() > 1) {
-        let newest_of = |prefix: &str| {
-            reads
+    let mut warnings: Vec<String> = remote.unreadable_warning().into_iter().collect();
+    for prefixes in families {
+        let first = ResolvedConfig {
+            tag_prefix: prefixes[0].clone(),
+            custom_tag: None,
+            ..base.clone()
+        };
+        let bump_base = reads
+            .previous_tag(&first)
+            .ok()
+            .flatten()
+            .and_then(|tag| tag_version(&first, &tag));
+        let Some(start) = [shared.clone(), bump_base].into_iter().flatten().max() else {
+            continue;
+        };
+        for prefix in &prefixes[1..] {
+            if let Some(newest) = reads
                 .newest_of_family(prefix, &other_templates(prefixes, prefix))
                 .ok()
                 .flatten()
-        };
-        let start = [shared.clone(), newest_of(&prefixes[0]).map(|n| n.version)]
-            .into_iter()
-            .flatten()
-            .max();
-        let Some(start) = start else { continue };
-        for prefix in &prefixes[1..] {
-            if let Some(newest) = newest_of(prefix)
                 && newest.version > start
             {
                 warnings.push(format!(
-                    "tag family '{}' already holds {}, above the shared version {}: \
+                    "tag family '{}' already holds {}{}, above the shared version {}: \
                      `anodizer tag` refuses a shared bump that does not pass it; {}",
                     git::prefix_tag_template(prefix),
                     newest.tag,
+                    where_held(&newest),
                     start.normalized_version_string(),
                     past_newest_remedy(&newest.version, version),
                 ));

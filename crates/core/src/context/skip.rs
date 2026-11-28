@@ -334,14 +334,14 @@ impl Context {
     }
 
     /// Whether `name` is in the run's skip set only through an entry that
-    /// implies it: the operator's `--skip` does not name it, no workspace
-    /// skips it, and an entry of [`SKIP_IMPLICATIONS`] covers it.
+    /// implies it: no entry names it, and an entry of [`SKIP_IMPLICATIONS`]
+    /// covers it. The run's skip set holds the operator's `--skip` and every
+    /// entry a workspace's `skip:` put there ([`Self::workspace_skipped`],
+    /// [`ContextOptions::workspace_run_skip`]), so a workspace's `publish`
+    /// implies announce exactly as `--skip=publish` does.
     fn skipped_only_by_implication(&self, name: &str) -> bool {
         let skips = &self.options.skip_stages;
-        !skips.iter().any(|s| s == name)
-            && self.workspace_skipped(name).is_none()
-            && self.options.workspace_run_skip.reason(name).is_none()
-            && skips.iter().any(|s| skip_entry_covers(s, name))
+        !skips.iter().any(|s| s == name) && skips.iter().any(|s| skip_entry_covers(s, name))
     }
 
     /// Whether the config holds anything for an implied entry to skip:

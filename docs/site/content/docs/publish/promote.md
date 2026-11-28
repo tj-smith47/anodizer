@@ -200,7 +200,8 @@ that family, and `auto` is sent as `true` only for a tag at or above the
 family's highest stable version.
 
 The family's highest stable tag is read from the git checkout promote runs
-in, so the checkout needs the tags fetched: `git fetch --tags`, or
+in and its `origin` remote together, as the release reads it, so the
+checkout needs the tags fetched or the remote reachable: `git fetch --tags`, or
 `fetch-depth: 0` on `actions/checkout`. A flip to stable in a checkout that
 holds no tag of the family (a shallow clone made without tags, here in
 `/work/app`) is refused, and nothing is flipped:

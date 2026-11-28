@@ -477,7 +477,7 @@ mod tests {
             4,
             CONFIGURED_LOOPBACK,
         ),
-        ("cli/src/commands/release/tests.rs", 3, CONFIGURED_LOOPBACK),
+        ("cli/src/commands/release/tests.rs", 4, CONFIGURED_LOOPBACK),
         ("cli/tests/publish_only.rs", 1, BINARY_STUB),
         ("cli/tests/preflight_integration.rs", 8, BINARY_STUB),
         ("cli/tests/tag_rollback_integration.rs", 2, BINARY_STUB),

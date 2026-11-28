@@ -160,29 +160,31 @@ fn snapshot_lines(dir: &Path) -> Vec<String> {
 }
 
 /// The status lines `anodizer release --publish-only --dry-run <extra>`
-/// prints in `dir`, over a preserved dist in the shape the determinism
-/// harness writes (`context.json` anchored at HEAD), which is the only dist
-/// `--publish-only` reads.
-fn publish_only_lines(dir: &Path, extra: &[&str]) -> Vec<String> {
+/// prints in `dir`, over a dist written by `release --prepare`, whose
+/// `context.json` comes from the serializer the determinism harness
+/// preserves a dist with. Crates tagged on their own cadence (`per-crate`,
+/// `workspaces`) are prepared one `--crate` at a time into `dist/<crate>/`,
+/// the layout the harness writes under `--crate`.
+fn publish_only_lines(dir: &Path, mode: &str, extra: &[&str]) -> Vec<String> {
     let dist = dir.join("dist");
-    std::fs::create_dir_all(&dist).unwrap();
-    let head = anodizer_core::test_helpers::output_with_spawn_retry(
-        || {
-            let mut cmd = Command::new("git");
-            cmd.args(["rev-parse", "HEAD"]).current_dir(dir);
-            cmd
-        },
-        "git",
-    );
-    let commit = String::from_utf8_lossy(&head.stdout).trim().to_string();
-    let context = serde_json::json!({
-        "artifacts": [],
-        "targets": ["x86_64-unknown-linux-gnu"],
-        "version": "0.1.0",
-        "commit": commit,
-    });
-    std::fs::write(dist.join("context.json"), context.to_string()).unwrap();
-    std::fs::write(dist.join("artifacts.json"), "[]").unwrap();
+    let prepare = ["release", "--prepare", "--skip=build,sign,sbom,preflight"];
+    if matches!(mode, "per-crate" | "workspaces") {
+        // Staged beside the repository: a directory inside it would leave
+        // the second `--prepare` a dirty checkout.
+        let staged = TempDir::new_in(dir.parent().unwrap()).unwrap();
+        for name in ["core", "app"] {
+            let mut args = prepare.to_vec();
+            args.extend(["--crate", name]);
+            run_lines(dir, &args);
+            std::fs::rename(&dist, staged.path().join(name)).unwrap();
+        }
+        std::fs::create_dir_all(&dist).unwrap();
+        for name in ["core", "app"] {
+            std::fs::rename(staged.path().join(name), dist.join(name)).unwrap();
+        }
+    } else {
+        run_lines(dir, &prepare);
+    }
     let mut args = vec!["release", "--publish-only", "--dry-run", "--skip=preflight"];
     args.extend_from_slice(extra);
     let lines = run_lines(dir, &args);
@@ -292,13 +294,13 @@ fn the_skip_lines_quoted_in_the_docs_are_what_a_release_prints_in_every_config_m
         );
 
         let case = format!("{mode} --publish-only --skip=publish");
-        let lines = publish_only_lines(dir, &["--skip=publish"]);
+        let lines = publish_only_lines(dir, mode, &["--skip=publish"]);
         for quoted in &implied[1..] {
             printed_once(&lines, quoted, &case);
         }
 
         let case = format!("{mode} --publish-only --skip=release");
-        let lines = publish_only_lines(dir, &["--skip=release"]);
+        let lines = publish_only_lines(dir, mode, &["--skip=release"]);
         printed_once(&lines, &implied[0], &case);
         printed_once(&lines, &nothing[0], &case);
         assert!(
@@ -307,7 +309,7 @@ fn the_skip_lines_quoted_in_the_docs_are_what_a_release_prints_in_every_config_m
         );
 
         let case = format!("{mode} --publish-only");
-        let lines = publish_only_lines(dir, &[]);
+        let lines = publish_only_lines(dir, mode, &[]);
         assert!(
             announces(&lines),
             "{case}: a released run announces:\n{lines:#?}"
@@ -343,7 +345,7 @@ fn an_implied_skip_of_an_entry_the_config_does_not_have_prints_nothing_in_every_
             ("--snapshot", snapshot_lines(dir)),
             (
                 "--publish-only --skip=publish",
-                publish_only_lines(dir, &["--skip=publish"]),
+                publish_only_lines(dir, mode, &["--skip=publish"]),
             ),
         ] {
             for quoted in &implied[1..] {
@@ -356,6 +358,58 @@ fn an_implied_skip_of_an_entry_the_config_does_not_have_prints_nothing_in_every_
         let bare = repo(mode, Fixture::Bare);
         let lines = release_lines(bare.path(), &["--skip=release"]);
         printed_never(&lines, &implied[0], &format!("{mode} bare --skip=release"));
+    }
+}
+
+/// A workspace's `skip: [publish]` implies announce as `--skip=publish`
+/// does, under the same silence: with no `announce:` block nothing is
+/// printed about announce for the skip, and with one the line names the
+/// workspace once. (A crate the run publishes still reads `skipped announce
+/// — no announce config` when there is no block, as every run does.)
+/// Read for a `--workspace` dry run and for `--publish-only` over the
+/// per-crate dist, where each crate's pass applies its workspace's list.
+#[test]
+fn a_workspace_skip_of_publish_says_nothing_about_an_announce_the_config_does_not_have() {
+    for fixture in [Fixture::NoExtras, Fixture::Full] {
+        let repo = repo("workspaces", fixture);
+        let dir = repo.path();
+        let config = dir.join(".anodizer.yaml");
+        let yaml = std::fs::read_to_string(&config).unwrap().replace(
+            "  - name: wcore\n    crates:\n",
+            "  - name: wcore\n    skip: [publish]\n    crates:\n",
+        );
+        assert!(yaml.contains("skip: [publish]"), "{yaml}");
+        std::fs::write(&config, yaml).unwrap();
+        git(dir, &["commit", "-q", "-am", "skip publish in wcore"]);
+        for tag in ["core-v0.1.0", "app-v0.1.0"] {
+            git(dir, &["tag", "-f", tag]);
+        }
+        let expected: Vec<&str> = if fixture == Fixture::Full {
+            vec!["skipped announce — workspace 'wcore' skips publish"]
+        } else {
+            vec![]
+        };
+        for (case, lines) in [
+            (
+                "--workspace wcore",
+                release_lines(dir, &["--workspace", "wcore"]),
+            ),
+            ("--publish-only", publish_only_lines(dir, "workspaces", &[])),
+        ] {
+            let announce: Vec<&String> = lines
+                .iter()
+                .filter(|l| {
+                    l.starts_with("skipped announce")
+                        && (l.contains(" skips ") || l.contains("implied by"))
+                })
+                .collect();
+            assert_eq!(
+                announce,
+                expected,
+                "{case}, announce configured: {}:\n{lines:#?}",
+                fixture == Fixture::Full
+            );
+        }
     }
 }
 

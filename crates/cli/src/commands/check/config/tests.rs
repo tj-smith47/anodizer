@@ -4322,6 +4322,10 @@ fn a_lockstep_owner_whose_release_is_skipped_warns_naming_the_family_that_takes_
             format!("project_name: p\ncrates:\n{}", crates("", "tools-v")),
         ),
         (
+            "a workspace skip of announce",
+            "project_name: p\nworkspaces:\n  - name: wcore\n    skip: [announce]\n    crates:\n      - name: core\n        path: core\n        tag_template: \"v{{ Version }}\"\n        release:\n          github: { owner: o, name: r }\n  - name: wtools\n    crates:\n      - name: tools\n        path: tools\n        tag_template: \"tools-v{{ Version }}\"\n        release:\n          github: { owner: o, name: r }\n".to_string(),
+        ),
+        (
             "a templated skip",
             format!(
                 "project_name: p\ncrates:\n{}",

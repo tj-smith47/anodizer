@@ -183,21 +183,10 @@ pub(crate) fn plan_next_version(
         .push_remote
         .as_deref()
         .unwrap_or(super::DEFAULT_PUSH_REMOTE);
-    let remote_tag_names: Option<std::collections::HashSet<String>> =
-        if git::has_remote_in(&root, remote) {
-            match git::list_remote_tag_names_in(&root, remote) {
-                Ok(names) => Some(names.into_iter().collect()),
-                Err(e) => {
-                    log.verbose(&format!(
-                        "could not list tags on remote '{remote}' ({e:#}); the plan reads \
-                         local tags, so a tag deleted on the remote may still count"
-                    ));
-                    None
-                }
-            }
-        } else {
-            None
-        };
+    let remote_tags = git::RemoteTags::read(&root, remote);
+    if let Some(warning) = remote_tags.unreadable_warning() {
+        log.verbose(&warning);
+    }
 
     // A one-entry `crates:` repo tags in that crate's own family (see the
     // same adjustment in `tag::run`).
@@ -229,7 +218,7 @@ pub(crate) fn plan_next_version(
             &cfg,
             config.git.as_ref(),
             Some(&config),
-            remote_tag_names.as_ref(),
+            &remote_tags,
             log,
         )?;
         let planned: Vec<(git::SemVer, &str, &GroupTagResult)> = results
@@ -258,7 +247,7 @@ pub(crate) fn plan_next_version(
         }));
     }
 
-    let prev_tag = find_previous_tag(&root, &cfg, config.git.as_ref(), remote_tag_names.as_ref())?;
+    let prev_tag = find_previous_tag(&root, &cfg, config.git.as_ref(), remote_tags.names())?;
     if let Some(ref tag) = prev_tag
         && !git::has_commits_since_tag_in(&root, tag)?
     {
@@ -296,7 +285,7 @@ pub(crate) fn plan_next_version(
             TagReads {
                 root: &root,
                 git_config: config.git.as_ref(),
-                remote_tags: remote_tag_names.as_ref(),
+                remote: &remote_tags,
             },
         )?;
     }

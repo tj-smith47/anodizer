@@ -56,6 +56,7 @@ pub(super) struct OverlayFields {
     env: Option<Vec<String>>,
     filled_from_defaults: std::collections::BTreeSet<&'static str>,
     repository_crates: Option<Vec<anodizer_core::config::CrateConfig>>,
+    repository_workspaces: Option<Vec<anodizer_core::config::WorkspaceConfig>>,
     hook_keys: anodizer_core::config::HookKeyRecord,
 }
 
@@ -72,6 +73,7 @@ impl OverlayFields {
             env: config.env.clone(),
             filled_from_defaults: config.filled_from_defaults.clone(),
             repository_crates: config.repository_crates.clone(),
+            repository_workspaces: config.repository_workspaces.clone(),
             hook_keys: config.hook_keys.clone(),
         }
     }
@@ -87,6 +89,7 @@ impl OverlayFields {
         config.env = self.env.clone();
         config.filled_from_defaults = self.filled_from_defaults.clone();
         config.repository_crates = self.repository_crates.clone();
+        config.repository_workspaces = self.repository_workspaces.clone();
         config.hook_keys = self.hook_keys.clone();
     }
 }

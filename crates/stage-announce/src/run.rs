@@ -188,7 +188,9 @@ fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
     // (or `--skip=announce`) does NOT re-broadcast on a partial re-publish,
     // and so no skip or `if` template renders outside a crate's scope.
     // Deselection needs no announce config, so this fires even when
-    // `config.announce` is absent. The skip is never silent.
+    // `config.announce` is absent. A skip the operator or a workspace names
+    // prints its line; one only implied (`publish` implies announce) prints
+    // nothing when there is no `announce:` block (`report_deselected`).
     let announce = ctx.config.announce.clone().unwrap_or_default();
     if ctx.publisher_deselected("announce") {
         ctx.report_deselected(&log, "announce");

@@ -543,11 +543,11 @@ pub(crate) struct PushControls<'a> {
     /// honors the same hook config as the single/lockstep `create_tag` closure.
     pre_hooks: &'a [anodizer_core::config::HookEntry],
     post_hooks: &'a [anodizer_core::config::HookEntry],
-    /// Tag names present on `remote` (one ls-remote per invocation, fetched by
-    /// [`run()`]); `None` when there is no remote or the fetch failed (local
-    /// fallback). Threaded into previous-tag resolution so a remotely-deleted
-    /// tag that survives in this clone never counts as "previous".
-    remote_tags: Option<&'a std::collections::HashSet<String>>,
+    /// What `remote` holds of the tags (one ls-remote per invocation, read by
+    /// [`run()`]). Previous-tag resolution reads only the remote's names when
+    /// they were listed, so a remotely-deleted tag that survives in this clone
+    /// never counts as "previous"; a family's newest tag reads both.
+    remote_tags: &'a git::RemoteTags,
 }
 
 /// The per-crate engine's dispatched unit: the lockstep groups to tag plus

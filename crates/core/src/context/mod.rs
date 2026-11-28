@@ -148,6 +148,9 @@ pub struct Context {
     run_record_priors: std::cell::RefCell<HashMap<PathBuf, Option<PublishReport>>>,
     /// The run record paths whose write this run announced.
     run_record_announced: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
+    /// What the `origin` remote holds of the tags, listed once per run by
+    /// [`Context::remote_tags`].
+    remote_tags: std::cell::OnceCell<std::sync::Arc<crate::git::RemoteTags>>,
     /// SOURCE_DATE_EPOCH seed + non-determinism allow-list state for the
     /// run. `None` until a stage (typically `BuildStage`) seeds it from
     /// [`Context::resolve_reproducible_mtime`]; the docker and SBOM stages
@@ -319,6 +322,7 @@ impl Context {
             run_record_flush: None,
             run_record_priors: Default::default(),
             run_record_announced: Default::default(),
+            remote_tags: Default::default(),
             determinism: None,
             pending_outcome: None,
             pending_evidence: None,

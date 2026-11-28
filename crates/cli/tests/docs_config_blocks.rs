@@ -171,6 +171,7 @@ fn lay_out(dir: &Path, body: &str, served: &str) -> String {
 /// refused the config.
 fn check_config(dir: &Path) -> Option<String> {
     let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+        .git_remotes_refused()
         .args(["check", "config"])
         .current_dir(dir)
         .env("NO_COLOR", "1")
@@ -212,6 +213,7 @@ fn every_yaml_block_in_the_docs_loads_as_a_config() {
     // The fixture is one git repository whose origin names a GitHub
     // repository, so a release block that leaves owner and name to the
     // remote resolves them; each block gets its own directory inside it.
+    // That origin is never reachable, so git is held to local paths.
     let tmp = tempfile::TempDir::new().unwrap();
     for args in [
         &["init", "-q"][..],

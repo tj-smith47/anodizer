@@ -2473,31 +2473,38 @@ fn every_overlay_mutation_is_rewound_by_the_guard() {
     // A method the overlay calls on the config, with the field it writes;
     // any other call could mutate the config out of the scan's sight and is
     // refused.
-    const METHOD_FIELDS: &[(&str, &str)] = &[("record_repository_crates", "repository_crates")];
+    const METHOD_FIELDS: &[(&str, &[&str])] = &[(
+        "record_repository_crates",
+        &["repository_crates", "repository_workspaces"],
+    )];
     let mut mutated: Vec<String> = Vec::new();
     let overlay_code = scannable_code(&overlay);
     for (index, _) in overlay_code.match_indices("config.") {
         let rest = &overlay_code[index + "config.".len()..];
-        let mut field: String = rest
+        let field: String = rest
             .chars()
             .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
             .collect();
-        if rest[field.len()..].starts_with('(') {
+        let fields: Vec<String> = if rest[field.len()..].starts_with('(') {
             let Some((_, written)) = METHOD_FIELDS.iter().find(|(m, _)| *m == field) else {
                 panic!(
                     "`apply_workspace_overlay` calls `config.{field}(`, which the scan \
-                     cannot read; name the field it writes in METHOD_FIELDS"
+                     cannot read; name the fields it writes in METHOD_FIELDS"
                 );
             };
-            field = (*written).to_string();
-        }
-        if !field.is_empty() && !mutated.contains(&field) {
-            mutated.push(field);
+            written.iter().map(|w| w.to_string()).collect()
+        } else {
+            vec![field]
+        };
+        for field in fields {
+            if !field.is_empty() && !mutated.contains(&field) {
+                mutated.push(field);
+            }
         }
     }
     assert_eq!(
         mutated.len(),
-        11,
+        12,
         "the overlay touches a different set of fields than the scan expects: \
          {mutated:?}"
     );
@@ -2543,6 +2550,10 @@ fn every_iteration_reads_the_repository_owner_from_the_full_universe() {
     for name in ["op", "app", "op"] {
         baseline.restore_into(&mut config);
         assert!(config.repository_crates.is_none(), "rewound before {name}");
+        assert!(
+            config.repository_workspaces.is_none(),
+            "rewound before {name}"
+        );
         let workspace = ws(name);
         crate::commands::helpers::apply_workspace_overlay(&mut config, &workspace);
         assert_eq!(config.crates[0].name, name);

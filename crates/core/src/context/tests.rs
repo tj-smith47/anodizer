@@ -2857,6 +2857,33 @@ fn an_implied_skip_of_an_entry_the_config_does_not_have_prints_nothing() {
             "skipped github-release — excluded via --skip",
         ]
     );
+    // A workspace's `skip:` implies what `--skip` implies, and the same
+    // silence holds: its `publish` says nothing about an announce the config
+    // does not have, and names the workspace for one it has.
+    let workspace_printed = |config: Config| {
+        let ctx = Context::new(
+            config,
+            ContextOptions {
+                skip_stages: vec!["publish".to_string()],
+                workspace_run_skip: super::WorkspaceRunSkip {
+                    source: "workspace 'wcore'".to_string(),
+                    tokens: vec!["publish".to_string()],
+                },
+                ..Default::default()
+            },
+        );
+        let (log, cap) = StageLogger::with_capture("announce", Verbosity::Normal);
+        ctx.report_deselected(&log, "announce");
+        cap.printed_messages(LogLevel::Status)
+    };
+    assert!(workspace_printed(Config::default()).is_empty());
+    assert_eq!(
+        workspace_printed(Config {
+            announce: Some(AnnounceConfig::default()),
+            ..Default::default()
+        }),
+        ["skipped announce — workspace 'wcore' skips publish"]
+    );
 }
 
 /// A workspace skip line two steps reach (preflight and the milestone close,

@@ -457,6 +457,15 @@ pub struct Config {
     #[serde(skip)]
     #[schemars(skip)]
     pub repository_crates: Option<Vec<CrateConfig>>,
+    /// The repository's `workspaces:`, recorded by the same overlay that
+    /// records [`Config::repository_crates`], each holding only the crates
+    /// it declares (a top-level crate of the same name shadows its entry).
+    /// NOT a user-facing YAML field: [`Config::workspace_declaring`] reads
+    /// it for a crate outside the run, so a run scoped to one workspace
+    /// still reads a sibling workspace's `skip:`.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub repository_workspaces: Option<Vec<WorkspaceConfig>>,
 }
 
 /// Helper schema function for the signs field (accepts object or array).
@@ -564,6 +573,7 @@ impl Default for Config {
             filled_from_defaults: BTreeSet::new(),
             hook_keys: HookKeyRecord::default(),
             repository_crates: None,
+            repository_workspaces: None,
         }
     }
 }

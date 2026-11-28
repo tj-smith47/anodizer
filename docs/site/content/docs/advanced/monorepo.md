@@ -72,7 +72,7 @@ A lockstep bump plans the shared version from the first family's tags and
 cuts every other family at it. When another family already holds that
 version or a higher one, `anodizer tag` stops before it writes anything, dry
 run included, and so does `anodizer preflight`; `anodizer check config` warns
-about the same family from the checkout's tags:
+about the same family, read the same way:
 
 ```text
 $ anodizer tag
@@ -81,10 +81,19 @@ $ anodizer tag
 ```
 
 A family's newest tag is its highest version tag, a prerelease included,
-whatever `git.tag_sort` says. `anodizer tag` reads it from the remote's tags
-when it lists them, so a clone that has not fetched the newer tag is refused
-too, and the line says where the tag is: `already holds tools-v0.3.0 on the
-remote, which this clone has not fetched (git fetch --tags)`.
+whatever `git.tag_sort` says, read from this clone's tags and the `origin`
+remote's together. `anodizer tag`, `anodizer check config`, the release's
+`make_latest` and `anodizer promote` all read it this way, so they give one
+answer. A clone that has not fetched the newer tag is refused too, and a tag
+made in this clone and never pushed counts as well; the line says where the
+tag is: `already holds tools-v0.3.0 on the remote, which this clone has not
+fetched (git fetch --tags)`, or `already holds tools-v0.3.0 in this clone
+only, not on the remote`. When the remote cannot be listed, the clone's own
+tags decide and one warning says so:
+
+```text
+could not list tags on remote 'origin' (…); tags are read from this clone alone, so a tag only the remote holds is not counted and a tag deleted on the remote still is
+```
 
 A `workspaces:` group whose crates take the one version refuses `--version`,
 so its line names only the version to raise:

@@ -12060,3 +12060,46 @@ fn the_bool_or_template_spellings_on_the_templates_page_are_what_the_readers_tak
         .expect("the section shows a yaml example");
     serde_yaml_ng::from_str::<Config>(&example.body).expect("the section's example loads");
 }
+
+/// A workspace overlay narrows `crates` to one workspace and clears
+/// `workspaces`; the workspace declaring a crate of a sibling workspace is
+/// still read, from the record the overlay kept, so its `skip:` holds in a
+/// run scoped to another workspace. The run's own crates read `None` (their
+/// list is in the run's `--skip`), and a top-level crate still shadows a
+/// workspace entry of the same name.
+#[test]
+fn a_sibling_workspace_is_read_from_the_record_after_an_overlay() {
+    let krate = |name: &str| CrateConfig {
+        name: name.to_string(),
+        path: name.to_string(),
+        ..Default::default()
+    };
+    let ws = |name: &str, crates: &[&str], skip: &[&str]| WorkspaceConfig {
+        name: name.to_string(),
+        crates: crates.iter().map(|c| krate(c)).collect(),
+        skip: skip.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    };
+    let mut config = Config {
+        crates: vec![krate("shadow")],
+        workspaces: Some(vec![
+            ws("wcore", &["core", "shadow"], &["release"]),
+            ws("wtools", &["tools"], &[]),
+        ]),
+        ..Default::default()
+    };
+    assert_eq!(config.workspace_skip_for("core"), ["release"]);
+    config.record_repository_crates();
+    config.crates = vec![krate("tools")];
+    config.workspaces = None;
+    assert_eq!(
+        config.workspace_declaring("core").map(|w| w.name.as_str()),
+        Some("wcore")
+    );
+    assert_eq!(config.workspace_skip_for("core"), ["release"]);
+    assert!(config.workspace_declaring("tools").is_none());
+    assert!(
+        config.workspace_declaring("shadow").is_none(),
+        "a top-level crate shadows the workspace entry of its name"
+    );
+}

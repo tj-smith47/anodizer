@@ -56,7 +56,7 @@ pub fn run(opts: PromoteOpts) -> Result<()> {
 /// Run the promotion on a loaded context: pick the selector and the
 /// publishers, preflight them for a live run, dispatch, and print one folded
 /// summary line per publisher after the publishers' own lines.
-fn promote_in(ctx: &Context, opts: &PromoteOpts) -> Result<()> {
+pub(crate) fn promote_in(ctx: &Context, opts: &PromoteOpts) -> Result<()> {
     let log = ctx.logger("promote");
 
     // Resolve the selector. `--version` and `--from-run` are mutually exclusive

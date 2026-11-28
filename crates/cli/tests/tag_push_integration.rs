@@ -1353,7 +1353,7 @@ fn previous_tag_falls_back_to_local_when_remote_unreachable() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        combined.contains("falling back to LOCAL tags"),
+        combined.contains("tags are read from this clone alone"),
         "expected a remote-unreachable warning: {combined}"
     );
     assert!(

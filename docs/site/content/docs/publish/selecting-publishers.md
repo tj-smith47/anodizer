@@ -72,6 +72,10 @@ A name the config has nothing for prints no line: `--skip=publish` on a config
 with no `announce:` block says nothing about announce, and the same holds for
 custom publishers with no `publishers:` entry, the milestone close with no
 `milestones:` block, and github-release when no crate has a `release:` block.
+A workspace's `skip:` implies the same names and follows the same rule: a
+`skip: [publish]` on a config with no `announce:` block says nothing about
+announce, and with one the line names the workspace (`skipped announce —
+workspace 'core' skips publish`).
 
 ## The valid publisher names
 

@@ -17,7 +17,7 @@ use super::family::{
     IgnoreMatchTarget, TagFamilyScope, TagTemplateMatcher, is_nightly_tag, render_ignore_patterns,
     semver_pairs_filtered,
 };
-use super::git_output_in;
+use super::{git_output_in, has_remote_in};
 
 /// Find the latest tag matching a template pattern.
 /// E.g., tag_template "cfgd-core-v{{ .Version }}" → matches tags like "cfgd-core-v1.2.3"
@@ -383,39 +383,108 @@ pub fn list_tags_with_prefix(
         .collect())
 }
 
-/// Every local tag of the family `tag_template` creates, with its version,
-/// as [`family_tag_version`](super::family::family_tag_version) reads it:
-/// the tags of any narrower family in `sibling_templates`, nightly tags and
-/// tags whose version text is not a version are left out. Empty when the checkout
-/// holds no tag of the family.
+/// What a repository's remote holds of its tags, read once by each command
+/// that reads a tag family's newest tag.
+#[derive(Debug, Clone)]
+pub enum RemoteTags {
+    /// The repository has no remote of that name: this clone's tags are all
+    /// there is.
+    NoRemote,
+    /// The remote's tag names.
+    Listed(std::collections::HashSet<String>),
+    /// The remote could not be listed (offline, no access); the error text.
+    Unreadable { remote: String, error: String },
+}
+
+impl RemoteTags {
+    /// List the tags of `remote` in the repository at `cwd`.
+    pub fn read(cwd: &Path, remote: &str) -> Self {
+        if !has_remote_in(cwd, remote) {
+            return Self::NoRemote;
+        }
+        match list_remote_tag_names_in(cwd, remote) {
+            Ok(names) => Self::Listed(names.into_iter().collect()),
+            Err(e) => Self::Unreadable {
+                remote: remote.to_string(),
+                error: format!("{e:#}"),
+            },
+        }
+    }
+
+    /// The remote's tag names, when it was listed.
+    pub fn names(&self) -> Option<&std::collections::HashSet<String>> {
+        match self {
+            Self::Listed(names) => Some(names),
+            _ => None,
+        }
+    }
+
+    /// The one warning a command prints when the remote could not be
+    /// listed; `None` when it was listed or there is no remote.
+    pub fn unreadable_warning(&self) -> Option<String> {
+        match self {
+            Self::Unreadable { remote, error } => Some(format!(
+                "could not list tags on remote '{remote}' ({error}); tags are read from \
+                 this clone alone, so a tag only the remote holds is not counted and a \
+                 tag deleted on the remote still is"
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// One tag of a family, with its version and where it is held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FamilyTag {
+    pub tag: String,
+    pub version: SemVer,
+    /// This clone holds the tag.
+    pub fetched: bool,
+    /// The remote holds the tag; `None` when the remote was not listed.
+    pub pushed: Option<bool>,
+}
+
+/// Every tag of the family `tag_template` creates in the repository at
+/// `cwd`: this clone's tags and, when `remote` was listed, the remote's,
+/// read by [`family_tag_versions_among`].
 pub fn family_tag_versions_in(
     cwd: &Path,
+    remote: &RemoteTags,
     tag_template: &str,
     monorepo_prefix: Option<&str>,
     sibling_templates: &[String],
-) -> Result<Vec<(String, SemVer)>> {
+) -> Result<Vec<FamilyTag>> {
     let listing = git_output_in(cwd, &["tag", "--list"])?;
     family_tag_versions_among(
         listing.lines().map(str::trim),
+        remote.names(),
         tag_template,
         monorepo_prefix,
         sibling_templates,
     )
 }
 
-/// [`family_tag_versions_in`] over a list of tag names the caller already
-/// holds (a remote's listing, or the local and remote names together), read
-/// by the same membership test and parser.
+/// The one reader of a tag family's tags: the local names and the remote's
+/// taken together, each tag once, read by the membership test
+/// [`family_tag_version`](super::family::family_tag_version) applies (the tags
+/// of any narrower family in `sibling_templates`, nightly tags and tags whose
+/// version text is not a version are left out). A tag only this clone holds
+/// counts (the operator made it), and so does one only the remote holds.
 pub fn family_tag_versions_among<'a>(
-    names: impl IntoIterator<Item = &'a str>,
+    local: impl IntoIterator<Item = &'a str>,
+    remote: Option<&'a std::collections::HashSet<String>>,
     tag_template: &str,
     monorepo_prefix: Option<&str>,
     sibling_templates: &[String],
-) -> Result<Vec<(String, SemVer)>> {
+) -> Result<Vec<FamilyTag>> {
     let matcher = TagTemplateMatcher::new(tag_template, monorepo_prefix)?;
+    let local: std::collections::BTreeSet<&str> =
+        local.into_iter().filter(|t| !t.is_empty()).collect();
+    let mut names: std::collections::BTreeSet<&str> = local.clone();
+    names.extend(remote.into_iter().flatten().map(String::as_str));
     Ok(names
         .into_iter()
-        .filter(|t| !t.is_empty() && !is_nightly_tag(t))
+        .filter(|t| !is_nightly_tag(t))
         .filter_map(|t| {
             super::family::family_tag_version_by(
                 &matcher,
@@ -424,7 +493,12 @@ pub fn family_tag_versions_among<'a>(
                 monorepo_prefix,
                 sibling_templates,
             )
-            .map(|v| (t.to_string(), v))
+            .map(|version| FamilyTag {
+                tag: t.to_string(),
+                version,
+                fetched: local.contains(t),
+                pushed: remote.map(|r| r.contains(t)),
+            })
         })
         .collect())
 }

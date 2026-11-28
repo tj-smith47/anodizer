@@ -12,7 +12,7 @@ pub(crate) fn compute_per_crate_tags(
     cfg: &ResolvedConfig,
     git_config: Option<&GitConfig>,
     preloaded_config: Option<&anodizer_core::config::Config>,
-    remote_tags: Option<&std::collections::HashSet<String>>,
+    remote_tags: &git::RemoteTags,
     log: &StageLogger,
 ) -> Result<Vec<GroupTagResult>> {
     use crate::commands::release::detect_changed_crates_pub;
@@ -76,7 +76,8 @@ pub(crate) fn compute_per_crate_tags(
             ..cfg.clone()
         };
 
-        let prev_tag = find_previous_tag(workspace_root, &group_cfg, git_config, remote_tags)?;
+        let prev_tag =
+            find_previous_tag(workspace_root, &group_cfg, git_config, remote_tags.names())?;
 
         // Scan commits across all paths in the group.
         let mut all_messages: Vec<String> = Vec::new();
@@ -150,7 +151,7 @@ pub(crate) fn compute_per_crate_tags(
             TagReads {
                 root: workspace_root,
                 git_config,
-                remote_tags,
+                remote: remote_tags,
             },
         )?;
 

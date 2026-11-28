@@ -2574,6 +2574,12 @@ fn shared_repository_checkout(tags: &[&str]) -> tempfile::TempDir {
         repo.path(),
         &["remote", "add", "origin", "https://github.com/o/r.git"],
     );
+    // The origin names a real forge so the repository is detected from it;
+    // refusing https keeps the run's tag listing of it off the network.
+    anodizer_core::test_helpers::git_test_ok(
+        repo.path(),
+        &["config", "protocol.https.allow", "never"],
+    );
     repo
 }
 
@@ -2920,14 +2926,15 @@ fn a_lockstep_owner_whose_release_is_skipped_hands_latest_to_the_next_family() {
             "{indent}- name: {name}\n{indent}  path: {name}\n{indent}  tag_template: \"{family}{{{{ Version }}}}\"\n{indent}  release:\n{indent}    github: {{ owner: o, name: r }}\n{indent}    draft: false\n{release}"
         )
     };
-    type Shape = fn(String, String) -> String;
+    type Shape<'a> = &'a dyn Fn(String, String) -> String;
+    let top_level =
+        |core: String, tools: String| format!("project_name: proj\ncrates:\n{core}{tools}");
+    let one_group = |core: String, tools: String| {
+        format!("project_name: proj\nworkspaces:\n  - name: all\n    crates:\n{core}{tools}")
+    };
     let shapes: [(&str, Shape); 2] = [
-        ("top-level crates", |core, tools| {
-            format!("project_name: proj\ncrates:\n{core}{tools}")
-        }),
-        ("workspaces group", |core, tools| {
-            format!("project_name: proj\nworkspaces:\n  - name: all\n    crates:\n{core}{tools}")
-        }),
+        ("top-level crates", &top_level),
+        ("workspaces group", &one_group),
     ];
     let sent = |shape: Shape,
                 indent: &str,
@@ -3033,6 +3040,41 @@ fn a_lockstep_owner_whose_release_is_skipped_hands_latest_to_the_next_family() {
             latest,
             "{name}: a template rendering auto on the owner resolves as auto"
         );
+    }
+
+    // The owner in a workspace of its own whose `skip:` turns its release
+    // off: a run scoped to the other workspace (`--crate tools` overlays
+    // `wtools`) reads `wcore`'s list from the repository's record, so latest
+    // goes where `check config` says it goes.
+    let indent = "      ";
+    for core_skip in ["[release]", "[github-release]", "[announce]", "[]"] {
+        let two_groups = |core: String, tools: String| {
+            format!(
+                "project_name: proj\nworkspaces:\n  - name: wcore\n    skip: {core_skip}\n    crates:\n{core}  - name: wtools\n    crates:\n{tools}"
+            )
+        };
+        let expected = if core_skip.contains("release") {
+            &latest
+        } else {
+            &held_off
+        };
+        for publish_only in [false, true] {
+            for tools in ["make_latest: auto", template] {
+                assert_eq!(
+                    &sent(
+                        &two_groups,
+                        indent,
+                        "make_latest: auto",
+                        tools,
+                        "tools",
+                        "tools-v0.2.0",
+                        publish_only
+                    ),
+                    expected,
+                    "two workspaces, wcore skip: {core_skip}, publish_only {publish_only}, {tools}"
+                );
+            }
+        }
     }
 }
 
@@ -3753,4 +3795,347 @@ fn a_tag_the_inherited_version_does_not_carry_is_refused_before_any_stage_in_eve
         Some(conflict("0.2.0", &[]))
     );
     assert_eq!(refused(&single, false, &[]), None);
+}
+
+/// Where a tag family's newest tag `tools-v0.3.0` is held for
+/// [`every_reader_gives_a_tag_family_one_newest_tag_wherever_it_is_held`].
+#[derive(Clone, Copy, Debug)]
+enum NewestHeld {
+    /// Made in this clone, never pushed; the remote is listed.
+    LocalOnly,
+    /// Pushed by another clone; this one has not fetched it.
+    RemoteOnly,
+    Both,
+    /// This clone has no remote; the tag is local.
+    NoRemote,
+    /// The remote cannot be listed; the tag is local.
+    UnreachableLocal,
+    /// The remote cannot be listed and only it holds the tag.
+    UnreachableRemoteOnly,
+    /// No such tag anywhere.
+    Nowhere,
+}
+
+/// A lockstep checkout of `members` (each taking `[workspace.package].version
+/// = "0.1.0"`) with `v0.1.0`, `tools-v0.1.0` and `app-v0.1.0` pushed to a
+/// bare `origin`, a `feat:` commit after them, and `tools-v0.3.0` placed as
+/// `held` says. Returns the directory holding both and the clone.
+fn family_agreement_checkout(
+    yaml: &str,
+    members: &[&str],
+    held: NewestHeld,
+) -> (tempfile::TempDir, std::path::PathBuf) {
+    use anodizer_core::test_helpers::git_test_ok;
+    let parent = tempfile::tempdir().expect("tempdir");
+    let bare = parent.path().join("origin.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git_test_ok(&bare, &["init", "-q", "--bare"]);
+    let work = parent.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    anodizer_core::test_helpers::init_git_repo_with_commits(&work, &["initial"]);
+    git_test_ok(&work, &["tag", "tools-v0.1.0"]);
+    if members.contains(&"app") {
+        git_test_ok(&work, &["tag", "app-v0.1.0"]);
+    }
+    let quoted: Vec<String> = members.iter().map(|m| format!("\"{m}\"")).collect();
+    std::fs::write(
+        work.join("Cargo.toml"),
+        format!(
+            "[workspace]\nmembers = [{}]\nresolver = \"2\"\n[workspace.package]\nversion = \"0.1.0\"\n",
+            quoted.join(", ")
+        ),
+    )
+    .unwrap();
+    for name in members {
+        std::fs::create_dir_all(work.join(name).join("src")).unwrap();
+        anodizer_core::test_helpers::cargo_fixture::write_manifest(
+            &work.join(name).join("Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion.workspace = true\nedition = \"2021\"\n"
+            ),
+        );
+        std::fs::write(work.join(name).join("src/lib.rs"), "").unwrap();
+    }
+    std::fs::write(work.join(".anodizer.yaml"), yaml).unwrap();
+    git_test_ok(&work, &["add", "-A"]);
+    git_test_ok(&work, &["commit", "-q", "-m", "feat: core thing"]);
+    git_test_ok(
+        &work,
+        &[
+            "remote",
+            "add",
+            "origin",
+            bare.to_str().expect("utf-8 path"),
+        ],
+    );
+    git_test_ok(
+        &work,
+        &["push", "-q", "origin", "HEAD:refs/heads/main", "--tags"],
+    );
+    let unreachable = parent.path().join("missing.git");
+    let unreachable = unreachable.to_str().expect("utf-8 path");
+    let tag = |args: &[&str]| git_test_ok(&work, args);
+    match held {
+        NewestHeld::LocalOnly => tag(&["tag", "tools-v0.3.0"]),
+        NewestHeld::RemoteOnly => {
+            tag(&["tag", "tools-v0.3.0"]);
+            tag(&["push", "-q", "origin", "tools-v0.3.0"]);
+            tag(&["tag", "-d", "tools-v0.3.0"]);
+        }
+        NewestHeld::Both => {
+            tag(&["tag", "tools-v0.3.0"]);
+            tag(&["push", "-q", "origin", "tools-v0.3.0"]);
+        }
+        NewestHeld::NoRemote => {
+            tag(&["tag", "tools-v0.3.0"]);
+            tag(&["remote", "remove", "origin"]);
+        }
+        NewestHeld::UnreachableLocal => {
+            tag(&["tag", "tools-v0.3.0"]);
+            tag(&["remote", "set-url", "origin", unreachable]);
+        }
+        NewestHeld::UnreachableRemoteOnly => {
+            tag(&["tag", "tools-v0.3.0"]);
+            tag(&["push", "-q", "origin", "tools-v0.3.0"]);
+            tag(&["tag", "-d", "tools-v0.3.0"]);
+            tag(&["remote", "set-url", "origin", unreachable]);
+        }
+        NewestHeld::Nowhere => {}
+    }
+    (parent, work)
+}
+
+/// The make_latest each write of `anodizer promote --to stable --version
+/// <tag>` sent, run live against a loopback GitHub over `config` in `repo`.
+fn promote_make_latest_sent(
+    mut config: Config,
+    repo: &std::path::Path,
+    tag: &'static str,
+) -> Vec<Option<String>> {
+    use anodizer_core::config::GitHubUrlsConfig;
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder_with,
+    };
+    let (addr, requests) = spawn_scripted_responder_with(move |addr| {
+        let release = serde_json::json!({
+            "id": 7,
+            "node_id": "RL_7",
+            "tag_name": tag,
+            "target_commitish": "main",
+            "name": tag,
+            "draft": false,
+            "prerelease": true,
+            "created_at": "2026-10-15T14:20:49Z",
+            "published_at": null,
+            "author": null,
+            "assets": [],
+            "tarball_url": null,
+            "zipball_url": null,
+            "body": null,
+            "url": format!("http://{addr}/repos/o/r/releases/7"),
+            "html_url": format!("http://{addr}/o/r/releases/7"),
+            "assets_url": format!("http://{addr}/repos/o/r/releases/7/assets"),
+            "upload_url": format!("http://{addr}/upload/7{{?name,label}}"),
+        })
+        .to_string();
+        let ok: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{release}",
+                release.len()
+            )
+            .into_boxed_str(),
+        );
+        vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: Box::leak(format!("/repos/o/r/releases/tags/{tag}").into_boxed_str()),
+                response: ok,
+                times: None,
+            },
+            ScriptedRoute {
+                method: "PATCH",
+                path_pattern: "/repos/o/r/releases/7",
+                response: ok,
+                times: None,
+            },
+        ]
+    });
+    let base = format!("http://{addr}");
+    config.github_urls = Some(GitHubUrlsConfig {
+        api: Some(base.clone()),
+        upload: Some(base.clone()),
+        download: Some(base),
+        skip_tls_verify: None,
+    });
+    let ctx = Context::new(
+        config,
+        ContextOptions {
+            project_root: Some(repo.to_path_buf()),
+            ..Default::default()
+        },
+    );
+    let opts = crate::commands::promote::PromoteOpts {
+        to: "stable".to_string(),
+        from: None,
+        publishers: Vec::new(),
+        version: Some(tag.to_string()),
+        from_run: None,
+        dry_run: false,
+        config_override: None,
+        verbose: false,
+        debug: false,
+        quiet: true,
+    };
+    crate::commands::promote::promote_in(&ctx, &opts).expect("the flip");
+    requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.method == "PATCH")
+        .map(|r| {
+            let json: serde_json::Value = serde_json::from_str(&r.body).expect("JSON body");
+            json.get("make_latest")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// A tag family's newest tag is one answer for every reader: `anodizer tag`
+/// refuses a shared bump below it, `check config` warns about it, the
+/// release of an older tag of the family is sent `make_latest: false`, and
+/// a promote of that tag flips it with `false`, whether the tag is held only
+/// by this clone, only by the remote, by both, by a clone with no remote or
+/// by a clone whose remote cannot be listed (with one warning saying so).
+/// A tag only an unreachable remote holds is seen by none, and a family with
+/// no newer tag is refused and warned by none and takes latest. In a
+/// lockstep workspace of two families, of three, and in a `workspaces:`
+/// group sharing the version; the owner `core` skips its release so the
+/// `tools` family owns latest.
+#[test]
+fn every_reader_gives_a_tag_family_one_newest_tag_wherever_it_is_held() {
+    let entry = |indent: &str, name: &str, family: &str, release: &str| {
+        let release = release
+            .lines()
+            .map(|l| format!("{indent}  {l}\n"))
+            .collect::<String>();
+        format!(
+            "{indent}- name: {name}\n{indent}  path: {name}\n{indent}  tag_template: \"{family}{{{{ Version }}}}\"\n{release}"
+        )
+    };
+    let block = |extra: &str| {
+        format!(
+            "release:\n  github: {{ owner: o, name: r, token: t }}\n  draft: false\n  {extra}\n"
+        )
+    };
+    let core = |indent: &str| entry(indent, "core", "v", &block("skip: true"));
+    let tools = |indent: &str| entry(indent, "tools", "tools-v", &block("make_latest: auto"));
+    let two = format!("project_name: proj\ncrates:\n{}{}", core("  "), tools("  "));
+    let three = format!("{two}{}", entry("  ", "app", "app-v", ""));
+    let group = format!(
+        "project_name: proj\nworkspaces:\n  - name: all\n    crates:\n{}{}",
+        core("      "),
+        tools("      ")
+    );
+    let shapes: [(&str, &str, &[&str], bool); 3] = [
+        ("two families", &two, &["core", "tools"], false),
+        ("three families", &three, &["core", "tools", "app"], false),
+        ("workspaces group", &group, &["core", "tools"], true),
+    ];
+    const REMOTE_ONLY: &str = " on the remote, which this clone has not fetched (git fetch --tags)";
+    const LOCAL_ONLY: &str = " in this clone only, not on the remote";
+    let cases: [(NewestHeld, Option<&str>, bool); 7] = [
+        (NewestHeld::LocalOnly, Some(LOCAL_ONLY), false),
+        (NewestHeld::RemoteOnly, Some(REMOTE_ONLY), false),
+        (NewestHeld::Both, Some(""), false),
+        (NewestHeld::NoRemote, Some(""), false),
+        (NewestHeld::UnreachableLocal, Some(""), true),
+        (NewestHeld::UnreachableRemoteOnly, None, true),
+        (NewestHeld::Nowhere, None, false),
+    ];
+    for (shape, yaml, members, group) in shapes {
+        for (held, seen, unreachable) in cases {
+            let what = format!("{shape}, {held:?}");
+            let (_parent, work) = family_agreement_checkout(yaml, members, held);
+            let config: Config = serde_yaml_ng::from_str(yaml).expect("the config");
+
+            let tagged = crate::commands::tag::run(crate::commands::tag::TagOpts {
+                dry_run: true,
+                quiet: true,
+                config_override: Some(work.join(".anodizer.yaml")),
+                ..Default::default()
+            });
+            let warnings = crate::commands::tag::families_ahead_warnings(&config, &work);
+            let unreadable: Vec<&String> = warnings
+                .iter()
+                .filter(|w| w.starts_with("could not list tags on remote 'origin'"))
+                .collect();
+            assert_eq!(
+                unreadable.len(),
+                usize::from(unreachable),
+                "{what}: {warnings:?}"
+            );
+            let ahead: Vec<&String> = warnings
+                .iter()
+                .filter(|w| w.starts_with("tag family "))
+                .collect();
+            let release = make_latest_sent(&{
+                anodizer_core::test_helpers::git_test_ok(&work, &["tag", "tools-v0.2.0"]);
+                release_requests_in_mode(
+                    config.clone(),
+                    "tools",
+                    "tools-v0.2.0",
+                    &work,
+                    false,
+                    false,
+                )
+            });
+            let promoted = promote_make_latest_sent(config, &work, "tools-v0.2.0");
+            match seen {
+                Some(where_held) => {
+                    let refusal = format!(
+                        "cannot tag version 0.2.0: tag family 'tools-v{{{{ Version }}}}' already \
+                         holds tools-v0.3.0{where_held}; set [workspace.package].version above \
+                         0.3.0{}",
+                        if group { "" } else { ", or pass --version" }
+                    );
+                    let err = format!("{:#}", tagged.expect_err(&format!("{what}: tag refuses")));
+                    assert!(err.contains(&refusal), "{what}: {err}");
+                    assert_eq!(
+                        ahead,
+                        [&format!(
+                            "tag family 'tools-v{{{{ Version }}}}' already holds \
+                             tools-v0.3.0{where_held}, above the shared version 0.1.0: \
+                             `anodizer tag` refuses a shared bump that does not pass it; set \
+                             [workspace.package].version above 0.3.0{}",
+                            if group { "" } else { ", or pass --version" }
+                        )],
+                        "{what}: check config"
+                    );
+                    assert_eq!(
+                        release,
+                        [
+                            ("POST".to_string(), Some("false".to_string())),
+                            ("PATCH".to_string(), Some("false".to_string())),
+                        ],
+                        "{what}: the release below the newest tag stays off latest"
+                    );
+                    assert_eq!(promoted, [Some("false".to_string())], "{what}: promote");
+                }
+                None => {
+                    tagged.unwrap_or_else(|e| panic!("{what}: tag passes: {e:#}"));
+                    assert!(ahead.is_empty(), "{what}: {ahead:?}");
+                    assert_eq!(
+                        release,
+                        [
+                            ("POST".to_string(), None),
+                            ("PATCH".to_string(), Some("true".to_string())),
+                        ],
+                        "{what}: the family's newest release takes latest"
+                    );
+                    assert_eq!(promoted, [Some("true".to_string())], "{what}: promote");
+                }
+            }
+        }
+    }
 }

@@ -1221,7 +1221,7 @@ fn preflight_plans_from_local_tags_when_the_remote_cannot_be_listed() {
     let (out, stderr) = run_verbose_preflight(tmp.path());
     assert!(
         stderr.contains("could not list tags on remote 'origin'")
-            && stderr.contains("the plan reads local tags"),
+            && stderr.contains("tags are read from this clone alone"),
         "the fallback note must print; stderr:\n{stderr}"
     );
     assert!(

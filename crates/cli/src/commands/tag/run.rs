@@ -276,29 +276,16 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     // clone can be stale: a tag deleted on the remote for a re-cut can survive locally
     // (in this or another clone) and would otherwise silently create the NEXT
     // version when the SAME one should be cut again. One ls-remote call per
-    // invocation; every previous-tag lookup below shares the result. A network
-    // failure falls back to local tags with a warning, so offline
-    // tagging still works.
-    let remote_tag_names: Option<std::collections::HashSet<String>> =
-        if git::has_remote_in(&workspace_root_path, &remote) {
-            match git::list_remote_tag_names_in(&workspace_root_path, &remote) {
-                Ok(names) => Some(names.into_iter().collect()),
-                Err(e) => {
-                    log.warn(&format!(
-                        "could not list tags on remote '{remote}' ({e:#}); previous-tag \
-                         resolution is falling back to LOCAL tags — a local tag that was \
-                         deleted on the remote may resolve the wrong next version"
-                    ));
-                    None
-                }
-            }
-        } else {
-            None
-        };
+    // invocation; every tag read below shares the result. A network failure
+    // reads local tags with a warning, so offline tagging still works.
+    let remote_tags = git::RemoteTags::read(&workspace_root_path, &remote);
+    if let Some(warning) = remote_tags.unreadable_warning() {
+        log.warn(&warning);
+    }
     let reads = TagReads {
         root: &workspace_root_path,
         git_config: git_config.as_ref(),
-        remote_tags: remote_tag_names.as_ref(),
+        remote: &remote_tags,
     };
 
     // `release_branches` guard, BEFORE shape dispatch so it protects every
@@ -382,7 +369,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
                 changelog_enabled,
                 pre_hooks: &pre_hooks,
                 post_hooks: &post_hooks,
-                remote_tags: remote_tag_names.as_ref(),
+                remote_tags: &remote_tags,
             },
             &log,
         );

@@ -91,8 +91,11 @@ impl Config {
     /// The workspace whose `crates:` list declares `name`, or `None` when the
     /// name is a top-level crate (a top-level entry shadows a same-named
     /// workspace entry, as in [`Self::crate_universe`]) or is unknown. After a
-    /// workspace overlay `workspaces` is cleared, so this is `None` for every
-    /// crate and the overlay's `skip:` list is already in the run's `--skip`.
+    /// workspace overlay the run's own crates are top-level, so this is
+    /// `None` for them and the overlay's `skip:` list is already in the run's
+    /// `--skip`; a crate of a sibling workspace is read from the record the
+    /// overlay kept ([`Config::repository_workspaces`]), so its `skip:` reads
+    /// the same in every run shape.
     pub fn workspace_declaring(&self, name: &str) -> Option<&WorkspaceConfig> {
         if self.crates.iter().any(|c| c.name == name) {
             return None;
@@ -100,6 +103,7 @@ impl Config {
         self.workspaces
             .iter()
             .flatten()
+            .chain(self.repository_workspaces.iter().flatten())
             .find(|ws| ws.crates.iter().any(|c| c.name == name))
     }
 
@@ -349,11 +353,22 @@ impl Config {
         }
     }
 
-    /// Record the repository's universe before a workspace overlay narrows
-    /// `crates`. A second overlay keeps the first record.
+    /// Record the repository's universe and its workspaces before a
+    /// workspace overlay narrows `crates` and clears `workspaces`. A second
+    /// overlay keeps the first record.
     pub fn record_repository_crates(&mut self) {
         if self.repository_crates.is_none() {
             self.repository_crates = Some(self.crate_universe().into_iter().cloned().collect());
+        }
+        if self.repository_workspaces.is_none()
+            && let Some(workspaces) = &self.workspaces
+        {
+            let top_level: Vec<&str> = self.crates.iter().map(|c| c.name.as_str()).collect();
+            let mut recorded = workspaces.clone();
+            for ws in &mut recorded {
+                ws.crates.retain(|c| !top_level.contains(&c.name.as_str()));
+            }
+            self.repository_workspaces = Some(recorded);
         }
     }
 
