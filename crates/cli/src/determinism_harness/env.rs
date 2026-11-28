@@ -43,8 +43,11 @@ use std::path::Path;
 /// [`build_subprocess_env`] additionally inherits the rest of the host env
 /// minus everything covered by `windows_env_should_drop`.
 pub(super) const HARNESS_ENV_ALLOWLIST: &[&str] = &[
-    // Toolchain identity.
+    // Toolchain identity. Without RUSTUP_TOOLCHAIN a run started under
+    // `cargo +toolchain` rebuilds with rustup's default toolchain and
+    // compares another compiler's output than the release builds.
     "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
     // CI signal (overridden to "true" below if unset).
     "CI",
     // Operator color preferences. The child's stderr is inherited into
@@ -1077,6 +1080,44 @@ mod tests {
             rh, "/host/home/user/.rustup",
             "harness must default RUSTUP_HOME to <host HOME>/.rustup"
         );
+    }
+
+    #[test]
+    fn harness_env_keeps_the_toolchain_the_operator_selected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = build_with(
+            tmp.path(),
+            &[("HOME", "/host/home/user"), ("RUSTUP_TOOLCHAIN", "1.100.0")],
+        );
+        assert_eq!(
+            env.get("RUSTUP_TOOLCHAIN").map(String::as_str),
+            Some("1.100.0"),
+            "the rebuilds must use the toolchain the release build uses"
+        );
+        let unset = build_with(tmp.path(), &[("HOME", "/host/home/user")]);
+        assert!(
+            !unset.contains_key("RUSTUP_TOOLCHAIN"),
+            "no toolchain is invented when the host selects none"
+        );
+    }
+
+    #[test]
+    fn the_determinism_page_names_every_variable_the_harness_keeps() {
+        let page = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/site/content/docs/advanced/determinism.md"
+        ))
+        .unwrap();
+        let row = page
+            .lines()
+            .find(|l| l.starts_with("| Linux / macOS env |"))
+            .expect("the page has the Linux / macOS env row");
+        for name in HARNESS_ENV_ALLOWLIST {
+            assert!(
+                row.contains(&format!("`{name}`")),
+                "the Linux / macOS env row of determinism.md does not name `{name}`"
+            );
+        }
     }
 
     #[test]
