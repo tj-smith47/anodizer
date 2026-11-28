@@ -756,9 +756,11 @@ mod tests {
 
     /// Whether the code at `at` in `text` (comments and literals emptied)
     /// does not write on a dry run: it sits behind a dry-run gate
-    /// ([`behind_gate`] over [`DRY_RUN_GATE`]); or in the last argument of
-    /// a writeback plan pass ([`PLAN_PASS_CALL`]), the closure it runs
-    /// while `git::planning()` holds, which
+    /// ([`behind_gate`] over [`DRY_RUN_GATE`]); or in the closure literal a
+    /// writeback plan pass ([`PLAN_PASS_CALL`]) takes as its last argument,
+    /// or the plain name it takes there ([`plan_pass_argument`]: any other
+    /// shape is evaluated before the pass starts), which runs while
+    /// `git::planning()` holds and which
     /// `every_writeback_plan_pass_writes_nothing` holds to recording each
     /// file and writing none; or in a local closure that the body names
     /// only at such places.
@@ -766,16 +768,17 @@ mod tests {
     /// [`behind_gate`]: crate::test_helpers::file_writes::behind_gate
     /// [`DRY_RUN_GATE`]: crate::test_helpers::file_writes::DRY_RUN_GATE
     /// [`PLAN_PASS_CALL`]: crate::test_helpers::file_writes::PLAN_PASS_CALL
+    /// [`plan_pass_argument`]: crate::test_helpers::file_writes::plan_pass_argument
     fn dry_gated(text: &str, at: usize) -> bool {
         use crate::test_helpers::file_writes::{
             DRY_RUN_GATE, PLAN_PASS_CALL, behind_gate, call_spans, closure_references,
-            last_argument, local_closures,
+            last_argument, local_closures, plan_pass_argument,
         };
         fn gated(text: &str, at: usize, depth: usize) -> bool {
             if behind_gate(text, at, DRY_RUN_GATE)
                 || call_spans(text, PLAN_PASS_CALL)
                     .into_iter()
-                    .map(|span| last_argument(text, span))
+                    .filter_map(|span| plan_pass_argument(text, last_argument(text, span)))
                     .any(|(from, to)| from <= at && at < to)
             {
                 return true;
@@ -1045,6 +1048,12 @@ mod tests {
                 .collect();
         let scan = plan_scan(&sources);
         assert!(
+            scan.unread_arguments.is_empty(),
+            "a writeback plan pass takes a last argument that runs before the pass \
+             starts; hand it a closure literal or the name of a local closure:\n{}",
+            scan.unread_arguments.join("\n")
+        );
+        assert!(
             scan.bare.is_empty(),
             "a writeback plan pass reaches a file write that runs while git::planning() \
              holds, so a dry run writes it; write it through git::write_recorded or \
@@ -1213,6 +1222,45 @@ mod tests {
         // A closure the body never names runs nowhere.
         let unnamed = "pub fn run(root: &Path) {\n    let write = |log: &L| {\n        std::fs::write(root, b);\n    };\n}\n";
         assert_eq!(scans(unnamed).0, vec!["run".to_string()]);
+        // A last argument that is neither a closure literal nor a plain name
+        // is evaluated before the pass starts: a call returning the closure
+        // and a block that runs the closure first both write on a dry run,
+        // and the plan scan names the call it cannot read.
+        let eager_call = "pub fn run(root: &Path, dry_run: bool, log: &L) -> Result<()> {\n    refuse_writes_over_edits(root, dry_run, false, log, make(root)?)?;\n    Ok(())\n}\nfn make(root: &Path) -> Result<impl Fn(&L) -> Result<()>> {\n    anodizer_core::git::write_recorded(&root.join(\"EAGER\"), b)?;\n    Ok(|_l: &L| Ok(()))\n}\n";
+        assert_eq!(recorded_dry(eager_call), ["make"]);
+        let eager_block = with_closure(
+            "refuse_writes_over_edits(root, dry_run, false, log, { write(log)?; &write })",
+        );
+        assert_eq!(recorded_dry(&eager_block), ["run"]);
+        for (text, unread) in [
+            (eager_call.to_string(), true),
+            (eager_block, true),
+            (
+                with_closure("refuse_writes_over_edits(root, dry_run, false, log, &write)"),
+                false,
+            ),
+            (
+                with_closure(
+                    "refuse_writes_over_edits(root, dry_run, false, log, move |l: &L| write(l),)",
+                ),
+                false,
+            ),
+        ] {
+            let plan = plan_scan(&[(
+                "cli/src/a.rs".to_string(),
+                text.clone(),
+                function_bodies(&text),
+            )]);
+            assert_eq!(
+                plan.unread_arguments,
+                if unread {
+                    vec!["cli/src/a.rs run".to_string()]
+                } else {
+                    vec![]
+                },
+                "{text}"
+            );
+        }
     }
 
     /// The write scan reads both ways.

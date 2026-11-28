@@ -45,7 +45,7 @@ where
                     anodizer_core::text::duration_text(timeout)
                 ))
             );
-            anodizer_core::run::exit_ending_children(124);
+            anodizer_core::run::exit_ending_children(anodizer_core::error_class::EXIT_TIMED_OUT);
         }
     });
 

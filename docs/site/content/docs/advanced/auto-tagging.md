@@ -73,14 +73,20 @@ refreshed and left out of the bump commit.
        Error the version writeback would write over uncommitted changes, so nothing was written: Cargo.toml (unstaged); commit or stash them, then run again
 ```
 
-A file something else changed while the run went on (a hook, a `cargo` on
-`PATH`, an editor) stops the run before the bump commit, naming the file as
-`changed during the run`. The run takes its own rewrite out of that file
-and keeps the change: a change on other lines than the version leaves the
-file as it was before the run plus that change, and stays staged when it
-was staged; a change on the same lines leaves the file as it is, and the
-note names the version line it still holds. The note names one outcome for
-each file:
+A file something else changed or staged while the run went on (a hook, a
+`cargo` on `PATH`, an editor, a `git add -p`) stops the run before the bump
+commit, naming the file as `changed during the run`. The run takes its own
+rewrite out of that file and keeps the change: a change on other lines than
+the version leaves the file as it was before the run plus that change. What
+was staged during the run stays staged with the run's rewrite taken out of
+the staged copy too, so after the stop neither `git diff` nor
+`git diff --cached` holds the bump. A change on the version line or on a
+line next to it (git counts both as touching the run's edit) leaves the
+file as it is, and the note says what it holds: the run's version line, the
+line from before the run, or that the version line is gone. A staged copy
+whose change touches the version line is not kept staged: the index gets
+back what it held before the run and the note names the staged blob
+(`git cat-file -p <blob>`). The note names one outcome for each file:
 
 ```text
 the run put back Cargo.toml; undid its rewrite of docs/install.md and kept the change made after it; see `git status`
@@ -120,8 +126,11 @@ Every refusal made before the writeback writes anything (an uncommitted
 edit in a file it writes, a dirty tree for `bump`, a missing git identity,
 an enrolled version file that is missing or whose `match` selects nothing)
 exits `2` with the `anodizer-error-class: deterministic` line, since running
-again without a change fails the same way. A `cargo update` that fails
-after the writeback wrote exits `1`, with the files put back.
+again without a change fails the same way. A dry run stops on a missing
+version file or a `match` that selects nothing with the same error, since
+its preview reads the same file. A `cargo update` that fails
+after the writeback wrote exits `1`, with the files put back. Every exit
+code is listed under [Exit codes](@/docs/reference/cli.md#exit-codes).
 
 ### Refreshing `CHANGELOG.md` (`--changelog`)
 

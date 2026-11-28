@@ -309,8 +309,8 @@ fn rewrite_package_version(manifest_path: &Path, new_version: &str) -> Result<()
     let pkg = doc
         .get_mut("package")
         .and_then(|p| p.as_table_mut())
-        .with_context(|| {
-            format!(
+        .ok_or_else(|| {
+            refusal!(
                 "missing [package] table in {}",
                 anodizer_core::path_util::display_path(manifest_path)
             )
@@ -345,11 +345,11 @@ pub(crate) fn rewrite_workspace_package_version(
     let ws = doc
         .get_mut("workspace")
         .and_then(|w| w.as_table_mut())
-        .context("root Cargo.toml has no [workspace] table")?;
+        .ok_or_else(|| refusal!("root Cargo.toml has no [workspace] table"))?;
     let pkg = ws
         .get_mut("package")
         .and_then(|p| p.as_table_mut())
-        .context("root Cargo.toml has no [workspace.package] table")?;
+        .ok_or_else(|| refusal!("root Cargo.toml has no [workspace.package] table"))?;
     pkg["version"] = toml_edit::value(new_version);
     anodizer_core::git::write_recorded(root_manifest, doc.to_string()).with_context(|| {
         format!(
@@ -903,6 +903,31 @@ mod tests {
         write_manifest(&dir.join("Cargo.toml"), root);
         for (name, body) in members {
             write_manifest(&dir.join("crates").join(name).join("Cargo.toml"), body);
+        }
+    }
+
+    /// A manifest missing the table a version rewrite needs is refused before
+    /// anything is written, so the run exits 2 as every other refusal does.
+    #[test]
+    fn a_manifest_missing_the_table_its_version_lives_in_is_refused_deterministic() {
+        let dir = tmpdir();
+        let manifest = dir.path().join("Cargo.toml");
+        for (text, call) in [
+            ("[dependencies]\n", "package"),
+            ("[package]\nname = \"x\"\n", "workspace"),
+            ("[workspace]\nmembers = []\n", "workspace.package"),
+        ] {
+            std::fs::write(&manifest, text).unwrap();
+            let err = if call == "package" {
+                rewrite_package_version(&manifest, "2.0.0").unwrap_err()
+            } else {
+                rewrite_workspace_package_version(&manifest, "2.0.0").unwrap_err()
+            };
+            assert!(
+                anodizer_core::error_class::is_deterministic(&err),
+                "{call}: {err:#}"
+            );
+            assert_eq!(std::fs::read_to_string(&manifest).unwrap(), text, "{call}");
         }
     }
 

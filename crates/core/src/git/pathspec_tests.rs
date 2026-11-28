@@ -266,12 +266,63 @@ fn calls_a_spawner(text: &str, spawners: &Spawners) -> bool {
 }
 
 /// The pattern of a call of the spawner keyed `key`: a free function by its
-/// name, a method (keyed `.name`) by `.name(`.
+/// name, a method (keyed `.name`) by `.name(` or by the path call
+/// `Type::name(`, which hands the receiver as its first argument.
 fn call_pattern(key: &str) -> &'static regex::Regex {
     match key.strip_prefix('.') {
-        Some(method) => cached_regex(format!(r"\.\s*{}\s*\(", regex::escape(method))),
+        Some(method) => cached_regex(format!(r"(?:\.|::)\s*{}\s*\(", regex::escape(method))),
         None => cached_regex(format!(r"\b{}\s*\(", regex::escape(key))),
     }
+}
+
+/// Every place `text` names a spawn helper without calling it (`let f =
+/// spawn;`, `.map(git_output_in)`, `Repo::run` handed on): a call made
+/// later through that value hands git a list no scan reads, so each is
+/// reported for the caller to call the helper by name.
+fn spawners_taken_as_values(text: &Text, spawners: &Spawners) -> Vec<String> {
+    let mut found = Vec::new();
+    for key in spawners.keys() {
+        let (name, path_only) = match key.strip_prefix('.') {
+            Some(m) => (m, true),
+            None => (key.as_str(), false),
+        };
+        let pat = cached_regex(format!(r"\b{}\b", regex::escape(name)));
+        for m in pat.find_iter(&text.text) {
+            // Inside a string literal, whose bytes are masked.
+            if text.masked[m.range()] != *text.text[m.range()].as_bytes() {
+                continue;
+            }
+            let before = text.text[..m.start()].trim_end();
+            let after = text.text[m.end()..].trim_start();
+            let called = after.starts_with('(') || after.starts_with("::");
+            let by_path = before.ends_with("::");
+            let in_use = text.text[text.statement_start(m.start())..m.start()]
+                .trim_start()
+                .starts_with("use ");
+            // A whole expression in a value position (`= name;`, `(name)`,
+            // `, name,`); a field (`cfg.git`), a binding (`ref git`,
+            // `Some(git) =>`) and a struct field (`git: None`) are names of
+            // something else.
+            let value_position = (before.ends_with('=') && !before.ends_with("=="))
+                || before.ends_with('(')
+                || before.ends_with(',')
+                || before.ends_with('&');
+            let ends_expression =
+                after.starts_with(';') || after.starts_with(',') || after.starts_with(')');
+            let rest = after.trim_start_matches(')').trim_start();
+            let a_pattern = after.starts_with(')')
+                && (rest.starts_with("=>") || (rest.starts_with('=') && !rest.starts_with("==")));
+            let a_value = if path_only {
+                by_path && !called
+            } else {
+                !by_path && value_position && ends_expression && !a_pattern
+            };
+            if a_value && !in_use {
+                found.push(format!("{name} taken as a value"));
+            }
+        }
+    }
+    found
 }
 
 /// Every argument of `body` handed to git as a pathspec and not spelled
@@ -283,7 +334,7 @@ fn raw_pathspecs(body: &str, spawners: &Spawners, builders: &BTreeSet<String>) -
     let text = Text::new(body);
     let git_body = calls_a_spawner(&text.text, spawners) || builders.contains(&fn_name(body));
     let bindings = Bindings { text: &text };
-    let mut raw = Vec::new();
+    let mut raw = spawners_taken_as_values(&text, spawners);
     let check = |arg: &Range<usize>, raw: &mut Vec<String>| {
         let a = text.slice(arg);
         if !bindings.literal(a, arg.start, 4) {
@@ -524,7 +575,15 @@ fn call_args(text: &Text, callee: &str) -> Vec<Vec<Range<usize>>> {
             // A definition `fn callee(` is no call.
             method || (!before.ends_with("fn") && !before.ends_with('.'))
         })
-        .filter_map(|m| text.group(m.end() - 1).map(|(e, _)| e))
+        .filter_map(|m| {
+            let (mut elements, _) = text.group(m.end() - 1)?;
+            // `Type::method(receiver, …)`: the receiver is no argument of
+            // the method's own list.
+            if method && m.as_str().starts_with("::") && !elements.is_empty() {
+                elements.remove(0);
+            }
+            Some(elements)
+        })
         .collect()
 }
 
@@ -825,6 +884,7 @@ fn a_raw_pathspec_is_told_from_a_literal_one_argument_by_argument() {
         ("git_capture_in", Some(1)),
         ("run_git_in", Some(1)),
         ("run_vec", Some(1)),
+        (".run", Some(0)),
     ]
     .into_iter()
     .map(|(n, at)| (n.to_string(), at))
@@ -907,6 +967,32 @@ fn a_raw_pathspec_is_told_from_a_literal_one_argument_by_argument() {
             "fn f(t: &Path, p: &str) { git_capture_in(t, &[\"check-ignore\", \"-q\", \"--\", &literal_pathspec(p)]); }",
             vec!["&literal_pathspec(p)"],
         ),
+        // A method spawner called by its path hands the receiver first.
+        (
+            "fn f(r: &Repo, p: &str) { Repo::run(r, &[\"add\", p]); }",
+            vec!["p"],
+        ),
+        (
+            "fn f(r: &dyn Runner, p: &str) { r.run(&[\"add\", p]); }",
+            vec!["p"],
+        ),
+        // A spawner taken as a value hands git a list no scan reads.
+        (
+            "fn f(r: &Path, p: &str) { let g = git_output_in; g(r, &[\"add\", p]); }",
+            vec!["git_output_in taken as a value"],
+        ),
+        (
+            "fn f(r: &Path, ps: &[&[&str]]) { ps.iter().for_each(|a| { let _ = (r, a); }); ps.iter().map(git_capture_in); }",
+            vec!["git_capture_in taken as a value"],
+        ),
+        (
+            "fn f(r: &Repo, p: &str) { let g = Repo::run; g(r, &[\"add\", p]); }",
+            vec!["run taken as a value"],
+        ),
+        (
+            "fn f(r: &Path, p: &str, g: fn(&Path, &[&str])) { g(r, &[\"add\", p]); } fn h(r: &Path, p: &str) { f(r, p, run_git_in); }",
+            vec!["run_git_in taken as a value"],
+        ),
     ] {
         assert_eq!(found(body), want, "in: {body}");
     }
@@ -923,6 +1009,8 @@ fn a_raw_pathspec_is_told_from_a_literal_one_argument_by_argument() {
         "fn f(r: &Path, ps: &[&str], m: &str) { let specs: Vec<String> = ps.iter().map(literal_pathspec).collect(); let mut v = vec![\"commit\"]; v.extend([\"-m\", m, \"--\"]); v.extend(specs.iter().map(String::as_str)); git_output_in(r, &v); }",
         "fn f(r: &Path) { git_output_in(r, &[\"add\", \"--\", \"Cargo.lock\"]); }",
         "fn f(p: &str) { cargo().args([\"run\", \"--\", p]); }",
+        "fn f(r: &Path) { use crate::git::git_output_in; let s = \"git_output_in\"; git_output_in(r, &[\"status\"]); }",
+        "fn f(c: &Config) { if let Some(ref git) = c.git && let Some(s) = git.tag_sort {} let x = Cfg { git: None }; match y { Some(git) => {} } if let Some(git) = z {} }",
     ] {
         assert!(
             found(body).is_empty(),

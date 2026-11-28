@@ -846,7 +846,9 @@ fn every_pre_write_refusal_of_tag_and_bump_exits_2_in_every_config_mode() {
         .join(" ");
     for sentence in [
         "Every refusal made before the writeback writes anything (an uncommitted edit in a file it writes, a dirty tree for `bump`, a missing git identity, an enrolled version file that is missing or whose `match` selects nothing) exits `2` with the `anodizer-error-class: deterministic` line",
+        "A dry run stops on a missing version file or a `match` that selects nothing with the same error, since its preview reads the same file.",
         "A `cargo update` that fails after the writeback wrote exits `1`, with the files put back.",
+        "Every exit code is listed under [Exit codes](@/docs/reference/cli.md#exit-codes).",
     ] {
         assert!(
             page.contains(sentence),
@@ -869,20 +871,44 @@ fn every_pre_write_refusal_of_tag_and_bump_exits_2_in_every_config_mode() {
             drop(top);
             (code, out)
         };
-        let missing = {
+        // Each stops in the plan pass, before the writeback's first write:
+        // no `updated` line, the tree, HEAD and the tags as they were, a dry
+        // run stopped by the same error.
+        let plan_refusal = |anchor: bool, dry_run: bool| {
             let (top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
-            enroll(&repo, &proj, "version_files:\n  - docs/missing.md\n");
-            let before = git_out(&repo, &["rev-parse", "HEAD"]);
-            let (code, out) = anodizer_status(&proj, &tag_args(mode, name), None);
+            if anchor {
+                write(&proj.join("docs/install.md"), "install 1.0.0\n");
+                run_git(&repo, &["add", "-A"]);
+                enroll(
+                    &repo,
+                    &proj,
+                    "version_files:\n  - path: docs/install.md\n    match: \"nomatch {version}\"\n",
+                );
+            } else {
+                enroll(&repo, &proj, "version_files:\n  - docs/missing.md\n");
+            }
+            let head = git_out(&repo, &["rev-parse", "HEAD"]);
+            let tags = git_out(&repo, &["tag", "--list"]);
+            let before = tree_state(&repo);
+            let mut args = tag_args(mode, name);
+            if dry_run {
+                args.push("--dry-run".to_string());
+            }
+            let (code, out) = anodizer_status(&proj, &args, None);
+            let want = if anchor {
+                "with match \"nomatch {version}\" but it matched nothing"
+            } else {
+                "failed to read version file docs/missing.md"
+            };
+            let case = format!("{mode} anchor={anchor} dry_run={dry_run}");
+            assert!(out.contains(want), "{case}: {out}");
             assert!(
-                out.contains("failed to read version file docs/missing.md"),
-                "{mode} missing version file: {out}"
+                !out.contains("updated ") && !out.contains("would stop"),
+                "{case}: {out}"
             );
-            assert_eq!(
-                git_out(&repo, &["rev-parse", "HEAD"]),
-                before,
-                "{mode} missing version file"
-            );
+            assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), head, "{case}");
+            assert_eq!(git_out(&repo, &["tag", "--list"]), tags, "{case}");
+            assert_eq!(tree_state(&repo), before, "{case}");
             drop(top);
             (code, out)
         };
@@ -890,7 +916,22 @@ fn every_pre_write_refusal_of_tag_and_bump_exits_2_in_every_config_mode() {
             ("tag over an edit", edited("tag", false)),
             ("bump over a dirty tree", edited("bump", false)),
             ("bump --allow-dirty over an edit", edited("bump", true)),
-            ("tag with a missing version file", missing),
+            (
+                "tag with a missing version file",
+                plan_refusal(false, false),
+            ),
+            (
+                "tag --dry-run with a missing version file",
+                plan_refusal(false, true),
+            ),
+            (
+                "tag with an anchor that matches nothing",
+                plan_refusal(true, false),
+            ),
+            (
+                "tag --dry-run with an anchor that matches nothing",
+                plan_refusal(true, true),
+            ),
         ] {
             assert_eq!(code, Some(2), "{mode} {case}: {out}");
             assert!(
@@ -1378,8 +1419,8 @@ fn a_file_changed_between_the_writeback_and_the_commit_is_refused_in_every_confi
         .find(|p| p.is_file())
         .unwrap();
     for mode in MODES {
-        for staged in [false, true] {
-            let case = format!("{mode} (staged: {staged})");
+        for how in ["unstaged", "staged", "staged then edited", "staged only"] {
+            let case = format!("{mode} ({how})");
             let (_top, repo, proj, name) = fixture(mode, Lock::Tracked, "");
             enroll(&repo, &proj, "version_files:\n  - docs/install.md\n");
             let install = proj.join("docs/install.md");
@@ -1387,20 +1428,26 @@ fn a_file_changed_between_the_writeback_and_the_commit_is_refused_in_every_confi
             run_git(&repo, &["add", "-A"]);
             run_git(&repo, &["commit", "-q", "-m", "docs: install"]);
             let bin = TempDir::new().unwrap();
-            let stage = if staged {
-                format!(
-                    "git -C '{}' add -- '{}'; ",
-                    repo.display(),
-                    install.display()
-                )
-            } else {
-                String::new()
+            let (r, f) = (repo.display(), install.display());
+            let rel = install.strip_prefix(&repo).unwrap().display().to_string();
+            // `staged only` stages the edit as `git add -p` does, the file
+            // left alone.
+            let race = match how {
+                "unstaged" => format!("echo 'racing operator edit' >> '{f}'; "),
+                "staged" => {
+                    format!("echo 'racing operator edit' >> '{f}'; git -C '{r}' add -- '{f}'; ")
+                }
+                "staged then edited" => format!(
+                    "echo 'racing operator edit' >> '{f}'; git -C '{r}' add -- '{f}'; echo 'more' >> '{f}'; "
+                ),
+                _ => format!(
+                    "oid=$( (cat '{f}'; echo 'racing operator edit') | git -C '{r}' hash-object -w --stdin); git -C '{r}' update-index --cacheinfo \"100644,$oid,{rel}\"; "
+                ),
             };
             anodizer_core::test_helpers::fake_tool::write_executable_script(
                 &bin.path().join("cargo"),
                 &format!(
-                    "#!/bin/sh\nif [ \"$1\" = update ]; then echo 'racing operator edit' >> '{}'; {stage}exit 0; fi\nexec '{}' \"$@\"\n",
-                    install.display(),
+                    "#!/bin/sh\nif [ \"$1\" = update ]; then {race}exit 0; fi\nexec '{}' \"$@\"\n",
                     real_cargo.display()
                 ),
             );
@@ -1420,21 +1467,50 @@ fn a_file_changed_between_the_writeback_and_the_commit_is_refused_in_every_confi
             );
             assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), head, "{case}");
             assert_eq!(git_out(&repo, &["tag"]), tags, "{case}");
-            assert_eq!(
-                std::fs::read_to_string(&install).unwrap(),
-                "install 1.0.0\n\nnotes\nracing operator edit\n",
-                "{case}: the run's rewrite is undone and the change kept: {out}"
-            );
-            let expected = if staged {
-                "M  docs/install.md"
-            } else {
-                "M docs/install.md"
+            let (file, staged, status) = match how {
+                "unstaged" => (
+                    "install 1.0.0\n\nnotes\nracing operator edit\n",
+                    "install 1.0.0\n\nnotes",
+                    "M docs/install.md",
+                ),
+                "staged" => (
+                    "install 1.0.0\n\nnotes\nracing operator edit\n",
+                    "install 1.0.0\n\nnotes\nracing operator edit",
+                    "M  docs/install.md",
+                ),
+                "staged then edited" => (
+                    "install 1.0.0\n\nnotes\nracing operator edit\nmore\n",
+                    "install 1.0.0\n\nnotes\nracing operator edit",
+                    "MM docs/install.md",
+                ),
+                _ => (
+                    "install 1.0.0\n\nnotes\n",
+                    "install 1.0.0\n\nnotes\nracing operator edit",
+                    "MM docs/install.md",
+                ),
             };
             assert_eq!(
+                std::fs::read_to_string(&install).unwrap(),
+                file,
+                "{case}: the run's rewrite is undone and the change kept: {out}"
+            );
+            assert_eq!(
+                git_out(&repo, &["show", &format!(":{rel}")]),
+                staged,
+                "{case}: the staged copy keeps the operator's staging without the run's rewrite: {out}"
+            );
+            assert_eq!(
                 git_out(&repo, &["status", "--porcelain"]),
-                expected,
+                status,
                 "{case}: only the changed file is left modified, staged as it was: {out}"
             );
+            for diff in [&["diff", "--cached"][..], &["diff"][..]] {
+                let text = git_out(&repo, diff);
+                assert!(
+                    !text.contains("1.0.1"),
+                    "{case}: {diff:?} holds the bump: {text}"
+                );
+            }
             assert!(!out.contains("could not put back"), "{case}: {out}");
             let notes: Vec<&str> = out
                 .lines()
@@ -1443,7 +1519,7 @@ fn a_file_changed_between_the_writeback_and_the_commit_is_refused_in_every_confi
             assert_eq!(notes.len(), 1, "{case}: one note line: {out}");
             let named = notes[0].matches("docs/install.md").count();
             assert_eq!(named, 1, "{case}: the note names the file once: {out}");
-            if mode == "single crate" && !staged {
+            if mode == "single crate" && how == "unstaged" {
                 let page = anodizer_core::test_helpers::docs_pages::read_docs_page(
                     "advanced/auto-tagging.md",
                 );
@@ -1458,7 +1534,7 @@ fn a_file_changed_between_the_writeback_and_the_commit_is_refused_in_every_confi
                     notes[0].contains("the run put back each file it wrote as it found it: "),
                     "{case}: {out}"
                 );
-            } else {
+            } else if how != "staged only" {
                 assert!(
                     notes[0].contains(
                         "undid its rewrite of docs/install.md and kept the change made after it"

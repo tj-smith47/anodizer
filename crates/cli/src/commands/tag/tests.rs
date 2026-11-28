@@ -3348,10 +3348,15 @@ const UNCLASSED_FAILURES: &[(&str, &str, &str)] = &[(
     "`cargo update` failing after the writeback wrote the manifests: a network or registry failure may pass on a second run",
 )];
 
-/// Every bare `bail!` / `anyhow!` among `bodies`, as (function, the call).
+/// Every bare `bail!` / `anyhow!` / `ensure!` among `bodies`, and every
+/// `.context(` / `.with_context(` on a value a method returns as an
+/// `Option` (`.get(..)`, `.and_then(..)`, `.as_table_mut()`, …), which
+/// builds a new error with no class just as `bail!` does, as (function, the
+/// call). A `.context(` on a `Result` wraps an error that keeps its class
+/// and is not counted.
 fn unclassed_failures(bodies: &[String]) -> Vec<(String, String)> {
     let call = anodizer_core::test_helpers::test_sources::cached_regex(
-        r"(?:^|[^\w:.])(?:anyhow::)?(bail|anyhow)!\(",
+        r"(?:^|[^\w:.])(?:anyhow::)?(bail|anyhow|ensure)!\(|\.(?:and_then|get|get_mut|as_table|as_table_mut|as_str|as_array|as_array_mut|as_integer|as_bool|first|last|next|find|find_map|parent|file_name|file_stem|strip_prefix|strip_suffix|split_once|checked_add|checked_sub|pop|max|min|position|nth|filter|ok|cloned|copied)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*\.(context|with_context)\(",
     );
     let name = anodizer_core::test_helpers::test_sources::cached_regex(r"\bfn\s+(\w+)");
     let mut found = Vec::new();
@@ -3361,7 +3366,12 @@ fn unclassed_failures(bodies: &[String]) -> Vec<(String, String)> {
             continue;
         };
         for c in call.captures_iter(&code) {
-            found.push((fn_name.clone(), format!("{}!", &c[1])));
+            let shown = match (c.get(1), c.get(2)) {
+                (Some(m), _) => format!("{}!", m.as_str()),
+                (_, Some(m)) => format!(".{}(", m.as_str()),
+                _ => unreachable!("the pattern captures one of the two"),
+            };
+            found.push((fn_name.clone(), shown));
         }
     }
     found
@@ -3406,13 +3416,20 @@ fn every_tag_and_bump_refusal_exits_deterministic() {
     }
     // The matcher, both ways.
     let fixture = function_bodies(
-        "fn a() {\n    bail!(\"x\")\n}\nfn b() {\n    anyhow::anyhow!(\"y\");\n}\nfn c() {\n    refuse!(\"z\");\n    let s = \"bail!(\";\n}\nfn d() {\n    x.bail!(1)\n}\n",
+        "fn a() {\n    bail!(\"x\")\n}\nfn b() {\n    anyhow::anyhow!(\"y\");\n}\nfn c() {\n    refuse!(\"z\");\n    let s = \"bail!(\";\n}\nfn d() {\n    x.bail!(1)\n}\n\
+         fn e() {\n    ensure!(ok, \"e\");\n}\n\
+         fn f() {\n    let w = doc.get_mut(\"workspace\").and_then(|w| w.as_table_mut()).context(\"no table\")?;\n}\n\
+         fn g() {\n    let v = m.get(\"k\")\n        .with_context(|| format!(\"no {k}\"))?;\n}\n\
+         fn h() {\n    std::fs::read(p).context(\"read\")?;\n    m.get(\"k\").ok_or_else(|| refusal!(\"no k\"))?;\n}\n",
     );
     assert_eq!(
         unclassed_failures(&fixture),
         vec![
             ("a".to_string(), "bail!".to_string()),
-            ("b".to_string(), "anyhow!".to_string())
+            ("b".to_string(), "anyhow!".to_string()),
+            ("e".to_string(), "ensure!".to_string()),
+            ("f".to_string(), ".context(".to_string()),
+            ("g".to_string(), ".with_context(".to_string()),
         ]
     );
 }

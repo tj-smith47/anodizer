@@ -1103,11 +1103,8 @@ mod tests {
 
     #[test]
     fn the_determinism_page_names_every_variable_the_harness_keeps() {
-        let page = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/site/content/docs/advanced/determinism.md"
-        ))
-        .unwrap();
+        let page =
+            anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/determinism.md");
         let row = page
             .lines()
             .find(|l| l.starts_with("| Linux / macOS env |"))

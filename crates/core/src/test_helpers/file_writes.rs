@@ -180,6 +180,25 @@ pub fn last_argument(text: &str, (from, to): (usize, usize)) -> (usize, usize) {
     (start, end)
 }
 
+/// The part of a writeback call's last argument (`span`, from
+/// [`last_argument`]) that runs inside the pass: the whole of a closure
+/// literal (`|log| …`, `move || …`), or the name of a plain path (`write`,
+/// `&write`, `body::run`) handed on as a value. Any other shape (`make()?`,
+/// `{ write(log)?; &write }`) is evaluated before the pass starts, outside
+/// `git::planning()` and outside the guard, so `None`: no part of it is
+/// read as running in the pass.
+pub fn plan_pass_argument(text: &str, (from, to): (usize, usize)) -> Option<(usize, usize)> {
+    let arg = &text[from..to];
+    let lead = arg.len() - arg.trim_start().len();
+    let trimmed = arg.trim();
+    if cached_regex(r"^(?:move\s*)?\|").is_match(trimmed) {
+        return Some((from + lead, from + lead + trimmed.len()));
+    }
+    let path = cached_regex(r"^&?\s*([A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)$");
+    let name = path.captures(trimmed)?.get(1)?;
+    Some((from + lead + name.start(), from + lead + name.end()))
+}
+
 /// The argument spans of every call `pattern` (ending at its `(`) matches
 /// in `text`.
 pub fn call_spans(text: &str, pattern: &str) -> Vec<(usize, usize)> {
@@ -261,11 +280,13 @@ pub fn inside_recorded_write(text: &str, at: usize) -> bool {
 
 /// What a writeback scan found: each body holding a write it does not
 /// accept (`<path> <function>`), the listed entries that name no such
-/// body, the recorded writes read, the root calls found, and the bodies
-/// read.
+/// body, the recorded writes read, the root calls found, each root call
+/// whose last argument is neither a closure literal nor a plain path
+/// ([`plan_pass_argument`]; `<path> <function>`), and the bodies read.
 #[derive(Debug, Default)]
 pub struct WritebackScan {
     pub bare: Vec<String>,
+    pub unread_arguments: Vec<String>,
     pub stale: Vec<String>,
     pub recorded: usize,
     pub roots: usize,
@@ -354,6 +375,9 @@ pub fn writeback_scan(
         }
         for (from, to) in call_spans(&b.text, pass.root) {
             scan.roots += 1;
+            if plan_pass_argument(&b.text, last_argument(&b.text, (from, to))).is_none() {
+                scan.unread_arguments.push(format!("{} {}", b.path, b.name));
+            }
             queue.push((k, from, to));
         }
     }

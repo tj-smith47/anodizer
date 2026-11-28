@@ -100,7 +100,7 @@ fn resolve_single_target(single_target: bool) -> Option<String> {
                 "{}",
                 anodizer_core::log::render_error(&format!("failed to detect host target: {e:#}"))
             );
-            anodizer_core::run::exit_ending_children(1);
+            anodizer_core::run::exit_ending_children(anodizer_core::error_class::EXIT_FAILURE);
         }
     }
 }
@@ -313,7 +313,7 @@ fn main() {
         .spawn(run)
         .expect("spawn anodizer worker thread");
     if worker.join().is_err() {
-        anodizer_core::run::exit_ending_children(101);
+        anodizer_core::run::exit_ending_children(anodizer_core::error_class::EXIT_PANIC);
     }
 }
 
@@ -346,14 +346,16 @@ fn run() {
                         "failed to start tokio runtime: {e}"
                     ))
                 );
-                anodizer_core::run::exit_ending_children(1);
+                anodizer_core::run::exit_ending_children(anodizer_core::error_class::EXIT_FAILURE);
             });
         let result = rt.block_on(brontes::handle(sub, &augmented, Some(&brontes_cfg)));
         match result {
-            Ok(()) => anodizer_core::run::exit_ending_children(0),
+            Ok(()) => {
+                anodizer_core::run::exit_ending_children(anodizer_core::error_class::EXIT_SUCCESS)
+            }
             Err(e) => {
                 eprintln!("{}", anodizer_core::log::render_error(&e.to_string()));
-                anodizer_core::run::exit_ending_children(1);
+                anodizer_core::run::exit_ending_children(anodizer_core::error_class::EXIT_FAILURE);
             }
         }
     }
@@ -361,7 +363,7 @@ fn run() {
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| exit_clap_error(e));
     cli.config = commands::helpers::enter_config_root(cli.config.take()).unwrap_or_else(|e| {
         eprintln!("{}", anodizer_core::log::render_error(&format!("{e:#}")));
-        anodizer_core::run::exit_ending_children(1);
+        anodizer_core::run::exit_ending_children(anodizer_core::error_class::EXIT_FAILURE);
     });
 
     // No subcommand given: print help and exit 0. Required for package-manager
@@ -964,7 +966,7 @@ fn run() {
                 anodizer_core::error_class::EXIT_DETERMINISTIC,
             );
         }
-        anodizer_core::run::exit_ending_children(1);
+        anodizer_core::run::exit_ending_children(anodizer_core::error_class::EXIT_FAILURE);
     }
 }
 

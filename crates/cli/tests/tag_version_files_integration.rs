@@ -788,6 +788,29 @@ fn unmatched_anchor_names_the_repo_relative_path() {
         !message.contains(&root.to_string_lossy().into_owned()),
         "error leaked the resolved absolute path: {message}"
     );
+    assert!(
+        !stderr.contains("updated "),
+        "the plan pass stops before the manifest is rewritten: {stderr}"
+    );
+    assert!(read(root, "crates/app/Cargo.toml").contains("version = \"0.1.0\""));
+
+    let fixed = read(root, ".anodizer.yaml").replace("nope: v{version}", "image: app:v{version}");
+    fs::write(&config, fixed).unwrap();
+    git_add_commit(root, "chore: fix the anchor");
+    let out = anodizer()
+        .current_dir(root.join("crates/app"))
+        .args([
+            "tag",
+            "--config",
+            config.to_str().unwrap(),
+            "--crate",
+            "app",
+            "--no-push",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
     // The run started in crates/app and moved into the config's directory, so
     // a manifest it names prints whole: `crates/app/Cargo.toml` would not be
     // found from where the command was typed.

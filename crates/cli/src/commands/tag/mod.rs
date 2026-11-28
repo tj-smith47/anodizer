@@ -335,11 +335,15 @@ thread_local! {
 /// `write` is the real writeback; it is run once as a plan pass
 /// ([`git::TreeGuard::plan`]), which records every file it would write and
 /// writes none, runs no `cargo update` and commits nothing, with its output
-/// silenced. An error of the plan pass is left to the real run, which meets
-/// it again. A real run (`dry_run` false) stops with the refusal; a dry run
-/// warns `would stop: <refusal>` and repeats it as the command ends
-/// ([`repeat_dry_run_stops`]). `dirty_flag` (a `bump` run given
-/// `--allow-dirty`) adds that the flag does not cover such a file.
+/// silenced. For the identity and uncommitted-edits refusals a real run
+/// (`dry_run` false) stops; a dry run warns `would stop: <refusal>` and
+/// repeats it as the command ends ([`repeat_dry_run_stops`]). A refusal the
+/// plan pass meets (an enrolled version file that is missing, a `match` that
+/// selects nothing: an error classed deterministic) stops a real run and a
+/// dry run alike, after those checks, so nothing is written; any other error
+/// of the plan pass is left to the real run, which meets it again.
+/// `dirty_flag` (a `bump` run given `--allow-dirty`) adds that the flag does
+/// not cover such a file.
 pub(crate) fn refuse_writes_over_edits<T>(
     root: &Path,
     dry_run: bool,
@@ -357,18 +361,23 @@ pub(crate) fn refuse_writes_over_edits<T>(
         )?;
     }
     let quiet = StageLogger::new("writeback plan", anodizer_core::log::Verbosity::Quiet);
-    let (_, edits) = git::TreeGuard::plan(root, || write(&quiet));
-    let Some(mut refusal) = git::uncommitted_edits_refusal(&edits) else {
-        return Ok(());
-    };
-    if dirty_flag {
-        refusal.push_str(" (`--allow-dirty` does not cover a file the writeback writes)");
+    let (planned, edits) = git::TreeGuard::plan(root, || write(&quiet));
+    if let Some(mut refusal) = git::uncommitted_edits_refusal(&edits) {
+        if dirty_flag {
+            refusal.push_str(" (`--allow-dirty` does not cover a file the writeback writes)");
+        }
+        stop_or_warn_dry_run(
+            dry_run,
+            log,
+            anodizer_core::error_class::deterministic_msg(refusal),
+        )?;
     }
-    stop_or_warn_dry_run(
-        dry_run,
-        log,
-        anodizer_core::error_class::deterministic_msg(refusal),
-    )
+    // A dry run stops here too: its preview reads the same version files
+    // and would fail the same way after a warning.
+    match planned {
+        Err(err) if anodizer_core::error_class::is_deterministic(&err) => Err(err),
+        _ => Ok(()),
+    }
 }
 
 /// Stop the run with `refusal`, or, in a dry run, warn `would stop:

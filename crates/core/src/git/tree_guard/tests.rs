@@ -378,6 +378,12 @@ fn every_writeback_write_is_recorded_before_it_writes() {
             .collect();
     let scan = guarded_scan(&sources, NOT_A_WRITEBACK_WRITE);
     assert!(
+        scan.unread_arguments.is_empty(),
+        "a guarded writeback takes a last argument that runs before the guard is \
+         taken; hand it a closure literal or the name of a local closure:\n{}",
+        scan.unread_arguments.join("\n")
+    );
+    assert!(
         scan.bare.is_empty(),
         "a version writeback writes a file the guard cannot put back; write it through \
          git::write_recorded or git::write_recorded_with, or list it with its reason:\n{}",
@@ -475,6 +481,18 @@ fn the_writeback_scan_follows_the_guarded_closure_and_tells_a_recorded_write_fro
         "fn helper() {}",
     );
     assert_eq!(scan.bare, ["cli/src/a.rs run"]);
+    // A last argument evaluated before the guard is taken is named.
+    for (call, unread) in [
+        ("guard_the_writeback(root, make(root)?)", true),
+        ("guard_the_writeback(root, { write(log)?; &write })", true),
+        ("guard_the_writeback(root, &write)", false),
+        ("guard_the_writeback(root, move || write(log))", false),
+    ] {
+        let run = format!("fn run() {{ {call}?; }}");
+        let scan = guarded_scan(&[source("cli/src/a.rs", "", &[&run])], &[]);
+        let want: &[&str] = if unread { &["cli/src/a.rs run"] } else { &[] };
+        assert_eq!(scan.unread_arguments, want, "{call}");
+    }
     // A closure bound in the body and called from the guard is read in
     // place of a function of the same name.
     for (closure, bare) in [
@@ -800,7 +818,7 @@ fn a_change_beside_the_runs_own_edit_is_left_naming_the_runs_line() {
     };
     assert_eq!(
         why("one.md"),
-        "changed after the run wrote it beside the run's own edit, so it is kept as it is, still holding the run's `install 1.0.1 here`"
+        "changed after the run wrote it on or next to the run's own edit, so it is kept as it is, still holding the run's `install 1.0.1 here`"
     );
     assert_eq!(
         why("created.md"),
@@ -882,4 +900,208 @@ fn a_file_staged_during_the_run_before_its_write_keeps_its_staging() {
     assert_eq!(read(&dir.join("first.md")), "first 1.0.0\n");
     assert_eq!(index_oid(dir, "install.md"), staged, "{outcome:?}");
     assert!(outcome.left.is_empty(), "{outcome:?}");
+}
+
+/// The staged blob of `rel`, as text.
+fn staged_text(dir: &Path, rel: &str) -> String {
+    git_test_stdout(dir, &["show", &format!(":{rel}")])
+}
+
+/// After any put-back the index holds none of the run's rewrite: neither
+/// `git diff --cached` nor `git diff` carries the run's version.
+fn assert_no_bump_left(dir: &Path) {
+    let cached = git_test_stdout(dir, &["diff", "--cached"]);
+    let worktree = git_test_stdout(dir, &["diff"]);
+    assert!(!cached.contains("1.0.1"), "staged: {cached}");
+    assert!(!worktree.contains("1.0.1"), "unstaged: {worktree}");
+}
+
+/// A change staged while the run went on, with more edits left unstaged
+/// after it, keeps that staging with the run's rewrite taken out of the
+/// staged copy as well as the file.
+#[test]
+#[serial(tree_guard)]
+fn a_change_staged_during_the_run_then_edited_again_keeps_its_staging_without_the_runs_rewrite() {
+    let tmp = install_repo();
+    let dir = tmp.path();
+    let path = dir.join("install.md");
+    let guard = TreeGuard::take(dir);
+    write_recorded(&path, "install 1.0.1 here\n2\n3\n4\n5\n").unwrap();
+    std::fs::write(&path, "install 1.0.1 here\n2\n3\n4\n5\nstaged\n").unwrap();
+    git_test_ok(dir, &["add", "install.md"]);
+    std::fs::write(&path, "install 1.0.1 here\n2\n3\nfour\n5\nstaged\n").unwrap();
+    let abs = std::path::absolute(&path).unwrap();
+    assert_eq!(
+        edits_the_run_did_not_make(std::slice::from_ref(&path)),
+        vec![(abs.clone(), ForeignEdit::DuringTheRun)]
+    );
+    let outcome = guard.put_back();
+    drop(guard);
+    assert_eq!(read(&path), "install 1.0.0 here\n2\n3\nfour\n5\nstaged\n");
+    assert_eq!(
+        staged_text(dir, "install.md"),
+        "install 1.0.0 here\n2\n3\n4\n5\nstaged"
+    );
+    assert_eq!(outcome.merged, vec![abs], "{outcome:?}");
+    assert_no_bump_left(dir);
+}
+
+/// A change staged while the run went on without touching the file (`git
+/// add -p` of a hunk) is a change the run did not make, and a put-back
+/// keeps it staged without the run's rewrite.
+#[test]
+#[serial(tree_guard)]
+fn a_change_staged_without_touching_the_file_is_named_and_kept_staged() {
+    let tmp = install_repo();
+    let dir = tmp.path();
+    let path = dir.join("install.md");
+    let guard = TreeGuard::take(dir);
+    write_recorded(&path, "install 1.0.1 here\n2\n3\n4\n5\n").unwrap();
+    let tmp_blob = dir.join(".blob");
+    std::fs::write(&tmp_blob, "install 1.0.1 here\n2\n3\nFOUR\n5\n").unwrap();
+    let oid = git_test_stdout(dir, &["hash-object", "-w", ".blob"]);
+    std::fs::remove_file(&tmp_blob).unwrap();
+    git_test_ok(
+        dir,
+        &[
+            "update-index",
+            "--cacheinfo",
+            &format!("100644,{},install.md", oid.trim()),
+        ],
+    );
+    let abs = std::path::absolute(&path).unwrap();
+    assert_eq!(
+        edits_the_run_did_not_make(std::slice::from_ref(&path)),
+        vec![(abs.clone(), ForeignEdit::DuringTheRun)]
+    );
+    let outcome = guard.put_back();
+    drop(guard);
+    assert_eq!(read(&path), "install 1.0.0 here\n2\n3\n4\n5\n");
+    assert_eq!(
+        staged_text(dir, "install.md"),
+        "install 1.0.0 here\n2\n3\nFOUR\n5"
+    );
+    assert_eq!(outcome.restored, vec![abs], "{outcome:?}");
+    assert_no_bump_left(dir);
+}
+
+/// A staged change on the line next to the run's conflicts with it: the
+/// index gets back what it held before the run and the note names the
+/// staged blob, so the run's version is never left staged.
+#[test]
+#[serial(tree_guard)]
+fn a_staged_change_next_to_the_runs_line_gives_the_index_back_and_names_the_staged_blob() {
+    let tmp = install_repo();
+    let dir = tmp.path();
+    let path = dir.join("install.md");
+    let head = index_oid(dir, "install.md");
+    let guard = TreeGuard::take(dir);
+    write_recorded(&path, "install 1.0.1 here\n2\n3\n4\n5\n").unwrap();
+    std::fs::write(&path, "install 1.0.1 here\nTWO\n3\n4\n5\n").unwrap();
+    git_test_ok(dir, &["add", "install.md"]);
+    let staged = index_oid(dir, "install.md");
+    let outcome = guard.put_back();
+    drop(guard);
+    assert_eq!(index_oid(dir, "install.md"), head);
+    assert_eq!(read(&path), "install 1.0.1 here\nTWO\n3\n4\n5\n");
+    let abs = std::path::absolute(&path).unwrap();
+    let why = &outcome.left.iter().find(|(p, _)| *p == abs).unwrap().1;
+    assert_eq!(
+        why,
+        &format!(
+            "changed after the run wrote it on or next to the run's own edit, so it is kept as it is, still holding the run's `install 1.0.1 here`; index entry: what was staged during the run changed the run's own lines, so the index holds what it held before the run; the staged copy is blob {staged} (`git cat-file -p {staged}`)"
+        )
+    );
+    assert!(!git_test_stdout(dir, &["diff", "--cached"]).contains("1.0.1"));
+}
+
+/// git counts a change on the line next to the run's edit as a conflict and
+/// merges one a line further away: the first is left naming the run's
+/// line, the second has the run's edit taken out.
+#[test]
+#[serial(tree_guard)]
+fn a_change_next_to_the_runs_line_is_left_and_one_a_line_away_is_merged() {
+    for (edit, merged) in [
+        ("install 1.0.1 here\nTWO\n3\n4\n5\n", None),
+        (
+            "install 1.0.1 here\n2\nTHREE\n4\n5\n",
+            Some("install 1.0.0 here\n2\nTHREE\n4\n5\n"),
+        ),
+    ] {
+        let tmp = install_repo();
+        let dir = tmp.path();
+        let path = dir.join("install.md");
+        let guard = TreeGuard::take(dir);
+        write_recorded(&path, "install 1.0.1 here\n2\n3\n4\n5\n").unwrap();
+        std::fs::write(&path, edit).unwrap();
+        let outcome = guard.put_back();
+        drop(guard);
+        match merged {
+            Some(text) => {
+                assert_eq!(read(&path), text);
+                assert_eq!(outcome.merged.len(), 1, "{outcome:?}");
+            }
+            None => {
+                assert_eq!(read(&path), edit);
+                assert!(
+                    outcome.left[0].1.ends_with(
+                        "so it is kept as it is, still holding the run's `install 1.0.1 here`"
+                    ),
+                    "{outcome:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The note says what a file left as it is holds: here the operator
+/// removed the version line, and a binary file git cannot merge is named
+/// with git's reason and the run's line it still holds.
+#[test]
+#[serial(tree_guard)]
+fn a_file_left_as_it_is_is_named_by_what_it_holds() {
+    let tmp = install_repo();
+    let dir = tmp.path();
+    let path = dir.join("install.md");
+    std::fs::write(dir.join("bin.dat"), "head\0\ninstall 1.0.0 here\n").unwrap();
+    git_test_ok(dir, &["add", "bin.dat"]);
+    git_test_ok(dir, &["commit", "-q", "-m", "bin"]);
+    let guard = TreeGuard::take(dir);
+    write_recorded(&path, "install 1.0.1 here\n2\n3\n4\n5\n").unwrap();
+    write_recorded(&dir.join("bin.dat"), "head\0\ninstall 1.0.1 here\n").unwrap();
+    std::fs::write(&path, "\n2\n3\n4\n5\n").unwrap();
+    std::fs::write(dir.join("bin.dat"), "head\0\ninstall 1.0.1 here\nmore\n").unwrap();
+    let outcome = guard.put_back();
+    drop(guard);
+    let why = |f: &str| {
+        let abs = std::path::absolute(dir.join(f)).unwrap();
+        outcome
+            .left
+            .iter()
+            .find(|(p, _)| *p == abs)
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert_eq!(
+        why("install.md"),
+        "changed after the run wrote it on or next to the run's own edit, so it is kept as it is; the version line is gone from it (the run wrote `install 1.0.1 here`)"
+    );
+    assert_eq!(
+        why("bin.dat"),
+        "changed after the run wrote it, so the change is kept; undoing the run's edit failed: error: Cannot merge binary files: the-file-now, still holding the run's `install 1.0.1 here`"
+    );
+    assert_eq!(
+        read(&dir.join("bin.dat")),
+        "head\0\ninstall 1.0.1 here\nmore\n"
+    );
+}
+
+/// `update-index` reads a plain path, so a file whose name starts with
+/// `:(literal)` keeps it in git's words.
+#[test]
+fn an_index_entry_named_with_the_literal_prefix_keeps_it_in_gits_words() {
+    let tmp = repo();
+    let err = drop_index_entry(tmp.path(), ":(literal)/../../x").unwrap_err();
+    assert!(err.contains(":(literal)/../../x"), "{err}");
 }

@@ -20,6 +20,18 @@ Release Rust projects with ease
 | `--strict` | — | Strict mode: configured features that silently skip become hard errors |
 
 
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | the command finished; `--help`, `--version` and a run with no command (which prints the help) exit `0` too |
+| `1` | the command failed and running it again may succeed: a network or registry error, a tool that failed, a `cargo update` that failed after the version writeback wrote |
+| `2` | the command failed and running it again without a change fails the same way: invalid config, flags or input, or a refusal made before anything was written; stderr ends with the line `anodizer-error-class: deterministic`. A flag clap cannot parse exits `2` with the same line |
+| `101` | anodizer panicked, which is a bug; the panic message is on stderr |
+| `124` | the run reached its `--timeout`; every process it started was ended first |
+
+A wrapper that retries a failed run can stop on `2` or on the line `anodizer-error-class: deterministic` and retry on `1`. On Unix, a run ended by SIGINT or SIGTERM ends every process it started and then ends by the same signal, so a shell reports `130` or `143`.
+
 ## Commands
 
 

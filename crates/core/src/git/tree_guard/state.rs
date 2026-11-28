@@ -92,19 +92,35 @@ pub(super) struct IndexEntry {
     pub(super) intent_to_add: bool,
 }
 
-/// The checkout holding the guard's directory and its index, read at the
-/// first recorded write.
+/// The checkout holding the guard's directory, read at the first recorded
+/// write.
 pub(super) struct Checkout {
     pub(super) top: PathBuf,
-    /// The whole index: path → its entries, every stage.
-    pub(super) index: BTreeMap<String, Vec<IndexEntry>>,
 }
 
 pub(super) fn read_checkout(dir: &Path) -> Option<Checkout> {
     let top = git(dir, &["rev-parse", "--show-toplevel"]).ok()?;
     let top = PathBuf::from(String::from_utf8_lossy(&top).trim());
-    let index = read_index(&top).ok()?;
-    Some(Checkout { top, index })
+    Some(Checkout { top })
+}
+
+/// The index entries of `rel` alone, every stage, as [`read_index`] reads
+/// them; empty when the index does not hold it.
+pub(super) fn read_path_index(top: &Path, rel: &str) -> Result<Vec<IndexEntry>, String> {
+    let out = git(
+        top,
+        &[
+            "ls-files",
+            "-s",
+            "-z",
+            "--debug",
+            "--",
+            &crate::git::literal_pathspec(rel),
+        ],
+    )?;
+    Ok(parse_index(&String::from_utf8_lossy(&out))
+        .remove(rel)
+        .unwrap_or_default())
 }
 
 /// Git's flag for an intent-to-add entry (`CE_INTENT_TO_ADD`, `cache.h`).

@@ -417,7 +417,7 @@ pub(crate) fn run(
         }
         // Exit 1 so the gate is observable from CI even if a caller wraps
         // the binary in a script.
-        anodizer_core::run::exit_ending_children(1);
+        anodizer_core::run::exit_ending_children(anodizer_core::error_class::EXIT_FAILURE);
     }
 
     // No drift: reaching here means every rebuild produced byte-identical

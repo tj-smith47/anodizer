@@ -307,6 +307,12 @@ fn generate_cli_reference(tera: &Tera) -> Result<String, String> {
     ctx.insert("about", &about);
     ctx.insert("global_args", &global_args);
     ctx.insert("commands", &commands);
+    let exit_codes: Vec<Value> = anodizer_core::error_class::EXIT_CODES
+        .iter()
+        .map(|(code, meaning)| serde_json::json!({ "code": code, "meaning": meaning }))
+        .collect();
+    ctx.insert("exit_codes", &exit_codes);
+    ctx.insert("class_marker", anodizer_core::error_class::CLASS_MARKER);
 
     tera.render("cli.md.tera", &ctx)
         .map_err(|e| format!("failed to render cli.md: {e}"))
@@ -1011,6 +1017,30 @@ mod tests {
         tera.load_from_glob(dir.join("*.tera").to_str().unwrap())
             .expect("templates load");
         tera
+    }
+
+    /// The CLI reference's exit-code table is `EXIT_CODES`, row for row, and
+    /// the committed page is what gen-docs renders, so a new exit code
+    /// reaches the page.
+    #[test]
+    fn the_exit_code_table_of_the_cli_reference_is_the_codes_the_binary_exits_with() {
+        let rendered = generate_cli_reference(&load_templates()).expect("cli reference renders");
+        let table: Vec<&str> = rendered
+            .split("## Exit codes")
+            .nth(1)
+            .expect("an Exit codes section")
+            .lines()
+            .skip_while(|l| !l.starts_with("|------"))
+            .skip(1)
+            .take_while(|l| l.starts_with('|'))
+            .collect();
+        let want: Vec<String> = anodizer_core::error_class::EXIT_CODES
+            .iter()
+            .map(|(code, meaning)| format!("| `{code}` | {meaning} |"))
+            .collect();
+        assert_eq!(table, want);
+        let page = anodizer_core::test_helpers::docs_pages::read_docs_page("reference/cli.md");
+        assert_eq!(page, rendered, "run `cargo xtask gen-docs`");
     }
 
     /// Every row of every table in the generated configuration reference has
