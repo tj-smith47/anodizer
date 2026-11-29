@@ -638,6 +638,7 @@ fn preserve_dist(dir: &Path, dest: &Path, envs: &[(&str, &Path)]) {
     let host = common::host_triple();
     let mut cmd =
         anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .git_remotes_refused()
             .github_api_refused();
     cmd.current_dir(dir)
         .args([
@@ -707,7 +708,8 @@ fn command(
         std::env::var("PATH").unwrap_or_default()
     );
     let mut cmd =
-        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"));
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .git_remotes_refused();
     cmd.args(args)
         .current_dir(dir)
         .env("PATH", path)

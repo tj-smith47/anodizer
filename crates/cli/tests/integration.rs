@@ -7241,6 +7241,7 @@ fn dry_run_tagged_as_written(
     }
     let output =
         anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .git_remotes_refused()
             .github_api_refused()
             .args([
                 "release",
@@ -7520,6 +7521,7 @@ fn a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed() 
             requests.lock().unwrap().clear();
             let output =
                 anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+                    .git_remotes_refused()
                     .args(&args)
                     .env("PROBE_TOKEN", SECRET)
                     .env("UPLOAD_PROBE_SECRET", PASSWORD)
@@ -7851,7 +7853,8 @@ fn every_destination_renders_under_its_crates_tag_and_an_unrenderable_record_is_
         let run = |args: &[&str], token: bool| {
             requests.lock().unwrap().clear();
             let mut cmd =
-                anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"));
+                anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+                    .git_remotes_refused();
             cmd.args(args)
                 .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
                 .env("AWS_SECRET_ACCESS_KEY", "probe")
@@ -8050,6 +8053,7 @@ fn a_crate_name_gate_on_a_top_level_entry_uploads_the_crate_it_names_in_every_ru
         ]);
         let output =
             anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+                .git_remotes_refused()
                 .args(&args)
                 .env("GITHUB_TOKEN", "x")
                 .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")

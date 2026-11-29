@@ -3489,13 +3489,15 @@ fn a_version_reading_release_skip_on_an_untagged_crate_is_refused_naming_the_cra
     );
 }
 
-/// A run leaves its after lanes to another leg only when its own selection
-/// deselects github-release and a crate it carries has a release its config
-/// does not turn off: a workspace `skip:` (read crate by crate, or recorded
-/// by a `--workspace` overlay) and a `release.skip` turn it off, and a crate
-/// outside the selection or `only` does not count.
+/// A release run holds its after lanes back for the one reason that applies:
+/// `--prepare` always; with a GitHub release its config keeps, a run that
+/// deselects github-release; with none, a `--publishers` run. A workspace
+/// `skip:` (read crate by crate, or recorded by a `--workspace` overlay) and
+/// a `release.skip` turn a release off, a crate outside the selection or
+/// `only` does not count, and the top-level `release:` block is no crate's.
 #[test]
-fn another_leg_publishes_the_release_only_for_a_release_the_config_keeps() {
+fn the_after_lanes_are_held_for_the_one_reason_that_applies() {
+    use AfterLanesHeld::*;
     let config = |yaml: &str| -> crate::config::Config {
         serde_yaml_ng::from_str(&format!("project_name: p\n{yaml}")).unwrap()
     };
@@ -3510,41 +3512,88 @@ fn another_leg_publishes_the_release_only_for_a_release_the_config_keeps() {
         ..Default::default()
     };
     let asks = |config: &crate::config::Config, o: ContextOptions, only: Option<&[String]>| {
-        another_leg_publishes_the_release(&Context::new(config.clone(), o), only)
+        after_lanes_held(&Context::new(config.clone(), o), only)
     };
-    assert!(
-        !asks(&flat, opts(&[], &[], &[]), None),
+    assert_eq!(
+        asks(&flat, opts(&[], &[], &[]), None),
+        None,
         "github-release runs here"
+    );
+    assert_eq!(
+        asks(&flat, opts(&[], &["github-release", "cargo"], &[]), None),
+        None,
+        "a --publishers list holding github-release publishes the release"
     );
     for o in [
         opts(&["release"], &[], &[]),
         opts(&["github-release"], &[], &[]),
         opts(&[], &["cargo"], &[]),
     ] {
-        assert!(asks(&flat, o, None), "a's release is left to another leg");
+        assert_eq!(
+            asks(&flat, o, None),
+            Some(AnotherRunPublishesTheRelease),
+            "a's release is left to another run"
+        );
     }
-    assert!(
-        !asks(&flat, opts(&["release"], &[], &["b"]), None),
-        "b has no release"
+    let prepare = || ContextOptions {
+        prepare: true,
+        ..opts(&["release"], &[], &[])
+    };
+    assert_eq!(asks(&flat, prepare(), None), Some(Prepare));
+    assert_eq!(
+        asks(&flat, opts(&["release"], &[], &["b"]), None),
+        None,
+        "b has no release, and no --publishers list limits the run"
+    );
+    assert_eq!(
+        asks(&flat, opts(&[], &["cargo"], &["b"]), None),
+        Some(PublishersLeg),
+        "b has no release; the run without --publishers fires them"
     );
     let only_b = ["b".to_string()];
-    assert!(!asks(&flat, opts(&["release"], &[], &[]), Some(&only_b)));
+    assert_eq!(
+        asks(&flat, opts(&["release"], &[], &[]), Some(&only_b)),
+        None
+    );
+
+    let top_level_only =
+        config("release:\n  github: { owner: o, name: p }\ncrates:\n  - name: a\n    path: a\n");
+    assert_eq!(
+        asks(&top_level_only, opts(&["release"], &[], &[]), None),
+        None,
+        "the top-level release block is no crate's release"
+    );
+    assert_eq!(
+        asks(&top_level_only, prepare(), None),
+        Some(Prepare),
+        "--prepare holds them whatever the release config"
+    );
 
     let gated = config(
         "crates:\n  - name: a\n    path: a\n    release:\n      github: { owner: o, name: p }\n      skip: \"true\"\n",
     );
-    assert!(
-        !asks(&gated, opts(&["release"], &[], &[]), None),
+    assert_eq!(
+        asks(&gated, opts(&["release"], &[], &[]), None),
+        None,
         "release.skip"
+    );
+    assert_eq!(
+        asks(&gated, opts(&[], &["cargo"], &[]), None),
+        Some(PublishersLeg),
+        "release.skip, limited by --publishers"
     );
 
     let workspaces = config(&format!(
         "workspaces:\n  - name: wa\n    skip: [release]\n    crates:\n      - name: a\n        path: a\n        {}",
         released.replace("\n    ", "\n        ")
     ));
-    for o in [opts(&["release"], &[], &[]), opts(&[], &["cargo"], &[])] {
-        assert!(
-            !asks(&workspaces, o, None),
+    for (o, held) in [
+        (opts(&["release"], &[], &[]), None),
+        (opts(&[], &["cargo"], &[]), Some(PublishersLeg)),
+    ] {
+        assert_eq!(
+            asks(&workspaces, o, None),
+            held,
             "the workspace skips a's release"
         );
     }
@@ -3552,8 +3601,9 @@ fn another_leg_publishes_the_release_only_for_a_release_the_config_keeps() {
     let mut overlaid = workspaces.clone();
     overlaid.record_repository_crates();
     overlaid.crates = overlaid.workspaces.take().unwrap()[0].crates.clone();
-    assert!(
-        !asks(&overlaid, opts(&["release"], &[], &[]), None),
+    assert_eq!(
+        asks(&overlaid, opts(&["release"], &[], &[]), None),
+        None,
         "the overlay's record still skips a's release"
     );
 }

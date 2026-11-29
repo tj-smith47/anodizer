@@ -541,6 +541,7 @@ pub(crate) fn build_context_options(
             .clone()
             .map(anodizer_core::partial::PartialTarget::Targets),
         merge: opts.merge,
+        prepare: opts.prepare,
         publish_only: opts.publish_only,
         project_root,
         strict: opts.strict,

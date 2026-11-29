@@ -349,11 +349,14 @@ pub(crate) fn detect_owner_repo_in(cwd: &Path) -> Result<(String, String)> {
 /// family's newest tag lists and `anodizer tag` pushes to and plans from
 /// unless `--push-remote` names another: the remote whose URL names the
 /// repository the release goes to (the `github`, `gitlab` or `gitea` block of
-/// the release owner crate's `release:`, else of the top-level `release:`),
-/// `origin` first when several do. `origin` when the config names no
-/// repository there (the release then infers it from `origin`) or no remote
-/// names it.
+/// the release owner crate's `release:`, else of the top-level `release:`)
+/// on that forge's host ([`release_forge_hosts`]), `origin` first when
+/// several do. A remote naming the same owner and name on another host (a
+/// GitLab mirror of a GitHub repository) is not it. `origin` when the config
+/// names no repository there (the release then infers it from `origin`) or
+/// no remote names it.
 pub fn release_remote_in(cwd: &Path, config: &crate::config::Config) -> String {
+    use crate::scm::ScmTokenType;
     const ORIGIN: &str = "origin";
     let owner = config.release_owner_crate_name();
     let named = config
@@ -363,15 +366,19 @@ pub fn release_remote_in(cwd: &Path, config: &crate::config::Config) -> String {
         .and_then(|c| c.release.as_ref())
         .or(config.release.as_ref())
         .and_then(|r| {
-            [&r.github, &r.gitlab, &r.gitea]
-                .into_iter()
-                .flatten()
-                .next()
+            [
+                (&r.github, ScmTokenType::GitHub),
+                (&r.gitlab, ScmTokenType::GitLab),
+                (&r.gitea, ScmTokenType::Gitea),
+            ]
+            .into_iter()
+            .find_map(|(repo, forge)| repo.as_ref().map(|repo| (repo, forge)))
         })
-        .filter(|repo| !repo.owner.is_empty() && !repo.name.is_empty());
-    let Some(repo) = named else {
+        .filter(|(repo, _)| !repo.owner.is_empty() && !repo.name.is_empty());
+    let Some((repo, forge)) = named else {
         return ORIGIN.to_string();
     };
+    let hosts = release_forge_hosts(config, forge);
     let mut remotes = remote_names_in(cwd);
     remotes.sort_by_key(|r| r != ORIGIN);
     remotes
@@ -386,8 +393,39 @@ pub fn release_remote_in(cwd: &Path, config: &crate::config::Config) -> String {
             ]
             .into_iter()
             .flatten()
-            .filter_map(|url| parse_remote_owner_repo(&url))
-            .any(|(o, n)| o.eq_ignore_ascii_case(&repo.owner) && n.eq_ignore_ascii_case(&repo.name))
+            .any(|url| {
+                remote_host(&url).is_some_and(|host| hosts.contains(&host))
+                    && parse_remote_owner_repo(&url).is_some_and(|(o, n)| {
+                        o.eq_ignore_ascii_case(&repo.owner) && n.eq_ignore_ascii_case(&repo.name)
+                    })
+            })
         })
         .unwrap_or_else(|| ORIGIN.to_string())
+}
+
+/// The hosts a remote of the release repository on `forge` may name, each
+/// as [`remote_host`] reads it: the forge's web host
+/// ([`crate::download_url::forge_download_base`]: `github_urls`, else
+/// github.com; `gitlab_urls.download`, else gitlab.com; `gitea_urls`, else
+/// the default instance) and the host of its configured API, so a GitHub
+/// Enterprise or self-hosted remote matches with or without a port.
+pub fn release_forge_hosts(
+    config: &crate::config::Config,
+    forge: crate::scm::ScmTokenType,
+) -> Vec<String> {
+    use crate::scm::ScmTokenType;
+    let api = match forge {
+        ScmTokenType::GitHub => config.github_urls.as_ref().and_then(|u| u.api.clone()),
+        ScmTokenType::GitLab => config.gitlab_urls.as_ref().and_then(|u| u.api.clone()),
+        ScmTokenType::Gitea => config.gitea_urls.as_ref().and_then(|u| u.api.clone()),
+    };
+    let mut hosts: Vec<String> = [
+        remote_host(&crate::download_url::forge_download_base(config, forge)),
+        api.as_deref().and_then(remote_host),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    hosts.dedup();
+    hosts
 }

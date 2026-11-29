@@ -298,8 +298,10 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-const SKIP_LINE: &str =
-    "skipped after hooks — this run does not run github-release; the run that does fires them";
+use anodizer_core::crate_scope::{
+    AFTER_LANES_HELD_PREPARE as PREPARE_LINE, AFTER_LANES_HELD_PUBLISHERS as PUBLISHERS_LINE,
+    AFTER_LANES_HELD_RELEASE as SKIP_LINE,
+};
 
 fn tools_present() -> bool {
     if !tool_on_path("cargo") || !tool_on_path("git") {
@@ -414,11 +416,13 @@ fn the_ci_flow_fires_each_before_lane_per_rebuild_and_each_after_lane_once_in_ev
     }
 }
 
-/// A project with no GitHub release has no leg that publishes one, so each
-/// publish leg fires the after lanes, in crate order, and a second run of a
-/// leg on the same dist fires them again.
+/// A project with no GitHub release has no leg that publishes one. Split
+/// across a main leg and a `--publishers` leg, it fires the after lanes
+/// once, in crate order, on the main leg; the `--publishers` leg fires none
+/// and says so. A second run of the main leg on the same dist fires them
+/// again.
 #[test]
-fn every_publish_leg_of_a_project_without_a_github_release_fires_the_after_lanes_in_every_config_mode()
+fn a_project_without_a_github_release_split_across_legs_fires_the_after_lanes_once_in_every_config_mode()
  {
     if !tools_present() {
         return;
@@ -432,41 +436,60 @@ fn every_publish_leg_of_a_project_without_a_github_release_fires_the_after_lanes
         let preserved = tmp.path().join("preserved");
         preserve_as_ci_does(mode, &dir, &preserved, &host);
         let mut seen = lane_lines(&log, 0).len();
-        for leg in [
-            &[
-                "release",
-                "--publish-only",
-                "--skip=preflight,announce,verify-release,npm,pypi,cargo",
-            ][..],
-            &[
-                "release",
-                "--publish-only",
-                "--skip=preflight,announce,verify-release,npm,pypi,cargo",
-            ][..],
-            &[
-                "release",
-                "--publish-only",
-                "--publishers",
-                "npm,pypi,cargo",
-                "--skip=preflight,verify-release",
-            ][..],
+        let main_leg = [
+            "release",
+            "--publish-only",
+            "--skip=preflight,announce,verify-release,npm,pypi,cargo",
+        ];
+        let publishers_leg = [
+            "release",
+            "--publish-only",
+            "--publishers",
+            "npm,pypi,cargo",
+            "--skip=preflight,verify-release",
+        ];
+        let mut all_legs = Vec::new();
+        for (leg, fires) in [
+            (&main_leg[..], true),
+            (&publishers_leg[..], false),
+            (&main_leg[..], true),
         ] {
             copy_tree(&preserved, &dir.join("dist"));
             let out = anodizer_ok(&dir, leg);
             let fired = lane_lines(&log, seen);
-            assert_eq!(
-                lanes(&fired),
-                after_lanes(mode),
-                "{mode:?} {leg:?}: {fired:?}"
-            );
-            assert!(
-                fired.iter().all(|l| l.version == "0.1.0"),
-                "{mode:?}: {fired:?}"
-            );
-            assert_own_tags(mode, &fired);
-            assert!(!out.contains(SKIP_LINE), "{mode:?} {leg:?}:\n{out}");
+            if fires {
+                assert_eq!(
+                    lanes(&fired),
+                    after_lanes(mode),
+                    "{mode:?} {leg:?}: {fired:?}"
+                );
+                assert!(
+                    fired.iter().all(|l| l.version == "0.1.0"),
+                    "{mode:?}: {fired:?}"
+                );
+                assert_own_tags(mode, &fired);
+                assert!(
+                    !out.contains("skipped after hooks"),
+                    "{mode:?} {leg:?}:\n{out}"
+                );
+            } else {
+                assert_eq!(lanes(&fired), Vec::<&str>::new(), "{mode:?} {leg:?}");
+                assert_eq!(
+                    out.matches(PUBLISHERS_LINE).count(),
+                    1,
+                    "{mode:?} {leg:?}:\n{out}"
+                );
+                assert!(!out.contains(SKIP_LINE), "{mode:?} {leg:?}:\n{out}");
+            }
             seen += fired.len();
+            all_legs.extend(fired);
         }
+        assert_eq!(
+            lanes(&all_legs[..after_lanes(mode).len()]),
+            after_lanes(mode),
+            "{mode:?}: the main leg and the --publishers leg fire each after lane once"
+        );
+        assert_eq!(all_legs.len(), 2 * after_lanes(mode).len(), "{mode:?}");
     }
 }
 
@@ -474,7 +497,8 @@ fn every_publish_leg_of_a_project_without_a_github_release_fires_the_after_lanes
 /// GitHub release it fires the before lanes and no after lane, and the
 /// `release --publish-only` run of the dist it leaves fires them (a dry run
 /// of it, since the release itself would reach GitHub). A project with no
-/// GitHub release fires the after lanes at the end of the prepare run too.
+/// GitHub release fires no after lane on the prepare run either: the
+/// publish-only run of its dist fires them, once.
 #[test]
 fn a_prepared_dist_fires_its_after_lanes_on_the_publish_run_in_every_config_mode() {
     if !tools_present() {
@@ -488,7 +512,12 @@ fn a_prepared_dist_fires_its_after_lanes_on_the_publish_run_in_every_config_mode
         let prepared = anodizer_ok(&dir, &["release", "--prepare", "--skip=preflight"]);
         let prepare = lane_lines(&log, 0);
         assert_eq!(lanes(&prepare), before_lanes(mode), "{mode:?}: {prepare:?}");
-        assert!(prepared.contains(SKIP_LINE), "{mode:?}:\n{prepared}");
+        assert_eq!(
+            prepared.matches(PREPARE_LINE).count(),
+            1,
+            "{mode:?}:\n{prepared}"
+        );
+        assert!(!prepared.contains(SKIP_LINE), "{mode:?}:\n{prepared}");
         assert!(dir.join("dist/context.json").is_file(), "{mode:?}");
 
         let publish = anodizer_ok(
@@ -512,10 +541,27 @@ fn a_prepared_dist_fires_its_after_lanes_on_the_publish_run_in_every_config_mode
         repo(mode, &dir, &log, None, "");
         let prepared = anodizer_ok(&dir, &["release", "--prepare", "--skip=preflight"]);
         let prepare = lane_lines(&log, 0);
-        let mut expected = before_lanes(mode);
-        expected.extend(after_lanes(mode));
-        assert_eq!(lanes(&prepare), expected, "{mode:?}: {prepare:?}");
-        assert!(!prepared.contains(SKIP_LINE), "{mode:?}:\n{prepared}");
+        assert_eq!(lanes(&prepare), before_lanes(mode), "{mode:?}: {prepare:?}");
+        assert_eq!(
+            prepared.matches(PREPARE_LINE).count(),
+            1,
+            "{mode:?}:\n{prepared}"
+        );
+        let publish = anodizer_ok(
+            &dir,
+            &[
+                "release",
+                "--publish-only",
+                "--skip=preflight,announce,verify-release,npm,pypi,cargo",
+            ],
+        );
+        let fired = lane_lines(&log, prepare.len());
+        assert_eq!(lanes(&fired), after_lanes(mode), "{mode:?}:\n{publish}");
+        assert_own_tags(mode, &fired);
+        assert!(
+            !publish.contains("skipped after hooks"),
+            "{mode:?}:\n{publish}"
+        );
     }
 }
 
@@ -549,8 +595,29 @@ fn a_run_no_other_leg_follows_fires_the_after_lanes_in_every_config_mode() {
             "{mode:?} --workspace wa: {fired:?}\n{out}"
         );
         assert!(!out.contains(SKIP_LINE), "{mode:?}:\n{out}");
+        // The workspace whose `skip:` lists `release`, split across a
+        // `--publishers` leg and a `--prepare` run: neither fires an after
+        // lane, so the run above is the one that fires them.
+        let mut seen = fired.len();
+        for (held_leg, line) in [
+            (&["--publishers", "cargo"][..], PUBLISHERS_LINE),
+            (&["--prepare"][..], PREPARE_LINE),
+        ] {
+            let _ = std::fs::remove_dir_all(dir.join("dist"));
+            let mut args = vec!["release", "--workspace", "wa"];
+            args.extend_from_slice(held_leg);
+            args.push(skip);
+            let out = anodizer_ok(&dir, &args);
+            let fired = lane_lines(&log, seen);
+            assert_eq!(
+                lanes(&fired),
+                ["root-before [-]", "crate-before [a]"],
+                "{mode:?} {args:?}: {fired:?}\n{out}"
+            );
+            assert_eq!(out.matches(line).count(), 1, "{mode:?} {args:?}:\n{out}");
+            seen += fired.len();
+        }
         if mode != Mode::Single {
-            let seen = fired.len();
             let _ = std::fs::remove_dir_all(dir.join("dist"));
             let out = anodizer_ok(
                 &dir,
@@ -778,14 +845,21 @@ fn assert_snapshot_tags(mode: Mode, lines: &[Line]) {
     }
 }
 
-/// The hooks page quotes the line a run that leaves github-release out
-/// prints in place of its after lanes; the binary runs above print
-/// `SKIP_LINE`, so the page's line is what a run prints.
+/// The hooks page quotes each line a run that holds back its after lanes
+/// prints, every one on a line of its own and no other `skipped after hooks`
+/// line; the binary runs above print `SKIP_LINE`, `PREPARE_LINE` and
+/// `PUBLISHERS_LINE`, so each line on the page is what a run prints.
 #[test]
 fn the_after_lane_skip_line_quoted_on_the_hooks_page_is_what_a_run_prints() {
     let page = anodizer_core::test_helpers::docs_pages::read_docs_page("general/hooks.md");
-    assert!(
-        page.lines().any(|l| l == SKIP_LINE),
-        "hooks.md quotes the after-lane skip line as a line of its own: {SKIP_LINE}"
+    let quoted: Vec<&str> = page
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("skipped after hooks"))
+        .collect();
+    assert_eq!(
+        quoted,
+        [PREPARE_LINE, PUBLISHERS_LINE, SKIP_LINE],
+        "hooks.md quotes the three after-lane skip lines, each on a line of its own"
     );
 }

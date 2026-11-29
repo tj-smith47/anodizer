@@ -148,28 +148,84 @@ pub fn release_skip_configured(ctx: &Context, crate_name: &str) -> bool {
     matches!(release_skipped_by_config(ctx, crate_name), Ok(Some(_)))
 }
 
-/// Whether this run leaves the GitHub release of a crate it carries to
-/// another leg of the same release: the run's own selection deselects
-/// github-release (`--prepare`, `--skip=release`, `--skip=github-release`,
-/// a `--publishers` list without it), and some crate among the selected
-/// crates, narrowed to `only` when given, has a `release:` block that its
-/// config does not turn off ([`release_turned_off_by_config`]). A crate
-/// whose `release.skip` does not render counts as released, since the leg
-/// that runs the release stage is the one that reports it.
+/// The crates among the run's selection, narrowed to `only` when given,
+/// that have a `release:` block of their own: the one answer to "does this
+/// run carry a configured GitHub release". The top-level `release:` block
+/// is repository metadata (the remote, the changelog's repository) and no
+/// stage releases from it, so it is not counted.
+pub fn configured_release_crates<'a>(
+    ctx: &'a Context,
+    only: Option<&[String]>,
+) -> Vec<&'a crate::config::CrateConfig> {
+    ctx.config
+        .selected_crates(&ctx.options.selected_crates)
+        .into_iter()
+        .filter(|c| only.is_none_or(|names| names.iter().any(|n| n == &c.name)))
+        .filter(|c| c.release.is_some())
+        .collect()
+}
+
+/// Why a release run fires none of its after lanes, as
+/// [`after_lanes_held`] decides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterLanesHeld {
+    /// A `--prepare` run publishes nothing.
+    Prepare,
+    /// A run limited by `--publishers`, with no GitHub release it would
+    /// publish: the run without the list fires them.
+    PublishersLeg,
+    /// The run leaves out github-release while a crate it carries has a
+    /// GitHub release some run publishes; that run fires them.
+    AnotherRunPublishesTheRelease,
+}
+
+impl AfterLanesHeld {
+    /// The line the run prints in place of its after lanes.
+    pub fn line(self) -> &'static str {
+        match self {
+            AfterLanesHeld::Prepare => AFTER_LANES_HELD_PREPARE,
+            AfterLanesHeld::PublishersLeg => AFTER_LANES_HELD_PUBLISHERS,
+            AfterLanesHeld::AnotherRunPublishesTheRelease => AFTER_LANES_HELD_RELEASE,
+        }
+    }
+}
+
+/// The skip line of a `--prepare` run.
+pub const AFTER_LANES_HELD_PREPARE: &str =
+    "skipped after hooks — a --prepare run publishes nothing, so it fires none";
+/// The skip line of a `--publishers` run that publishes no GitHub release.
+pub const AFTER_LANES_HELD_PUBLISHERS: &str =
+    "skipped after hooks — a run limited by --publishers fires none";
+/// The skip line of a run that leaves a configured GitHub release out.
+pub const AFTER_LANES_HELD_RELEASE: &str =
+    "skipped after hooks — this run does not run github-release; the run that does fires them";
+
+/// Whether a release run holds its after lanes back, and why, so a release
+/// split across runs fires them once:
 ///
-/// `false` when no crate the run carries would publish a GitHub release on
-/// any leg: there is then no other leg to wait for.
-pub fn another_leg_publishes_the_release(ctx: &Context, only: Option<&[String]>) -> bool {
-    ctx.publisher_deselected("github-release")
-        && ctx
-            .config
-            .selected_crates(&ctx.options.selected_crates)
-            .into_iter()
-            .filter(|c| only.is_none_or(|names| names.iter().any(|n| n == &c.name)))
-            .any(|c| {
-                c.release.is_some()
-                    && !matches!(release_turned_off_by_config(ctx, &c.name), Ok(Some(_)))
-            })
+/// - a `--prepare` run fires none;
+/// - when some crate the run carries (narrowed to `only`) has a GitHub
+///   release its config does not turn off ([`configured_release_crates`],
+///   [`release_turned_off_by_config`]), the run that publishes it fires
+///   them, and a run that leaves github-release out holds them;
+/// - otherwise a run limited by `--publishers` holds them, and any other
+///   run fires them at its end.
+///
+/// A crate whose `release.skip` does not render counts as released, since
+/// the run that reaches the release stage reports it.
+pub fn after_lanes_held(ctx: &Context, only: Option<&[String]>) -> Option<AfterLanesHeld> {
+    if ctx.options.prepare {
+        return Some(AfterLanesHeld::Prepare);
+    }
+    let release_published = configured_release_crates(ctx, only)
+        .into_iter()
+        .any(|c| !matches!(release_turned_off_by_config(ctx, &c.name), Ok(Some(_))));
+    if release_published {
+        return ctx
+            .publisher_deselected("github-release")
+            .then_some(AfterLanesHeld::AnotherRunPublishesTheRelease);
+    }
+    (!ctx.options.publisher_allowlist.is_empty()).then_some(AfterLanesHeld::PublishersLeg)
 }
 
 /// Whether this run releases `crate_name`, the one answer every step after

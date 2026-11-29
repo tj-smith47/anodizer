@@ -167,12 +167,13 @@ pub fn resolve_crate_tag(ctx: &Context, crate_cfg: &CrateConfig) -> Option<Strin
     if let Some(tag) = tag_for_current_version(ctx, crate_cfg, &repo, monorepo_prefix) {
         return Some(tag);
     }
-    let tag = crate::git::find_latest_tag_matching_with_prefix_in(
+    let tag = crate::git::find_latest_tag_matching_among_in(
         &repo,
         &crate_cfg.tag_family_template(),
         ctx.config.git.as_ref(),
         Some(ctx.template_vars()),
         monorepo_prefix,
+        ctx.remote_tags("release").names(),
     )
     .ok()
     .flatten()?;

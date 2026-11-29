@@ -601,6 +601,7 @@ impl TestContextBuilder {
             fail_fast: false,
             partial_target: None,
             merge: false,
+            prepare: false,
             publish_only: self.publish_only,
             project_root: Some(self.project_root.unwrap_or_else(no_repo_project_root)),
             strict: false,

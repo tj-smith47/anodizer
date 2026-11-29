@@ -18,12 +18,21 @@ pub(crate) fn resolve_selected_crates(
             // detection reads the same paths from any working directory.
             let workspace_root =
                 crate::commands::helpers::project_root_for(opts.config_override.as_deref())?;
+            // A tag withdrawn on the remote for a re-cut, which this clone
+            // still holds, is not a crate's last tag, as `tag` reads it.
+            let remote_tags = git::RemoteTags::read(
+                &workspace_root,
+                &git::release_remote_in(&workspace_root, config),
+            );
+            if let Some(warning) = remote_tags.unreadable_warning() {
+                log.warn(&warning);
+            }
             detect_changed_crates(
                 &workspace_root,
                 all_known_crates,
                 config.git.as_ref(),
                 config.monorepo_tag_prefix(),
-                None,
+                remote_tags.names(),
                 log,
             )?
         }
@@ -261,17 +270,21 @@ pub(crate) fn detect_changed_crates(
             workspace_root,
             &template,
             git_config,
+            None,
             monorepo_prefix,
             remote,
         )?;
         match &latest_tag {
             None => {
-                // No tag at all → always include
+                log.verbose(&format!("crate '{}' has no tag, so it is selected", c.name));
                 changed.push(c.name.clone());
             }
             Some(tag) => {
                 if git::has_changes_since_in(workspace_root, tag, &c.path)? {
+                    log.verbose(&format!("crate '{}' changed since {tag}", c.name));
                     changed.push(c.name.clone());
+                } else {
+                    log.verbose(&format!("crate '{}' is unchanged since {tag}", c.name));
                 }
                 // Track the earliest tag for workspace-level check
                 if let Some(sv) = git::family_tag_version(tag, &template, monorepo_prefix, &[])

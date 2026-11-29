@@ -72,6 +72,16 @@ fn tag_behind_head_repo() -> TempDir {
             "https://github.com/acme/demo.git",
         ],
     );
+    // The quoted runs read a remote that holds the tag; the checkout stands
+    // in for it, so listing its tags reaches no host.
+    git(
+        dir,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", dir.display()),
+            "https://github.com/acme/demo.git",
+        ],
+    );
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-q", "-m", "initial"]);
     git(dir, &["tag", "v0.1.0"]);
@@ -115,6 +125,7 @@ fn run(dir: &Path, command: &str) -> (bool, Vec<String>) {
         .split_whitespace()
         .collect();
     let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+        .git_remotes_refused()
         .args(&args)
         .current_dir(dir)
         .env("NO_COLOR", "1")

@@ -300,12 +300,13 @@ pub fn crate_tag_vars(
     // list, so its previous tag is the one before the family's newest real
     // tag, as the run-wide `PreviousTag` is.
     let anchor = if ctx.is_snapshot() || ctx.is_nightly() {
-        crate::git::find_latest_tag_matching_with_prefix_in(
+        crate::git::find_latest_tag_matching_among_in(
             &repo,
             &tag_template,
             ctx.config.git.as_ref(),
             Some(ctx.template_vars()),
             monorepo_prefix,
+            ctx.remote_tags("release").names(),
         )
         .map(|latest| {
             latest.map(|t| match monorepo_prefix {

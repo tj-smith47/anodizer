@@ -129,20 +129,16 @@ pub(crate) fn run_after_lanes(
     run_root_after_hooks(ctx, config, dry_run, log)
 }
 
-/// [`run_after_lanes`] for a release run, which fires them once per release:
-/// on the leg that publishes the GitHub release, the leg the announce stage
-/// also runs from (`crate_scope::released_in_this_run`). In a release split
+/// [`run_after_lanes`] for a release run, which fires them once per release
+/// (`crate_scope::after_lanes_held`): a `--prepare` run fires none; when a
+/// crate the run carries has a GitHub release, the run that publishes it
+/// fires them, the leg the announce stage also runs from; otherwise the run
+/// without a `--publishers` list fires them at its end. In a release split
 /// across legs that is before any publisher a later leg runs: anodizer's
 /// own workflow publishes npm, PyPI and crates.io on a leg after it.
 ///
-/// A run whose own selection leaves github-release to another leg
-/// (`--prepare`, `--skip=release`, `--skip=github-release`, a `--publishers`
-/// list without it) fires no after lane while some crate it carries has a
-/// release that leg would publish
-/// (`crate_scope::another_leg_publishes_the_release`). When no crate the run
-/// carries would publish a GitHub release on any leg (no `release:` block,
-/// or a workspace `skip:` or `release.skip` that turns it off), there is no
-/// such leg, and the run fires them at its end.
+/// A run that holds them back prints the reason
+/// (`AfterLanesHeld::line`) when it has an after hook to fire.
 pub(crate) fn run_release_after_lanes(
     ctx: &mut Context,
     config: &Config,
@@ -150,19 +146,14 @@ pub(crate) fn run_release_after_lanes(
     dry_run: bool,
     log: &StageLogger,
 ) -> Result<()> {
-    if anodizer_core::crate_scope::another_leg_publishes_the_release(ctx, only) {
+    if let Some(held) = anodizer_core::crate_scope::after_lanes_held(ctx, only) {
         if !ctx.should_skip("after") && after_lanes_configured(ctx, config, only) {
-            log.status(AFTER_LANES_SKIPPED);
+            log.status(held.line());
         }
         return Ok(());
     }
     run_after_lanes(ctx, config, only, dry_run, log)
 }
-
-/// The line a release run prints in place of its after lanes when it leaves
-/// the GitHub release to another leg.
-pub(crate) const AFTER_LANES_SKIPPED: &str =
-    "skipped after hooks — this run does not run github-release; the run that does fires them";
 
 /// Whether the run has an after hook to fire: a root one, or one of a crate
 /// the after lane would run for (the selected crates, narrowed to `only`).
@@ -511,7 +502,7 @@ mod tests {
             let said = cap
                 .all_messages()
                 .iter()
-                .any(|(_, m)| m == AFTER_LANES_SKIPPED);
+                .any(|(_, m)| m == anodizer_core::crate_scope::AFTER_LANES_HELD_RELEASE);
             assert_eq!(said, printed, "--crate {selected:?}, only {only:?}");
         }
     }

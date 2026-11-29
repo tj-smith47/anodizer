@@ -9191,6 +9191,80 @@ fn the_release_remote_is_the_remote_naming_the_release_repository() {
     );
 }
 
+/// The release remote names the release repository on that forge's host:
+/// a mirror holding the same owner and name on another host is not it, an
+/// Enterprise remote matches the host `github_urls` names with or without a
+/// port, and a GitLab or Gitea release reads `gitlab_urls` / `gitea_urls`.
+#[test]
+fn the_release_remote_names_the_release_repository_on_its_forges_host() {
+    use crate::config::Config;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path();
+    init_repo_with_tags(dir, &[]);
+    let git = |args: &[&str]| {
+        let out = crate::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = std::process::Command::new("git");
+                cmd.args(args).current_dir(dir);
+                cmd
+            },
+            "git",
+        );
+        assert!(out.status.success(), "git {args:?}");
+    };
+    let config = |yaml: &str| serde_yaml_ng::from_str::<Config>(yaml).unwrap();
+    let github = config("project_name: p\nrelease:\n  github: { owner: o, name: proj }\n");
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/me/proj-fork.git",
+    ]);
+    git(&["remote", "add", "mirror", "https://gitlab.com/o/proj.git"]);
+    assert_eq!(
+        super::release_remote_in(dir, &github),
+        "origin",
+        "a GitLab mirror of a GitHub release repository is not the release remote"
+    );
+    git(&["remote", "add", "upstream", "git@github.com:o/proj.git"]);
+    assert_eq!(super::release_remote_in(dir, &github), "upstream");
+    let gitlab = config("project_name: p\nrelease:\n  gitlab: { owner: o, name: proj }\n");
+    assert_eq!(super::release_remote_in(dir, &gitlab), "mirror");
+    let enterprise = config(
+        "project_name: p\ngithub_urls:\n  api: https://ghe.example.com:8443/api/v3/\nrelease:\n  github: { owner: o, name: proj }\n",
+    );
+    assert_eq!(
+        super::release_remote_in(dir, &enterprise),
+        "origin",
+        "a github.com remote is not an Enterprise release's remote"
+    );
+    git(&[
+        "remote",
+        "add",
+        "ghe",
+        "ssh://git@ghe.example.com:2222/o/proj.git",
+    ]);
+    assert_eq!(super::release_remote_in(dir, &enterprise), "ghe");
+    let gitea = config(
+        "project_name: p\ngitea_urls:\n  api: https://git.example.org/api/v1\nrelease:\n  gitea: { owner: o, name: proj }\n",
+    );
+    assert_eq!(
+        super::release_remote_in(dir, &gitea),
+        "origin",
+        "no remote on the Gitea host"
+    );
+    git(&["remote", "add", "forge", "https://git.example.org/o/proj"]);
+    assert_eq!(super::release_remote_in(dir, &gitea), "forge");
+    let self_hosted_gitlab = config(
+        "project_name: p\ngitlab_urls:\n  api: https://gl.example.net/api/v4\n  download: https://gl.example.net\nrelease:\n  gitlab: { owner: o, name: proj }\n",
+    );
+    assert_eq!(
+        super::release_remote_in(dir, &self_hosted_gitlab),
+        "origin",
+        "a gitlab.com remote is not a self-hosted GitLab release's remote"
+    );
+}
+
 /// Every production function that lists a remote's tags to read a tag
 /// family's newest tag names the remote through the one resolver
 /// ([`super::release_remote_in`], or `anodizer tag`'s `push_remote`, which

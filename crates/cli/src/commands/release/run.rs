@@ -563,12 +563,13 @@ pub(super) fn refuse_a_tag_the_inherited_version_does_not_carry(
         let (tag, at_head) = match anodizer_core::release_tag::known_tag_for_crate(ctx, crate_cfg) {
             Some(tag) => (tag, true),
             None if reads_behind_head => {
-                let Ok(Some(tag)) = git::find_latest_tag_matching_with_prefix_in(
+                let Ok(Some(tag)) = git::find_latest_tag_matching_among_in(
                     &root,
                     &family,
                     ctx.config.git.as_ref(),
                     Some(ctx.template_vars()),
                     ctx.config.monorepo_tag_prefix(),
+                    ctx.remote_tags("release").names(),
                 ) else {
                     continue;
                 };

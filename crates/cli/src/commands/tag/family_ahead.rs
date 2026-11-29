@@ -65,6 +65,58 @@ impl FamilyNewest {
     }
 }
 
+/// Stop before any write when a tag the run would cut is already in this
+/// clone at a commit other than the one the run tags and the listed remote
+/// `remote` does not hold it: a tag left by a run that never pushed, or one
+/// withdrawn on the remote for a re-cut. `head_moves` says the run writes a
+/// bump commit, so a tag at the current HEAD collides too. The tag cannot be
+/// created over it, so a real run stops here, before the bump commit; a dry
+/// run warns `would stop: …`.
+pub(crate) fn refuse_an_unpushed_tag<'t>(
+    root: &Path,
+    remote_tags: &git::RemoteTags,
+    remote: &str,
+    tags: impl IntoIterator<Item = &'t str>,
+    head_moves: bool,
+    dry_run: bool,
+    log: &StageLogger,
+) -> Result<()> {
+    let Some(names) = remote_tags.names() else {
+        return Ok(());
+    };
+    for tag in tags {
+        if names.contains(tag) {
+            continue;
+        }
+        // A tag at HEAD is reused only when the run tags HEAD itself: a bump
+        // commit moves HEAD past it, and the tag would then sit at another
+        // commit.
+        let collides = match git::tag_position_in(root, tag)? {
+            git::TagPosition::Missing => false,
+            git::TagPosition::AtHead => head_moves,
+            git::TagPosition::AncestorOfHead | git::TagPosition::UnrelatedToHead => true,
+        };
+        if collides {
+            return super::stop_or_warn_dry_run(
+                dry_run,
+                log,
+                anodizer_core::error_class::deterministic_msg(unpushed_tag_message(tag, remote)),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The refusal for a tag this clone holds that the remote does not hold and
+/// the run cannot create at the commit it tags, naming both remedies.
+pub(crate) fn unpushed_tag_message(tag: &str, remote: &str) -> String {
+    format!(
+        "tag {tag} already exists in this clone and the remote '{remote}' does not hold it, so \
+         the run cannot cut it; if it is a release, push it (git push {remote} {tag}); if it was \
+         withdrawn, delete it (git tag -d {tag})"
+    )
+}
+
 /// How the run that asks for a shared bump treats `--version`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VersionFlag {
@@ -114,6 +166,15 @@ pub(crate) fn lockstep_tags_to_cut(
     let families: Vec<String> = std::iter::once(base.tag_prefix.clone())
         .chain(sibling_prefixes.iter().cloned())
         .collect();
+    if version != VersionFlag::Given {
+        let own = reads.newest_of_family(
+            &base.tag_prefix,
+            &other_templates(&families, &base.tag_prefix),
+        )?;
+        if let Some(warning) = own.local_only_warning(&planned) {
+            log.warn(&warning);
+        }
+    }
     for prefix in sibling_prefixes {
         let family_cfg = ResolvedConfig {
             tag_prefix: prefix.clone(),

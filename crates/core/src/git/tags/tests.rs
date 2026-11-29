@@ -172,7 +172,7 @@ mod create_tag_local_only_tests {
         let msg = err.to_string();
         assert!(msg.contains("v1.0.0"), "error must name the tag: {msg}");
         assert!(
-            msg.contains("different commit"),
+            msg.contains("at a commit other than HEAD"),
             "error must name the conflict: {msg}"
         );
         assert!(
@@ -1174,5 +1174,58 @@ fn a_familys_tags_are_listed_by_the_one_reader() {
                 .collect::<Vec<_>>()
         ),
         "the remote's tags are listed through RemoteTags::read"
+    );
+}
+
+/// Every production reader of a family's newest tag goes through
+/// `find_latest_tag_matching_among_in` handed the release remote's listing,
+/// so a tag withdrawn on the remote for a re-cut is the base of no snapshot,
+/// nightly, changelog range, change detection or release tag. The
+/// clone-only searches stay for the tests that read a repository without a
+/// remote.
+#[test]
+fn every_newest_tag_reader_takes_the_release_remotes_listing() {
+    const HANDED_THE_LISTING: &[(&str, &str)] = &[(
+        "cli/src/commands/release/crate_select.rs",
+        "change detection: its callers hand it the listing (`release`'s crate selection reads \
+         `RemoteTags::read` over `release_remote_in`, `tag` its own one listing)",
+    )];
+    let mut clone_only = Vec::new();
+    let mut among = Vec::new();
+    let mut unlisted = Vec::new();
+    for source in crate::test_helpers::test_sources::production_corpus() {
+        let path = source.path.to_string_lossy().replace('\\', "/");
+        if path.contains("core/src/git/tags/") {
+            continue;
+        }
+        let key = path.split("crates/").last().unwrap_or(&path).to_string();
+        for body in &source.bodies {
+            if body.contains("find_latest_tag_matching_in(")
+                || body.contains("find_latest_tag_matching_with_prefix_in(")
+            {
+                clone_only.push(key.clone());
+            }
+            if body.contains("find_latest_tag_matching_among_in(") {
+                among.push(key.clone());
+                if !body.contains("remote_tags(")
+                    && !HANDED_THE_LISTING.iter().any(|(p, _)| *p == key)
+                {
+                    unlisted.push(key.clone());
+                }
+            }
+        }
+    }
+    assert!(
+        clone_only.is_empty(),
+        "these read a family's newest tag from the clone alone: {clone_only:?}"
+    );
+    assert!(
+        unlisted.is_empty(),
+        "these search a family's newest tag without the release remote's listing: {unlisted:?}"
+    );
+    assert!(
+        among.len() >= 7,
+        "the scan read {} newest-tag readers, expected at least 7: {among:?}",
+        among.len()
     );
 }

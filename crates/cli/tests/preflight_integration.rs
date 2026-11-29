@@ -1946,6 +1946,20 @@ fn commit_and_tag(dir: &std::path::Path, yaml: &str) {
             "https://github.com/myorg/myapp.git",
         ],
     );
+    // The origin names the release repository, so the run lists its tags; a
+    // bare copy under `.git` stands in for it (`insteadOf`), holding what the
+    // clone holds, so the listing answers offline and changes no base.
+    let bare = dir.join(".git").join("origin.git");
+    run_git(dir, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    run_git(
+        dir,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", bare.display()),
+            "https://github.com/myorg/myapp.git",
+        ],
+    );
+    run_git(dir, &["push", "-q", "origin", "HEAD", "--tags"]);
 }
 
 /// A one-crate repository whose crate carries `release_block`.

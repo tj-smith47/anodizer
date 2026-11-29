@@ -116,9 +116,11 @@ pub fn create_tag_local_only(
                 return Ok(());
             }
             anyhow::bail!(
-                "tag {} already exists but points at a different commit than HEAD \
-                 (likely left behind by a previous run); run `anodizer tag rollback` \
-                 or delete the stale tag (`git tag -d {}`) and re-run",
+                "tag {} already exists in this clone at a commit other than HEAD; if it \
+                 is a release, push it (git push <remote> {}); if it was withdrawn or left \
+                 by a run that failed, delete it (git tag -d {}, or anodizer tag rollback) \
+                 and re-run",
+                tag,
                 tag,
                 tag
             );

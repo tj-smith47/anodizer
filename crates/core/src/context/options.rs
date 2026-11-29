@@ -39,6 +39,9 @@ pub struct ContextOptions {
     pub partial_target: Option<PartialTarget>,
     /// When true, running with `--merge` flag (merging artifacts from split builds).
     pub merge: bool,
+    /// `--prepare`: build every artifact into dist and publish nothing; the
+    /// `--publish-only` run of that dist publishes it.
+    pub prepare: bool,
     /// `--publish-only`: load artifacts from a preserved dist (written
     /// by `anodizer check determinism --preserve-dist=...`) and run
     /// only the sign + publish pipeline. The CLI dispatcher uses this
@@ -240,6 +243,7 @@ impl Default for ContextOptions {
             fail_fast: false,
             partial_target: None,
             merge: false,
+            prepare: false,
             publish_only: false,
             project_root: None,
             strict: false,

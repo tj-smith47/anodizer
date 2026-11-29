@@ -91,6 +91,7 @@ pub fn find_latest_tag_matching_among_in(
     cwd: &Path,
     tag_template: &str,
     git_config: Option<&GitConfig>,
+    template_vars: Option<&TemplateVars>,
     monorepo_prefix: Option<&str>,
     among: Option<&std::collections::HashSet<String>>,
 ) -> Result<Option<String>> {
@@ -99,7 +100,7 @@ pub fn find_latest_tag_matching_among_in(
         &FamilyTagQuery {
             tag_template,
             git_config,
-            template_vars: None,
+            template_vars,
             monorepo_prefix,
             sibling_templates: &[],
             among,

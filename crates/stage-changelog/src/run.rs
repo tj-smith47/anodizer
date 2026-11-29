@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use anodizer_core::config::{ChangelogConfig, ChangelogGroup, ContentSource};
 use anodizer_core::context::Context;
 use anodizer_core::crate_scope::own_crate_scope_if_tagged;
-use anodizer_core::git::find_latest_tag_matching_with_prefix_in;
+use anodizer_core::git::find_latest_tag_matching_among_in;
 use anodizer_core::log::StageLogger;
 use anodizer_core::stage::Stage;
 use anyhow::{Context as _, Result};
@@ -466,12 +466,13 @@ pub(crate) fn resolve_prev_tag(
             )?;
             Some(from.to_string())
         }
-        _ => find_latest_tag_matching_with_prefix_in(
+        _ => find_latest_tag_matching_among_in(
             &ctx.project_dir(),
             &crate_cfg.tag_family_template(),
             ctx.config.git.as_ref(),
             Some(ctx.template_vars()),
             monorepo_prefix,
+            ctx.remote_tags("changelog").names(),
         )?,
     };
     // Snapshot AND the standalone `changelog` preview keep the auto-discovered

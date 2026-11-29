@@ -376,31 +376,48 @@ once every crate's pass is through.
 | `release --snapshot` | ✅ | ✅ | ✅ | ✅ |
 | `release --split` (each shard) | ✅ | ✅ | — | — |
 | `release --merge` | ✅ | ✅ | ✅ | ✅ |
-| `release --prepare` (a crate has a GitHub release) | ✅ | ✅ | — | — |
+| `release --prepare` | ✅ | ✅ | — | — |
 | `release --publish-only` (flat dist or `dist/<crate>/`) | — | — | ✅ | ✅ |
-| `release --publish-only --publishers npm,pypi,cargo`, or `--skip=release` (a crate has a GitHub release) | — | — | — | — |
-| `release --prepare` (no crate has a GitHub release) | ✅ | ✅ | ✅ | ✅ |
-| `release --publish-only --publishers npm,pypi,cargo`, or `--skip=release` (no crate has a GitHub release) | — | — | ✅ | ✅ |
+| `release --publish-only --publishers npm,pypi,cargo` | — | — | — | — |
+| `release --skip=release` (a crate has a GitHub release) | ✅ | ✅ | — | — |
+| `release --skip=release` (no crate has a GitHub release) | ✅ | ✅ | ✅ | ✅ |
 | `release --announce-only` | — | — | ✅ | ✅ |
 | `check determinism` (each rebuild) | ✅ | ✅ | — | — |
 | `build` | ✅ | ✅ | ✅ | ✅ |
 | `continue` (no `--merge`), `publish` | — | — | — | — |
 | `continue --merge` | ✅ | ✅ | ✅ | ✅ |
 
-A run that leaves github-release out (`--prepare`, `--skip=release`,
+Three kinds of run fire no `after` lane. Each prints one line saying why,
+when the run has an `after` hook (the root block, or the block of a crate
+the run selected).
+
+A `--prepare` run publishes nothing; the `--publish-only` run of its dist
+fires the lanes:
+
+```
+skipped after hooks — a --prepare run publishes nothing, so it fires none
+```
+
+A run limited by `--publishers` fires none, unless the list holds
+github-release and a crate it carries has a GitHub release:
+
+```
+skipped after hooks — a run limited by --publishers fires none
+```
+
+A run that leaves github-release out (`--skip=release`,
 `--skip=github-release`, a `--publishers` list without it) while a crate it
-carries has a GitHub release another run would publish fires no `after`
-lane and prints, when the run has an `after` hook (the root block, or the
-block of a crate the run selected):
+carries has a GitHub release another run would publish leaves the lanes to
+that run:
 
 ```
 skipped after hooks — this run does not run github-release; the run that does fires them
 ```
 
-When no crate of the run has a GitHub release that any run would publish
-(no `release:` block, a `release.skip` that is true, or a workspace whose
-`skip:` lists `release` or `github-release`), no other run fires them, so
-the run fires its `after` lanes at its end, whatever it leaves out.
+Every other run fires its `after` lanes once, at its end. When no crate of
+the run has a GitHub release that any run would publish (no `release:`
+block, a `release.skip` that is true, or a workspace whose `skip:` lists
+`release` or `github-release`), that is the run without `--publishers`.
 
 The `after` lanes fire on the leg that publishes the GitHub release. In a release split across legs, that is before any publisher a later leg runs: anodizer's own release workflow fires them on its publish job, before the job that publishes to npm, PyPI and crates.io.
 

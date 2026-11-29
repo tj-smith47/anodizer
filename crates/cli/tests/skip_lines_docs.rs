@@ -117,6 +117,7 @@ fn repo(mode: &str, fixture: Fixture) -> TempDir {
 /// bullet.
 fn run_lines(dir: &Path, args: &[&str]) -> Vec<String> {
     let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+        .git_remotes_refused()
         .github_api_refused()
         .args(args)
         .current_dir(dir)

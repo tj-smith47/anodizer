@@ -619,6 +619,15 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         };
         log.verbose(&format!("using custom tag {}", new_tag));
         let prev_for_custom = reads.previous_tag(&cfg).ok().flatten();
+        super::family_ahead::refuse_an_unpushed_tag(
+            &workspace_root_path,
+            &remote_tags,
+            &remote,
+            [new_tag.as_str()],
+            false,
+            opts.dry_run,
+            &log,
+        )?;
         create_tags(&[(new_tag.clone(), prev_for_custom)], opts.dry_run)?;
         println!("new_tag={}", new_tag);
         println!("old_tag=");
@@ -703,7 +712,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
             cfg: &cfg,
             prev_tag: prev_tag.as_deref(),
             bump,
-            cargo_current_ver,
+            cargo_current_ver: cargo_current_ver.clone(),
             version_override,
         },
         &log,
@@ -740,6 +749,21 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         &sibling_prefixes,
         version_flag,
         reads,
+        &log,
+    )?;
+    // The writeback makes a bump commit unless the manifest already carries
+    // the version (a manual bump, or a re-run after a push that failed).
+    let head_moves = (workspace_info.is_some()
+        || (crate_path.is_some() && version_sync_enabled)
+        || (crate_path.is_none() && !crate_version_files.is_empty()))
+        && cargo_current_ver.as_deref() != Some(new_version.as_str());
+    super::family_ahead::refuse_an_unpushed_tag(
+        &workspace_root_path,
+        &remote_tags,
+        &remote,
+        tags_to_cut.iter().map(|(tag, _)| tag.as_str()),
+        head_moves,
+        opts.dry_run,
         &log,
     )?;
 

@@ -346,7 +346,9 @@ impl Context {
 
     /// Whether the config holds anything for an implied entry to skip:
     /// an `announce:` block, a custom `publishers:` entry, a `milestones:`
-    /// block, a `release:` block. Any other name counts as configured.
+    /// block, a selected crate's own `release:` block
+    /// ([`crate::crate_scope::configured_release_crates`], the answer the
+    /// after lanes read too). Any other name counts as configured.
     pub fn implied_entry_configured(&self, name: &str) -> bool {
         let config = &self.config;
         match name {
@@ -354,8 +356,7 @@ impl Context {
             CUSTOM_PUBLISHERS => config.publishers.as_ref().is_some_and(|p| !p.is_empty()),
             MILESTONE_CLOSE => config.milestones.as_ref().is_some_and(|m| !m.is_empty()),
             "github-release" => {
-                config.release.is_some()
-                    || config.crate_universe().iter().any(|c| c.release.is_some())
+                !crate::crate_scope::configured_release_crates(self, None).is_empty()
             }
             _ => true,
         }

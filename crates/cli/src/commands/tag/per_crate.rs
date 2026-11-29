@@ -319,6 +319,25 @@ pub(crate) fn run_per_crate_tag(
         println!("anodizer-output versions={{}}");
         return Ok(());
     }
+    // A crate whose manifest already carries its new version is not
+    // rewritten; any other makes the bump commit.
+    let head_moves = tag_results.iter().any(|r| {
+        r.version_updates.iter().any(|(path, version)| {
+            anodizer_core::config::package_version(&workspace_root.join(path)).as_deref()
+                != Some(version.as_str())
+        })
+    });
+    super::family_ahead::refuse_an_unpushed_tag(
+        &workspace_root,
+        controls.remote_tags,
+        controls.remote,
+        tag_results
+            .iter()
+            .flat_map(|r| r.new_tags.iter().map(|(tag, _)| tag.as_str())),
+        head_moves,
+        opts.dry_run,
+        log,
+    )?;
 
     let all_tagged_crates: Vec<String> = tag_results
         .iter()

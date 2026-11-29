@@ -2773,10 +2773,12 @@ fn an_implied_skip_names_the_entry_that_implies_it() {
 #[test]
 fn a_deselected_publisher_two_stages_reach_prints_its_line_once() {
     use crate::log::{LogLevel, StageLogger, Verbosity};
-    let config = Config {
+    let mut config = Config::default();
+    config.crates.push(crate::config::CrateConfig {
+        name: "app".to_string(),
         release: Some(crate::config::ReleaseConfig::default()),
         ..Default::default()
-    };
+    });
     let ctx = Context::new(
         config,
         ContextOptions {
@@ -2832,13 +2834,32 @@ fn an_implied_skip_of_an_entry_the_config_does_not_have_prints_nothing() {
         printed(Config::default(), &["publish", "release"]).is_empty(),
         "nothing configured, nothing printed"
     );
+    let released_crate = crate::config::CrateConfig {
+        name: "a".to_string(),
+        path: "a".to_string(),
+        release: Some(ReleaseConfig::default()),
+        ..Default::default()
+    };
     let configured = Config {
         announce: Some(AnnounceConfig::default()),
         publishers: Some(vec![PublisherConfig::default()]),
         milestones: Some(vec![MilestoneConfig::default()]),
-        release: Some(ReleaseConfig::default()),
+        crates: vec![released_crate],
         ..Default::default()
     };
+    // The top-level `release:` block is repository metadata no stage
+    // releases from, so the implied github-release skip says nothing of it.
+    assert!(
+        printed(
+            Config {
+                release: Some(ReleaseConfig::default()),
+                ..Default::default()
+            },
+            &["publish", "release"]
+        )
+        .is_empty(),
+        "a top-level release block alone is no configured GitHub release"
+    );
     assert_eq!(
         printed(configured, &["publish", "release"]),
         [

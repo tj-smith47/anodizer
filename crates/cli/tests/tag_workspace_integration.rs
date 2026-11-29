@@ -2303,8 +2303,11 @@ fn a_shared_bump_below_a_familys_newest_tag_is_refused_before_any_write() {
 /// The tags of 0.2.0 were cut in every family, pushed, then deleted on the
 /// remote for a re-cut, and this clone still holds them. The remote's names
 /// decide, as they decide the tag the bump starts from: `tag` plans 0.2.0
-/// again and is not refused, and `tag`, `check config` and `preflight` each
-/// name the sibling family's tag held in this clone only in one warning.
+/// again, no family refuses it as ahead, and `tag` and `check config` name
+/// each family's tag held in this clone only in one warning. The bump commit
+/// would move HEAD past the tags this clone holds, so the real `tag` stops
+/// before any write naming both remedies, the dry run warns `would stop`,
+/// and once the withdrawn tags are deleted here the run cuts 0.2.0.
 fn a_bump_re_cut_after_its_tags_were_withdrawn_on_the_remote_is_not_refused(
     shape: &str,
     config: &str,
@@ -2360,20 +2363,53 @@ fn a_bump_re_cut_after_its_tags_were_withdrawn_on_the_remote_is_not_refused(
             .any(|l| l == warning("tools-v0.2.0")),
         "the monorepo page quotes the warning a run prints"
     );
+    let stop = format!(
+        "tag {first}0.2.0 already exists in this clone and the remote 'origin' does not hold \
+         it, so the run cannot cut it; if it is a release, push it (git push origin \
+         {first}0.2.0); if it was withdrawn, delete it (git tag -d {first}0.2.0)"
+    );
     let (ok, out) = run_anodizer(root, &["tag", "--dry-run"]);
-    assert!(ok, "{shape}: the re-cut is not refused:\n{out}");
+    assert!(ok, "{shape}: the dry run warns only:\n{out}");
     assert!(
         out.contains(&format!("{first}0.2.0")),
         "{shape}: 0.2.0 planned again:\n{out}"
     );
     assert!(!out.contains("cannot tag version"), "{shape}:\n{out}");
-    for tag in &withdrawn[1..] {
+    assert_eq!(
+        out.matches(&format!("would stop: {stop}")).count(),
+        2,
+        "{shape}: the dry run warns and repeats the stop:\n{out}"
+    );
+    for tag in &withdrawn {
         assert_eq!(
             out.matches(&warning(tag)).count(),
             1,
             "{shape}: tag names {tag}:\n{out}"
         );
     }
+    let head = git_head(root);
+    let out = anodizer()
+        .current_dir(root)
+        .env("NO_COLOR", "1")
+        .args(["tag"])
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(2), "{shape}: tag stops:\n{text}");
+    assert!(
+        text.contains(&stop),
+        "{shape}: names both remedies:\n{text}"
+    );
+    assert_eq!(git_head(root), head, "{shape}: no bump commit");
+    assert_eq!(
+        read_workspace_package_version(root),
+        "0.1.0",
+        "{shape}: nothing written"
+    );
     let (ok, out) = run_anodizer(root, &["check", "config"]);
     assert!(ok, "{shape}: check config warns only:\n{out}");
     assert!(!out.contains("already holds"), "{shape}:\n{out}");
@@ -2384,12 +2420,27 @@ fn a_bump_re_cut_after_its_tags_were_withdrawn_on_the_remote_is_not_refused(
             "{shape}: check config names {tag}:\n{out}"
         );
     }
+    for tag in &withdrawn {
+        run_git(root, &["tag", "-d", tag]);
+    }
+    let (ok, out) = run_anodizer(root, &["tag"]);
+    assert!(
+        ok,
+        "{shape}: the re-cut runs once the tags are deleted:\n{out}"
+    );
+    for tag in &withdrawn {
+        assert!(git_tag_exists(root, tag), "{shape}: {tag} cut:\n{out}");
+    }
+    assert_ne!(git_head(root), head, "{shape}: the bump commit is made");
 }
 
 /// Crates tagged on their own cadence: core's 0.2.0 tag was pushed, then
 /// deleted on the remote for a re-cut, and this clone still holds it. Change
 /// detection reads the remote's names as the bump base does, so `tag` sees
-/// core changed since core-v0.1.0 and plans core-v0.2.0 again.
+/// core changed since core-v0.1.0 and plans core-v0.2.0 again. The bump
+/// commit would move HEAD past the tag this clone holds, so the real run
+/// stops before any write and the dry run warns `would stop`; once the tag
+/// is deleted here, the run cuts it.
 #[test]
 fn a_per_crate_re_cut_after_its_tag_was_withdrawn_on_the_remote_plans_the_same_version() {
     let config = "project_name: proj\ncrates:\n  - name: core\n    path: core\n    tag_template: \"core-v{{ Version }}\"\n  - name: app\n    path: app\n    tag_template: \"app-v{{ Version }}\"\n";
@@ -2422,6 +2473,282 @@ fn a_per_crate_re_cut_after_its_tag_was_withdrawn_on_the_remote_plans_the_same_v
         "core-v0.2.0 planned again:\n{out}"
     );
     assert!(!out.contains("no changes since core-v"), "{out}");
+    assert!(
+        out.contains(&format!("would stop: {}", unpushed_stop("core-v0.2.0"))),
+        "{out}"
+    );
+    let head = git_head(root);
+    let (code, out) = run_anodizer_code(root, &["tag"]);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains(&unpushed_stop("core-v0.2.0")), "{out}");
+    assert_eq!(git_head(root), head, "no bump commit");
+    run_git(root, &["tag", "-d", "core-v0.2.0"]);
+    let (ok, out) = run_anodizer(root, &["tag"]);
+    assert!(ok, "{out}");
+    assert!(git_tag_exists(root, "core-v0.2.0"), "{out}");
+}
+
+/// The refusal for a tag this clone holds that `origin` does not.
+fn unpushed_stop(tag: &str) -> String {
+    unpushed_stop_on(tag, "origin")
+}
+
+/// The refusal for a tag this clone holds that `remote` does not.
+fn unpushed_stop_on(tag: &str, remote: &str) -> String {
+    format!(
+        "tag {tag} already exists in this clone and the remote '{remote}' does not hold it, so \
+         the run cannot cut it; if it is a release, push it (git push {remote} {tag}); if it was \
+         withdrawn, delete it (git tag -d {tag})"
+    )
+}
+
+/// One config mode of the unpushed-tag fixtures: the shape, its config, its
+/// members, the tags released and pushed, and the tag the run would cut.
+type UnpushedCase = (
+    &'static str,
+    String,
+    Vec<(&'static str, &'static str)>,
+    Vec<&'static str>,
+    &'static str,
+);
+
+/// The four config modes of the unpushed-tag fixtures, each with `extra`
+/// added at the top level.
+fn unpushed_tag_cases(extra: &str) -> Vec<UnpushedCase> {
+    let lit = "version = \"0.1.0\"";
+    let single = format!(
+        "project_name: proj\n{extra}crates:\n  - name: core\n    path: core\n    tag_template: \"v{{{{ Version }}}}\"\n"
+    );
+    let per_crate = format!(
+        "project_name: proj\n{extra}crates:\n  - name: core\n    path: core\n    tag_template: \"core-v{{{{ Version }}}}\"\n  - name: app\n    path: app\n    tag_template: \"app-v{{{{ Version }}}}\"\n"
+    );
+    let [two, _, grouped] = shared_version_shapes(extra);
+    vec![
+        (
+            "single crate",
+            single,
+            vec![("core", lit)],
+            vec!["v0.1.0"],
+            "v0.2.0",
+        ),
+        (
+            "lockstep",
+            two.1.clone(),
+            two.2.to_vec(),
+            vec!["v0.1.0", "tools-v0.1.0"],
+            "tools-v0.2.0",
+        ),
+        (
+            "per-crate",
+            per_crate,
+            vec![("core", lit), ("app", lit)],
+            vec!["core-v0.1.0", "app-v0.1.0"],
+            "core-v0.2.0",
+        ),
+        (
+            "workspaces group",
+            grouped.1.clone(),
+            grouped.2.to_vec(),
+            vec!["core-v0.1.0", "tools-v0.1.0"],
+            "tools-v0.2.0",
+        ),
+    ]
+}
+
+/// The release remote is the remote naming the release repository on the
+/// release forge's host, not any remote with the same owner and name. A
+/// `mirror` on another host holds the unpushed tag; `upstream`, on the host
+/// the config's forge names (github.com, an Enterprise host through
+/// `github_urls`, gitlab.com, a Gitea host through `gitea_urls`), does not.
+/// `tag --dry-run` lists `upstream` and stops naming it, and once the tag
+/// is pushed there the stop is gone, in every config mode.
+#[test]
+fn the_release_remote_is_told_by_its_host_as_well_as_its_name_in_every_config_mode() {
+    let hosts = [
+        (
+            "github.com",
+            "release:\n  github: { owner: o, name: proj }\n",
+            "https://github.com/o/proj.git",
+            "https://gitlab.com/o/proj.git",
+        ),
+        (
+            "an Enterprise host",
+            "github_urls:\n  api: \"https://ghe.example.com/api/v3/\"\n  download: \"https://ghe.example.com\"\nrelease:\n  github: { owner: o, name: proj }\n",
+            "https://ghe.example.com/o/proj.git",
+            "https://github.com/o/proj.git",
+        ),
+        (
+            "gitlab.com",
+            "release:\n  gitlab: { owner: o, name: proj }\n",
+            "https://gitlab.com/o/proj.git",
+            "https://github.com/o/proj.git",
+        ),
+        (
+            "a Gitea host",
+            "gitea_urls:\n  api: \"https://gitea.example.com/api/v1/\"\n  download: \"https://gitea.example.com\"\nrelease:\n  gitea: { owner: o, name: proj }\n",
+            "https://gitea.example.com/o/proj.git",
+            "https://github.com/o/proj.git",
+        ),
+    ];
+    for (host, block, upstream_url, mirror_url) in hosts {
+        for (shape, config, members, released, stale) in unpushed_tag_cases(block) {
+            let tmp = version_source_repo(&members, &config, &released, "feat: core thing");
+            let root = tmp.path();
+            let parent = TempDir::new().unwrap();
+            for (remote, url) in [("mirror", mirror_url), ("upstream", upstream_url)] {
+                let bare = format!("{remote}.git");
+                run_git(
+                    parent.path(),
+                    &["init", "-q", "--bare", "-b", "master", &bare],
+                );
+                run_git(root, &["remote", "add", remote, url]);
+                run_git(
+                    root,
+                    &[
+                        "config",
+                        &format!("url.{}.insteadOf", parent.path().join(&bare).display()),
+                        url,
+                    ],
+                );
+                run_git(root, &["push", "-q", remote, "master", "--tags"]);
+            }
+            run_git(root, &["tag", stale, "HEAD~1"]);
+            run_git(root, &["push", "-q", "mirror", stale]);
+
+            let (ok, out) = run_anodizer(root, &["tag", "--dry-run"]);
+            assert!(ok, "{host}, {shape}: the dry run warns only:\n{out}");
+            assert_eq!(
+                out.matches(&format!(
+                    "would stop: {}",
+                    unpushed_stop_on(stale, "upstream")
+                ))
+                .count(),
+                2,
+                "{host}, {shape}: upstream is the release remote:\n{out}"
+            );
+            run_git(root, &["push", "-q", "upstream", stale]);
+            let (_, out) = run_anodizer_code(root, &["tag", "--dry-run"]);
+            assert!(
+                !out.contains("would stop: tag "),
+                "{host}, {shape}: a tag upstream holds stops nothing:\n{out}"
+            );
+        }
+    }
+}
+
+fn run_anodizer_code(dir: &Path, args: &[&str]) -> (Option<i32>, String) {
+    let out = anodizer()
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+/// A tag the run would cut that this clone already holds on an older commit,
+/// and that the listed remote does not hold, stops the run before any write
+/// in a single crate, a lockstep pair, per-crate tags and a `workspaces:`
+/// group: the real `tag` exits 2 naming both remedies with no bump commit,
+/// the dry run warns `would stop`, and pushing the tag (a release this clone
+/// made and never pushed) turns the run into a family that already holds
+/// the version.
+#[test]
+fn an_unpushed_tag_on_an_older_commit_stops_tag_before_any_write_in_every_config_mode() {
+    let cases = unpushed_tag_cases("");
+    for (shape, config, members, released, stale) in cases {
+        let tmp = version_source_repo(&members, &config, &released, "feat: core thing");
+        let root = tmp.path();
+        let parent = TempDir::new().unwrap();
+        run_git(
+            parent.path(),
+            &["init", "-q", "--bare", "-b", "master", "origin.git"],
+        );
+        let origin = parent.path().join("origin.git");
+        run_git(root, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(root, &["push", "-q", "origin", "master", "--tags"]);
+        run_git(root, &["tag", stale, "HEAD~1"]);
+        let head = git_head(root);
+
+        let (ok, out) = run_anodizer(root, &["tag", "--dry-run"]);
+        assert!(ok, "{shape}: the dry run warns only:\n{out}");
+        assert_eq!(
+            out.matches(&format!("would stop: {}", unpushed_stop(stale)))
+                .count(),
+            2,
+            "{shape}: warned and repeated:\n{out}"
+        );
+        let (code, out) = run_anodizer_code(root, &["tag"]);
+        assert_eq!(code, Some(2), "{shape}: tag stops:\n{out}");
+        assert!(out.contains(&unpushed_stop(stale)), "{shape}:\n{out}");
+        assert!(
+            !out.contains("updated "),
+            "{shape}: nothing written:\n{out}"
+        );
+        assert_eq!(git_head(root), head, "{shape}: no bump commit");
+        let status = anodizer_core::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = Command::new("git");
+                cmd.current_dir(root).args(["status", "--porcelain"]);
+                cmd
+            },
+            "git",
+        );
+        let porcelain = String::from_utf8_lossy(&status.stdout);
+        assert!(porcelain.is_empty(), "{shape}: clean tree: {porcelain}");
+
+        run_git(root, &["push", "-q", "origin", stale]);
+        let (_, out) = run_anodizer_code(root, &["tag", "--dry-run"]);
+        assert!(
+            !out.contains(&unpushed_stop(stale)),
+            "{shape}: a pushed tag is the remote's:\n{out}"
+        );
+    }
+}
+
+/// A tag this clone holds that the listed remote does not (withdrawn there
+/// for a re-cut, or never pushed) is the base of neither a snapshot's
+/// version nor `release --all`'s change detection, in a single crate, a
+/// lockstep pair, per-crate tags and a `workspaces:` group: the snapshot
+/// counts from 0.1.0 and each crate's change is read since the tag the
+/// remote holds.
+#[test]
+fn a_tag_the_remote_does_not_hold_is_no_release_base_in_every_config_mode() {
+    for (shape, config, members, released, stale) in unpushed_tag_cases("") {
+        let tmp = version_source_repo(&members, &config, &released, "feat: core thing");
+        let root = tmp.path();
+        let parent = TempDir::new().unwrap();
+        run_git(
+            parent.path(),
+            &["init", "-q", "--bare", "-b", "master", "origin.git"],
+        );
+        let origin = parent.path().join("origin.git");
+        run_git(root, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(root, &["push", "-q", "origin", "master", "--tags"]);
+        run_git(root, &["tag", stale, "HEAD~1"]);
+
+        let (ok, out) = run_anodizer(root, &["release", "--dry-run", "--snapshot", "-v"]);
+        assert!(ok, "{shape}: snapshot:\n{out}");
+        assert!(
+            out.contains("0.1.0-SNAPSHOT-") && !out.contains("0.2.0-SNAPSHOT-"),
+            "{shape}: the snapshot counts from the remote's tag:\n{out}"
+        );
+
+        let (ok, out) = run_anodizer(root, &["release", "--dry-run", "--all", "-v"]);
+        assert!(ok, "{shape}: release --all:\n{out}");
+        let base = stale.replace("0.2.0", "0.1.0");
+        assert!(
+            out.contains(&format!("since {base}\n")) && !out.contains(&format!("since {stale}")),
+            "{shape}: change detection reads since {base}:\n{out}"
+        );
+    }
 }
 
 /// Every reader of a tag family's newest tag lists the remote the

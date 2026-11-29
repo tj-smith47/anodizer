@@ -78,6 +78,10 @@ fn newest_tag_across_crates(
         templates.push(repo_family_template(config));
     }
 
+    // The remote's names decide, as they do for the bump base `tag` and the
+    // standalone preflight plan from, so a tag withdrawn there for a re-cut
+    // is not the base a snapshot or nightly version counts from.
+    let remote_tags = ctx.remote_tags("release");
     let mut seen_templates: Vec<String> = Vec::new();
     let mut best: Option<(git::SemVer, String, String)> = None;
     for template in templates {
@@ -85,12 +89,13 @@ fn newest_tag_across_crates(
             continue;
         }
         seen_templates.push(template.clone());
-        let found = match git::find_latest_tag_matching_with_prefix_in(
+        let found = match git::find_latest_tag_matching_among_in(
             &ctx.project_dir(),
             &template,
             config.git.as_ref(),
             Some(ctx.template_vars()),
             monorepo_prefix,
+            remote_tags.names(),
         ) {
             Ok(found) => found,
             Err(e) => {
@@ -284,12 +289,13 @@ pub fn resolve_git_context(
                     tag_source = git::TagSource::Head;
                     Ok(Some(tag.clone()))
                 }
-                None => git::find_latest_tag_matching_with_prefix_in(
+                None => git::find_latest_tag_matching_among_in(
                     &ctx.project_dir(),
                     &crate_tag_template,
                     config.git.as_ref(),
                     Some(ctx.template_vars()),
                     monorepo_prefix,
+                    ctx.remote_tags("release").names(),
                 ),
             };
             match at_head {
