@@ -570,7 +570,7 @@ Every field is optional: the repository slug is derived from the git `origin` re
 | `binaries` | list of string | — | Binary names to install out of the extracted archive (default: a single-element list of the project name). Every name is installed, so an archive shipping multiple binaries ships them all. |
 | `description` | string | — | One-line description rendered into the script's header banner. |
 | `filename` | string | — | Output filename (default: `install.sh`). |
-| `homepage` | string | — | Project homepage URL rendered into the script's header banner. |
+| `homepage` | string | — | Project homepage URL rendered into the script's header banner (default: the release owner crate's project homepage, `metadata.homepage`, else its Cargo.toml `homepage`, `documentation` or `repository`). |
 | `id` | string | — | Unique identifier for this install-script config (default: "default"). |
 | `install_dir` | string | — | Directory the binary is installed into (default: `/usr/local/bin`). The generated script falls back to `$HOME/.local/bin` when this directory is not writable and no `sudo` is available. |
 | `name` | string | — | Human-readable name rendered into the script's header banner (default: the project name). |
@@ -621,7 +621,7 @@ iru:
 | `extra_args` | list of string | — | Extra arguments passed to the makeself command. |
 | `filename` | string | — | Output filename template (default includes project, version, os, arch). |
 | `files` | list of [object](#makeselfs-files) | — | Additional files to include in the archive. |
-| `homepage` | string | — | Homepage URL for LSM metadata. |
+| `homepage` | string | — | Homepage URL for LSM metadata (default: the project homepage, `metadata.homepage`, else the crate's Cargo.toml `homepage`, `documentation` or `repository`). |
 | `id` | string | — | Unique identifier for this makeself config (default: "default"). |
 | `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
 | `keywords` | list of string | — | Keywords for LSM metadata. |
@@ -1871,9 +1871,9 @@ Fields intentionally omitted because anodizer owns them:
 | `package_source_url` | string | — | URL shown as the package source in the Chocolatey gallery. |
 | `post_publish_poll` | [object](#crates-publish-chocolatey-post-publish-poll) | — | Post-publish moderation-queue polling settings. Polling is disabled by default — Chocolatey's community moderation queue routinely takes hours to days, and blocking a CI workflow on that wait is wrong. Opt in per-publisher with `post_publish_poll: { enabled: true }` when running locally and willing to wait, or disable globally via `--no-post-publish-poll`. |
 | `project_source_url` | string | — | Source code project URL (`<projectSourceUrl>`). Defaults to the derived `repository` URL when unset. |
-| `project_url` | string | — | Project homepage URL (default: the project homepage, else the repository page). |
+| `project_url` | string | — | Project homepage URL (default: the repository page). |
 | `release_notes` | string | — | Release notes for this version. |
-| `repository` | [object](#crates-publish-chocolatey-repository) | — | Unified project repo config (owner/name). Used to derive `<projectUrl>` (the Chocolatey gallery link) and download URLs. `<projectUrl>` resolves through `project_url:` (if set) → the project homepage (`metadata.homepage`, else the crate's Cargo.toml `homepage`, `documentation` or `repository`) → derived `https://github.com/{repository.owner}/{repository.name}`. |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | Unified project repo config (owner/name). Used to derive `<projectUrl>` (the Chocolatey gallery link) and download URLs. `<projectUrl>` resolves through `project_url:` (if set) → derived `https://github.com/{repository.owner}/{repository.name}`. It does not read the project homepage: a re-run of an approved version compares the package's hash with the feed's, so a changed `<projectUrl>` would report that version diverged. |
 | `republish_in_moderation` | 0 \| 1 \| bool \| string | — | When true, re-push the nupkg even when a version is already in the community moderation queue (PackageStatus=Submitted). Chocolatey's API accepts re-pushes of in-moderation versions; the new nupkg replaces the queued one. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not push. |
 | `require_license_acceptance` | bool | — | Require license acceptance before install. |
 | `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |

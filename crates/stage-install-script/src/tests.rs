@@ -1350,3 +1350,52 @@ fn empty_release_tag_bails_with_the_shared_message() {
         "an empty tag is not a version-infix template: {err}"
     );
 }
+
+/// A config with no `homepage:` writes the release owner's derived homepage
+/// into the header banner: Cargo.toml `documentation` when it sets no
+/// `homepage`, in single-crate, lockstep and per-crate configs.
+#[test]
+fn a_documentation_url_is_the_banner_homepage_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        anodizer_core::test_helpers::cargo_fixture::write_manifest(
+            &repo.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n\
+             documentation = \"https://docs.example/demo\"\n\
+             repository = \"https://code.example/demo\"\n",
+        );
+        let mut config = scope_mode_config(mode, |c| {
+            c.builds = Some(vec![BuildConfig {
+                id: Some("demo".to_string()),
+                binary: Some("demo".to_string()),
+                ..Default::default()
+            }]);
+            c.archives = ArchivesConfig::Configs(vec![ArchiveConfig {
+                formats: Some(vec!["tar.gz".to_string()]),
+                ..Default::default()
+            }]);
+        });
+        config.dist = repo.path().join("dist");
+        std::fs::create_dir_all(&config.dist).unwrap();
+        config.install_scripts = vec![default_cfg()];
+        config.defaults = Some(Defaults {
+            targets: Some(vec!["x86_64-unknown-linux-gnu".to_string()]),
+            ..Default::default()
+        });
+        config.populate_derived_metadata(repo.path());
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        ctx.set_env_source(anodizer_core::MapEnvSource::new());
+        InstallScriptStage
+            .run(&mut ctx)
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+        let script = std::fs::read_to_string(repo.path().join("dist/install.sh"))
+            .unwrap_or_else(|e| panic!("{mode}: {e}"));
+        assert!(
+            script.lines().any(|l| l == "# https://docs.example/demo"),
+            "{mode}:\n{script}"
+        );
+    }
+}

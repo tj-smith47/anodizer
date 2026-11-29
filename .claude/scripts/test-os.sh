@@ -35,6 +35,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 # contributor who has no such file simply gets the local leg. The file is read
 # as values and never run (lib/test-os-env.sh states the accepted lines); a
 # line it cannot read exits 2 naming it.
+TEST_OS_ENV_REPLACED=()
 if [ -f .claude/test-os.env ]; then
   read_test_os_env .claude/test-os.env
 fi
@@ -220,7 +221,13 @@ if [ "$fail" = 1 ]; then say "GATE FAILED"; exit 1; fi
 # variable empty for the run drops the leg on purpose.
 if [ -n "$not_run" ]; then
   for role in $not_run; do
-    say "$role is configured (${HOST_OF[$role]}) but did not answer, so its suite did not run; leave TEST_OS_$(printf '%s' "$role" | tr '[:lower:]' '[:upper:]')_HOST empty to run without it"
+    var="TEST_OS_$(printf '%s' "$role" | tr '[:lower:]' '[:upper:]')_HOST"
+    say "$role is configured (${HOST_OF[$role]}) but did not answer, so its suite did not run; to run without it: $var= task test:os"
+    for replaced in "${TEST_OS_ENV_REPLACED[@]}"; do
+      if [ "$replaced" = "$var" ]; then
+        say ".claude/test-os.env sets $var on a line that replaces the environment's value, so $var= on the command line is not taken; write that line as : \"\${$var=${HOST_OF[$role]}}\" to let the command line decide"
+      fi
+    done
   done
   say "GATE INCOMPLETE ($(plural "$ran" leg legs) passed, not run:$not_run)"
   exit 1

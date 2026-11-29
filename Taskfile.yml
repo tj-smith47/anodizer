@@ -83,7 +83,10 @@ tasks:
       # one: `cargo run` would hand it rustup's RUSTUP_TOOLCHAIN, which the
       # harness forwards and which overrides the rebuild's toolchain files.
       # It is copied to a fixed path so the command word is a literal the
-      # workflow lockstep audit can read.
+      # workflow lockstep audit can read; on Windows go-task's shell finds
+      # `./.det-bin/anodizer` as `anodizer.exe` through PATHEXT. jq's `-j`
+      # prints no line ending, since jq on Windows ends a line with CRLF and
+      # the `\r` would stay in the path and the target list.
       - |
         set -eu
         case "{{OS}}" in
@@ -93,11 +96,11 @@ tasks:
           *) echo "check:determinism: unsupported host OS '{{OS}}'" >&2; exit 1 ;;
         esac
         cargo build -q -p anodizer --release
-        bin="$(cargo metadata -q --format-version 1 --no-deps | jq -r .target_directory)/release/anodizer{{exeExt}}"
+        bin="$(cargo metadata -q --format-version 1 --no-deps | jq -j .target_directory)/release/anodizer{{exeExt}}"
         mkdir -p .det-bin
         cp "$bin" .det-bin/
         csv=$(./.det-bin/anodizer targets --json \
-          | jq -r --arg os "$runner" '(if type=="object" then .include else . end)|[.[]|select(.os==$os)|.target]|join(",")')
+          | jq -j --arg os "$runner" '(if type=="object" then .include else . end)|[.[]|select(.os==$os)|.target]|join(",")')
         [ -n "$csv" ] || { echo "check:determinism: no targets for runner $runner" >&2; exit 1; }
         echo "check:determinism (CI-exact): runner=$runner targets=$csv"
         ./.det-bin/anodizer check determinism \

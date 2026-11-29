@@ -77,15 +77,11 @@ pub(super) fn resolve_metadata(
         Some(raw) => render_cfg("chocolatey.project_url", raw)?,
         // <projectUrl> is optional per nuspec.xsd (`xs:element minOccurs="0"`);
         // empty value is suppressed by the Tera `{% if project_url %}` guard
-        // in nuspec.rs so no broken tag ships. <projectUrl> is the package's
-        // home page, so it reads the homepage every other publisher reads
-        // before the repository page.
-        None => ctx
-            .config
-            .meta_homepage_for(crate_name)
-            .map(str::to_string)
-            .or_else(|| repo_url.clone())
-            .unwrap_or_default(),
+        // in nuspec.rs so no broken tag ships. It stays outside the derived
+        // homepage fallback: a re-run of an approved version compares the
+        // nupkg's hash with the feed's, so a projectUrl that changed between
+        // releases of anodizer would report that version diverged.
+        None => repo_url.clone().unwrap_or_default(),
     };
 
     // <projectSourceUrl> defaults to the repo URL — real packages always set

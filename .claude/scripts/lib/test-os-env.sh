@@ -28,6 +28,10 @@ read_test_os_env() {
     local assign_re="^(export[[:space:]]+)?${name_re}=${value_re}${comment}\$"
     local quoted_default_re="^:[[:space:]]+\"\\\$\\{${name_re}(:?=)${value_re}\\}\"${comment}\$"
     local bare_default_re="^:[[:space:]]+\\\$\\{${name_re}(:?=)${value_re}\\}${comment}\$"
+    # The names a plain assignment set, whose file value replaces the
+    # environment's, so a caller can say why a NAME= on the command line was
+    # not taken.
+    TEST_OS_ENV_REPLACED=()
     while IFS= read -r line || [[ -n "$line" ]]; do
         n=$((n + 1))
         line="${line#"${line%%[![:space:]]*}"}"
@@ -48,7 +52,7 @@ read_test_os_env() {
             value="${value:1:${#value}-2}"
         fi
         case "$op" in
-            '') printf -v "$name" '%s' "$value" ;;
+            '') printf -v "$name" '%s' "$value" && TEST_OS_ENV_REPLACED+=("$name") ;;
             '=') [[ -n "${!name+x}" ]] || printf -v "$name" '%s' "$value" ;;
             ':=') [[ -n "${!name:-}" ]] || printf -v "$name" '%s' "$value" ;;
         esac
@@ -56,7 +60,9 @@ read_test_os_env() {
 }
 
 test_os_env_refuse() {
-    printf 'test-os: %s line %s cannot be read (%s): %s\n' "$1" "$2" "$4" "$3" >&2
+    # A file saved with CRLF endings fails on the carriage return alone, which
+    # a terminal prints invisibly, so it is shown as \r.
+    printf 'test-os: %s line %s cannot be read (%s): %s\n' "$1" "$2" "$4" "${3//$'\r'/\\r}" >&2
     printf '%s\n' \
         "test-os: accepted lines are blank lines, # comments, TEST_OS_<NAME>=<value>," \
         "test-os: export TEST_OS_<NAME>=<value>, : \"\${TEST_OS_<NAME>=<value>}\" and" \

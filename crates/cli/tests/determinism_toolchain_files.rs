@@ -212,7 +212,11 @@ fn an_ignored_toolchain_file_reaches_every_rebuild_in_every_config_mode() {
     let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/determinism.md");
     let quoted: Vec<&str> = page
         .lines()
-        .filter(|l| l.starts_with("copied ") && l.contains("into the rebuild worktree"))
+        .filter(|l| {
+            l.starts_with("copied ")
+                && l.contains("into the rebuild worktree")
+                && !l.contains("RUSTUP_TOOLCHAIN=")
+        })
         .collect();
     let Some(toolchain) = host_toolchain() else {
         return;
@@ -305,9 +309,33 @@ fn a_launching_toolchain_is_forwarded_and_named_in_every_config_mode() {
              worktree, as it does for a release started the same way"
         );
         assert!(out.contains(&line), "{mode:?}:\n{out}");
-        // The page quotes the line with the toolchain written as 1.100.0.
         let page =
             anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/determinism.md");
+        // The copy line says the forwarded toolchain overrides the file,
+        // never that the file selects the toolchain.
+        assert!(
+            !out.contains("and it selects the toolchain"),
+            "{mode:?}: a forwarded toolchain overrides the copied file:\n{out}"
+        );
+        for rel in mode.toolchain_dirs() {
+            let shown = Path::new(rel).join("rust-toolchain.toml");
+            let shown = shown.to_string_lossy();
+            let shown = shown.strip_prefix("./").unwrap_or(&shown);
+            let copy = format!(
+                "copied {shown} into the rebuild worktree: git does not track it; \
+                 RUSTUP_TOOLCHAIN={toolchain} is forwarded to every rebuild and overrides it"
+            );
+            assert_eq!(out.matches(&copy).count(), 1, "{mode:?}: {copy}\n{out}");
+            if mode == Mode::Lockstep && *rel == "crates/a" {
+                let documented = copy.replace(&format!("={toolchain} "), "=1.100.0 ");
+                assert_eq!(
+                    page.lines().filter(|l| *l == documented).count(),
+                    1,
+                    "the determinism page quotes the forwarded copy line once: {documented}"
+                );
+            }
+        }
+        // The page quotes the line with the toolchain written as 1.100.0.
         let documented = line.replace(&format!("={toolchain} "), "=1.100.0 ");
         assert_eq!(
             page.matches(&format!("`{documented}`")).count(),

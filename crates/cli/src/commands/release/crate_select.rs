@@ -24,9 +24,7 @@ pub(crate) fn resolve_selected_crates(
                 &workspace_root,
                 &git::release_remote_in(&workspace_root, config),
             );
-            if let Some(warning) = remote_tags.unreadable_warning() {
-                log.warn(&warning);
-            }
+            remote_tags.report_unreadable(log, opts.snapshot || opts.dry_run || opts.nightly);
             detect_changed_crates(
                 &workspace_root,
                 all_known_crates,

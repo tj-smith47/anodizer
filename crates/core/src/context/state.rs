@@ -187,7 +187,8 @@ impl Context {
     /// ([`crate::git::release_remote_in`], the remote `anodizer tag` plans
     /// from), listed on the first call and kept for the run, so a tag
     /// family's newest tag is read from one listing. A remote that cannot be
-    /// listed warns once, under `stage`'s logger.
+    /// listed warns once, under `stage`'s logger; a snapshot, a dry run or a
+    /// nightly says so at verbose level only.
     pub fn remote_tags(&self, stage: &'static str) -> std::sync::Arc<crate::git::RemoteTags> {
         self.remote_tags
             .get_or_init(|| {
@@ -196,9 +197,10 @@ impl Context {
                     &dir,
                     &crate::git::release_remote_in(&dir, &self.config),
                 );
-                if let Some(warning) = remote.unreadable_warning() {
-                    self.logger(stage).warn(&warning);
-                }
+                remote.report_unreadable(
+                    &self.logger(stage),
+                    self.is_snapshot() || self.is_dry_run() || self.is_nightly(),
+                );
                 std::sync::Arc::new(remote)
             })
             .clone()

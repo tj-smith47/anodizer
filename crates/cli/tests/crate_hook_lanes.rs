@@ -87,6 +87,21 @@ enum Layout {
     /// holds `b`), each with a `release:` block; `wa` lists `release` in its
     /// `skip:`.
     WorkspaceSkipsRelease,
+    /// A top-level `crates:` list where only `b` has a `release:` block.
+    ReleaseOnB,
+    /// One `workspaces:` group `w` holding both crates, only `b` with a
+    /// `release:` block.
+    GroupReleaseOnB,
+}
+
+impl Layout {
+    fn releases(self, name: &str) -> bool {
+        match self {
+            Layout::NoRelease => false,
+            Layout::Release | Layout::WorkspaceSkipsRelease => true,
+            Layout::ReleaseOnB | Layout::GroupReleaseOnB => name == "b",
+        }
+    }
 }
 
 /// [`repo_laid_out`] with crates that have no GitHub release.
@@ -137,10 +152,10 @@ fn repo_laid_out(
         "project_name: lanes\nbefore:\n  hooks: [{}]\nafter:\n  hooks: [{}]\n{}",
         lane_hook("root-before", log),
         lane_hook("root-after", log),
-        if layout == Layout::WorkspaceSkipsRelease {
-            "workspaces:\n"
-        } else {
-            "crates:\n"
+        match layout {
+            Layout::WorkspaceSkipsRelease => "workspaces:\n",
+            Layout::GroupReleaseOnB => "workspaces:\n  - name: w\n    crates:\n",
+            _ => "crates:\n",
         }
     );
     for name in mode.crates() {
@@ -158,25 +173,27 @@ fn repo_laid_out(
         if failing_after == Some(*name) {
             after = format!("{after}, {}", yaml_quoted(&shell.fail("")));
         }
-        let release = if layout == Layout::NoRelease {
-            String::new()
-        } else {
+        let release = if layout.releases(name) {
             "  release:\n    github: { owner: o, name: lanes }\n".to_string()
+        } else {
+            String::new()
         };
         let entry = format!(
             "- name: {name}\n  path: {path}\n  tag_template: \"{tag_template}\"\n  builds:\n    - id: {name}\n      binary: lane-{name}\n      targets: [\"{host}\"]\n  archives:\n    - id: {name}\n  before:\n    hooks: [{}]\n  after:\n    hooks: [{after}]\n{release}",
             lane_hook("crate-before", log),
         );
-        let indent = if layout == Layout::WorkspaceSkipsRelease {
-            let skip = if *name == "a" {
-                "    skip: [release]\n"
-            } else {
-                ""
-            };
-            yaml.push_str(&format!("  - name: w{name}\n{skip}    crates:\n"));
-            "      "
-        } else {
-            "  "
+        let indent = match layout {
+            Layout::WorkspaceSkipsRelease => {
+                let skip = if *name == "a" {
+                    "    skip: [release]\n"
+                } else {
+                    ""
+                };
+                yaml.push_str(&format!("  - name: w{name}\n{skip}    crates:\n"));
+                "      "
+            }
+            Layout::GroupReleaseOnB => "      ",
+            _ => "  ",
         };
         for line in entry.lines() {
             yaml.push_str(&format!("{indent}{line}\n"));
@@ -300,7 +317,7 @@ fn copy_tree(from: &Path, to: &Path) {
 
 use anodizer_core::crate_scope::{
     AFTER_LANES_HELD_PREPARE as PREPARE_LINE, AFTER_LANES_HELD_PUBLISHERS as PUBLISHERS_LINE,
-    AFTER_LANES_HELD_RELEASE as SKIP_LINE,
+    AFTER_LANES_HELD_RELEASE as SKIP_LINE, ROOT_AFTER_LANE_HELD as ROOT_LINE,
 };
 
 fn tools_present() -> bool {
@@ -584,17 +601,23 @@ fn a_run_no_other_leg_follows_fires_the_after_lanes_in_every_config_mode() {
         repo_laid_out(mode, &dir, &log, None, "", Layout::WorkspaceSkipsRelease);
         let out = anodizer_ok(&dir, &["release", "--workspace", "wa", skip]);
         let fired = lane_lines(&log, 0);
+        // On lockstep `wb`'s `b` releases under the same tag, so its run
+        // fires the root lane.
+        let mut expected = vec!["root-before [-]", "crate-before [a]", "crate-after [a]"];
+        if mode != Mode::Lockstep {
+            expected.push("root-after [-]");
+        }
         assert_eq!(
             lanes(&fired),
-            [
-                "root-before [-]",
-                "crate-before [a]",
-                "crate-after [a]",
-                "root-after [-]"
-            ],
+            expected,
             "{mode:?} --workspace wa: {fired:?}\n{out}"
         );
         assert!(!out.contains(SKIP_LINE), "{mode:?}:\n{out}");
+        assert_eq!(
+            out.matches(ROOT_LINE).count(),
+            usize::from(mode == Mode::Lockstep),
+            "{mode:?} --workspace wa:\n{out}"
+        );
         // The workspace whose `skip:` lists `release`, split across a
         // `--publishers` leg and a `--prepare` run: neither fires an after
         // lane, so the run above is the one that fires them.
@@ -655,6 +678,110 @@ fn a_run_no_other_leg_follows_fires_the_after_lanes_in_every_config_mode() {
             assert_own_tags(mode, &fired);
             assert!(!out.contains(SKIP_LINE), "{mode:?}:\n{out}");
             seen += fired.len();
+        }
+    }
+}
+
+/// `release --crate a` and `release --crate b`, where only `b` has a GitHub
+/// release, are two runs of one release when the crates share a tag (a
+/// lockstep pair, a `workspaces:` group): `a`'s run fires `a`'s after lane
+/// and leaves the root lane to `b`'s run, which fires `b`'s and the root's
+/// (a dry run of it, since the release would reach GitHub), so each lane
+/// fires once. Crates on their own tag families are two releases, and `a`'s
+/// run fires the root lane of its own. A single crate cannot be split this
+/// way.
+#[test]
+fn crate_legs_of_one_release_fire_each_after_lane_once_in_every_config_mode() {
+    if !tools_present() {
+        return;
+    }
+    let skip = "--skip=preflight,announce,verify-release";
+    for layout in [Layout::ReleaseOnB, Layout::GroupReleaseOnB] {
+        for mode in [Mode::Lockstep, Mode::PerCrate] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let dir = tmp.path().join("repo");
+            let log = tmp.path().join("lanes.log");
+            repo_laid_out(mode, &dir, &log, None, "", layout);
+            let out = anodizer_ok(&dir, &["release", "--crate", "a", skip]);
+            let fired = lane_lines(&log, 0);
+            let mut expected = vec!["root-before [-]", "crate-before [a]", "crate-after [a]"];
+            if mode == Mode::PerCrate {
+                expected.push("root-after [-]");
+            }
+            assert_eq!(
+                lanes(&fired),
+                expected,
+                "{layout:?} {mode:?} --crate a: {fired:?}\n{out}"
+            );
+            assert_own_tags(mode, &fired);
+            assert_eq!(
+                out.matches(ROOT_LINE).count(),
+                usize::from(mode == Mode::Lockstep),
+                "{layout:?} {mode:?} --crate a:\n{out}"
+            );
+            assert!(
+                !out.contains("skipped after hooks"),
+                "{layout:?} {mode:?}:\n{out}"
+            );
+
+            let _ = std::fs::remove_dir_all(dir.join("dist"));
+            let out = anodizer_ok(&dir, &["release", "--crate", "b", "--dry-run", skip]);
+            assert_eq!(
+                previewed_after_lanes(&out),
+                ["crate-after [b]", "root-after [-]"],
+                "{layout:?} {mode:?} --crate b:\n{out}"
+            );
+            assert!(!out.contains(ROOT_LINE), "{layout:?} {mode:?}:\n{out}");
+        }
+    }
+}
+
+/// Every release run lists the release remote's tags. When the remote
+/// cannot be listed, a real release warns once at the default level; a
+/// snapshot, a dry run, a nightly and a dry `--all` (which lists the
+/// remote for change detection) say so only under `-v`, so an offline
+/// machine adds no warning line to them.
+#[test]
+fn an_unlistable_remote_warns_only_on_a_real_release_in_every_config_mode() {
+    if !tools_present() {
+        return;
+    }
+    const UNREADABLE: &str = "could not list tags on remote 'origin'";
+    let skip = "--skip=preflight,announce,verify-release";
+    for mode in MODES {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("repo");
+        let log = tmp.path().join("lanes.log");
+        repo_laid_out(mode, &dir, &log, None, "", Layout::NoRelease);
+        let gone = tmp.path().join("gone.git");
+        run_git(&dir, &["remote", "add", "origin", gone.to_str().unwrap()]);
+
+        let out = anodizer_ok(&dir, &["release", skip]);
+        let warned: Vec<&str> = out.lines().filter(|l| l.contains(UNREADABLE)).collect();
+        assert_eq!(warned.len(), 1, "{mode:?} release:\n{out}");
+        assert!(
+            warned[0].trim_start().starts_with("Warning "),
+            "{mode:?} release:\n{out}"
+        );
+
+        for rehearsal in [
+            &["release", "--snapshot", skip][..],
+            &["release", "--dry-run", skip],
+            &["release", "--nightly", "--dry-run", skip],
+            &["release", "--all", "--dry-run", skip],
+        ] {
+            let _ = std::fs::remove_dir_all(dir.join("dist"));
+            let out = anodizer_ok(&dir, rehearsal);
+            assert!(!out.contains(UNREADABLE), "{mode:?} {rehearsal:?}:\n{out}");
+            let _ = std::fs::remove_dir_all(dir.join("dist"));
+            let mut verbose = rehearsal.to_vec();
+            verbose.push("-v");
+            let out = anodizer_ok(&dir, &verbose);
+            assert!(
+                out.lines()
+                    .any(|l| l.contains(UNREADABLE) && !l.trim_start().starts_with("Warning ")),
+                "{mode:?} {verbose:?}:\n{out}"
+            );
         }
     }
 }
@@ -848,7 +975,9 @@ fn assert_snapshot_tags(mode: Mode, lines: &[Line]) {
 /// The hooks page quotes each line a run that holds back its after lanes
 /// prints, every one on a line of its own and no other `skipped after hooks`
 /// line; the binary runs above print `SKIP_LINE`, `PREPARE_LINE` and
-/// `PUBLISHERS_LINE`, so each line on the page is what a run prints.
+/// `PUBLISHERS_LINE`, so each line on the page is what a run prints. The
+/// root-lane line is quoted once and is `ROOT_LINE`, which the crate-leg
+/// runs print.
 #[test]
 fn the_after_lane_skip_line_quoted_on_the_hooks_page_is_what_a_run_prints() {
     let page = anodizer_core::test_helpers::docs_pages::read_docs_page("general/hooks.md");
@@ -861,5 +990,15 @@ fn the_after_lane_skip_line_quoted_on_the_hooks_page_is_what_a_run_prints() {
         quoted,
         [PREPARE_LINE, PUBLISHERS_LINE, SKIP_LINE],
         "hooks.md quotes the three after-lane skip lines, each on a line of its own"
+    );
+    let root: Vec<&str> = page
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("skipped root after hooks"))
+        .collect();
+    assert_eq!(
+        root,
+        [ROOT_LINE],
+        "hooks.md quotes the root-lane skip line once"
     );
 }

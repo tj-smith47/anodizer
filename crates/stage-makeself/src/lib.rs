@@ -795,6 +795,7 @@ fn build_makeself_platform_job(
     let rendered_homepage = cfg
         .homepage
         .as_deref()
+        .or_else(|| ctx.config.meta_homepage_for(&primary.crate_name))
         .map(|h| ctx.render_template(h))
         .transpose()?
         .unwrap_or_default();
@@ -2627,6 +2628,77 @@ crates:
                 .count();
             let expected = if mode == "per-crate" { 1 } else { 0 };
             assert_eq!(packaged, expected, "{mode}: {:?}", cap.all_messages());
+        }
+    }
+
+    #[test]
+    fn a_documentation_url_is_the_lsm_primary_site_in_every_config_mode() {
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            anodizer_core::test_helpers::cargo_fixture::write_manifest(
+                &repo.path().join("Cargo.toml"),
+                "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n\
+                 documentation = \"https://docs.example/demo\"\n\
+                 repository = \"https://code.example/demo\"\n",
+            );
+            let mut config = scope_mode_config(mode, |_| {});
+            config.dist = repo.path().join("dist");
+            config.populate_derived_metadata(repo.path());
+            let names: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
+            let mut ctx = scope_mode_ctx(repo.path(), config, Default::default());
+            let bin_dir = tempfile::tempdir().unwrap();
+            for krate in &names {
+                let path = bin_dir.path().join(krate);
+                std::fs::write(&path, b"x").unwrap();
+                ctx.artifacts.add(Artifact {
+                    kind: ArtifactKind::Binary,
+                    name: krate.clone(),
+                    path,
+                    target: Some("x86_64-unknown-linux-gnu".into()),
+                    crate_name: krate.clone(),
+                    metadata: HashMap::new(),
+                    size: None,
+                });
+            }
+            let script = bin_dir.path().join("install.sh");
+            std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+            let cfg = MakeselfConfig {
+                id: Some("default".into()),
+                script: Some(script.to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let log = anodizer_core::log::StageLogger::new(
+                "makeself",
+                anodizer_core::log::Verbosity::Normal,
+            );
+            let mut jobs: Vec<MakeselfJob> = Vec::new();
+            let mut arch_guard = ArchPathGuard::new();
+            let dist = repo.path().join("dist");
+            collect_makeself_config_jobs(
+                &mut ctx,
+                &log,
+                &cfg,
+                0,
+                &dist,
+                "demo",
+                false,
+                &mut arch_guard,
+                &mut jobs,
+            )
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+            assert!(!jobs.is_empty(), "{mode}: no job");
+            for job in &jobs {
+                assert!(
+                    job.lsm_text
+                        .lines()
+                        .any(|l| l == "Primary-site: https://docs.example/demo"),
+                    "{mode}:\n{}",
+                    job.lsm_text
+                );
+            }
         }
     }
 }

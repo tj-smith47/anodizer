@@ -1624,6 +1624,22 @@ fn the_toolchain_line_names_the_forwarded_toolchain_and_where_rustup_took_it_fro
 }
 
 #[test]
+fn the_copy_line_says_a_forwarded_toolchain_overrides_the_copied_file() {
+    use super::run::toolchain_copy_line;
+    let rel = std::path::Path::new("crates/a/rust-toolchain.toml");
+    assert_eq!(
+        toolchain_copy_line(rel, None),
+        "copied crates/a/rust-toolchain.toml into the rebuild worktree: git does not track it, \
+         and it selects the toolchain"
+    );
+    assert_eq!(
+        toolchain_copy_line(rel, Some("1.100.0")),
+        "copied crates/a/rust-toolchain.toml into the rebuild worktree: git does not track it; \
+         RUSTUP_TOOLCHAIN=1.100.0 is forwarded to every rebuild and overrides it"
+    );
+}
+
+#[test]
 fn an_untracked_toolchain_file_is_copied_and_one_the_worktree_holds_is_kept() {
     let repo = tempfile::tempdir().unwrap();
     let worktree = tempfile::tempdir().unwrap();
@@ -1640,6 +1656,7 @@ fn an_untracked_toolchain_file_is_copied_and_one_the_worktree_holds_is_kept() {
             PathBuf::from("rust-toolchain.toml"),
             PathBuf::from("crates/a/rust-toolchain"),
         ],
+        None,
         None,
     )
     .unwrap();

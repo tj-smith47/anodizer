@@ -167,6 +167,13 @@ one into the worktree at the same path and names it:
 copied crates/a/rust-toolchain.toml into the rebuild worktree: git does not track it, and it selects the toolchain
 ```
 
+When a `RUSTUP_TOOLCHAIN` is forwarded, it overrides the copied file, and
+the line says so:
+
+```text
+copied crates/a/rust-toolchain.toml into the rebuild worktree: git does not track it; RUSTUP_TOOLCHAIN=1.100.0 is forwarded to every rebuild and overrides it
+```
+
 A toolchain file the release commit tracks is left as the commit has it.
 
 For each emitted artifact, the harness computes SHA256 and diffs across

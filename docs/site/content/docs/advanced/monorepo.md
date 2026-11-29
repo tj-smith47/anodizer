@@ -121,7 +121,9 @@ pushes to it, and `check config`, preflight, `make_latest` and `promote`
 read its tags.
 
 When the remote cannot be listed, the clone's own tags decide and one
-warning says so:
+warning says so. A release run with `--snapshot`, `--dry-run` or
+`--nightly` prints the line only under `-v`, so an offline machine does
+not change its output:
 
 ```text
 could not list tags on remote 'origin' (…); tags are read from this clone alone, so a tag only the remote holds is not counted and a tag deleted on the remote still is

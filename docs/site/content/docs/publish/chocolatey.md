@@ -98,7 +98,7 @@ crates:
         license: MIT                        # optional; SPDX expression (MIT OR Apache-2.0)
         license_url: ""                     # optional; <licenseUrl> (choco's only license metadata); defaults to derived GitHub LICENSE blob URL
         require_license_acceptance: false   # optional
-        project_url: ""                     # optional; defaults to the project homepage, else the GitHub repo URL
+        project_url: ""                     # optional; defaults to the GitHub repo URL
         project_source_url: ""             # optional; defaults to GitHub repo URL
         icon_url: ""                        # optional; package icon URL
         copyright: ""                       # optional (template)
@@ -157,7 +157,7 @@ When `republish_in_moderation: true`, anodizer re-pushes a queued nupkg if the f
 | `owners` | string | none | Chocolatey gallery package owner username |
 | `title` | string | package name | Display title in the gallery (supports templates) |
 | `authors` | string | crate name | Author names shown in the gallery |
-| `project_url` | string | `metadata.homepage` (or the crate's derived homepage), else the GitHub repo URL | Project homepage URL, written as `<projectUrl>` |
+| `project_url` | string | the GitHub repo URL | Project homepage URL, written as `<projectUrl>`. It does not read `metadata.homepage`: a re-run of an approved version compares the package's hash with the feed's, so a changed `<projectUrl>` would report that version diverged |
 | `url_template` | string | release URL | Custom URL template for download URLs (overrides the release asset URL) |
 | `icon_url` | string | none | URL to the package icon image |
 | `copyright` | string | none | Copyright notice (supports templates) |

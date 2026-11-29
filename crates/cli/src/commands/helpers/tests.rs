@@ -1442,6 +1442,31 @@ fn setup_env_missing_token_bails_with_github_hint() {
     );
 }
 
+/// `--crate a`, where only an unselected `b` has a `release:` block, makes
+/// no GitHub release, so it asks for no token; selecting `b` does.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(setup_env)]
+fn setup_env_asks_for_a_token_only_for_a_selected_crates_release() {
+    let crate_cfg = |name: &str, release: bool| CrateConfig {
+        name: name.to_string(),
+        release: release.then(anodizer_core::config::ReleaseConfig::default),
+        ..Default::default()
+    };
+    let config = Config {
+        project_name: "p".to_string(),
+        crates: vec![crate_cfg("a", false), crate_cfg("b", true)],
+        ..Default::default()
+    };
+    let mut ctx = ctx_with_env(&config, &[]);
+    ctx.options.selected_crates = vec!["a".to_string()];
+    setup_env(&mut ctx, &config, &quiet_log()).expect("--crate a needs no token");
+    let mut ctx = ctx_with_env(&config, &[]);
+    ctx.options.selected_crates = vec!["b".to_string()];
+    let err = setup_env(&mut ctx, &config, &quiet_log()).expect_err("--crate b needs one");
+    assert!(err.to_string().contains("no GitHub token found"), "{err}");
+}
+
 /// Snapshot mode must short-circuit the missing-token gate — a tokenless
 /// snapshot is a supported local-validation flow.
 #[cfg(unix)]

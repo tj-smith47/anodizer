@@ -3607,3 +3607,68 @@ fn the_after_lanes_are_held_for_the_one_reason_that_applies() {
         "the overlay's record still skips a's release"
     );
 }
+
+/// A run carrying only crates without a GitHub release leaves the root after
+/// lane to the run of a crate under the same tag that has one: `a` and `b`
+/// sharing `v{{ Version }}` (lockstep, and a `workspaces:` group before and
+/// after its overlay) hold it on `--crate a` or a dist carrying `a` alone;
+/// crates on their own tag families, a run carrying `b`, a `b` whose release
+/// its config turns off, and a single crate keep it.
+#[test]
+fn the_root_after_lane_is_left_to_the_run_that_publishes_the_tags_release() {
+    let config = |yaml: &str| -> crate::config::Config {
+        serde_yaml_ng::from_str(&format!("project_name: p\n{yaml}")).unwrap()
+    };
+    let crates = |tag_a: &str, tag_b: &str, b_extra: &str| {
+        format!(
+            "  - name: a\n    path: a\n    tag_template: \"{tag_a}\"\n  - name: b\n    path: b\n    tag_template: \"{tag_b}\"\n    release:\n      github: {{ owner: o, name: p }}\n{b_extra}"
+        )
+    };
+    let shared = "v{{ Version }}";
+    let held = |config: &crate::config::Config, selected: &[&str], only: Option<&[String]>| {
+        let o = ContextOptions {
+            selected_crates: selected.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        root_after_lane_held(&Context::new(config.clone(), o), only)
+    };
+    let lockstep = config(&format!("crates:\n{}", crates(shared, shared, "")));
+    assert!(held(&lockstep, &["a"], None), "lockstep --crate a");
+    assert!(
+        held(&lockstep, &[], Some(&["a".to_string()])),
+        "a dist carrying a alone"
+    );
+    assert!(!held(&lockstep, &["b"], None), "b's run fires it");
+    assert!(!held(&lockstep, &[], None), "the whole release fires it");
+
+    let per_crate = config(&format!(
+        "crates:\n{}",
+        crates("a-v{{ Version }}", "b-v{{ Version }}", "")
+    ));
+    assert!(
+        !held(&per_crate, &["a"], None),
+        "a's tag is its own release"
+    );
+
+    let off = config(&format!(
+        "crates:\n{}",
+        crates(shared, shared, "      skip: \"true\"\n")
+    ));
+    assert!(!held(&off, &["a"], None), "no run publishes b's release");
+
+    let single = config("crates:\n  - name: a\n    path: .\n");
+    assert!(!held(&single, &[], None), "one crate");
+
+    let grouped = config(&format!(
+        "workspaces:\n  - name: w\n    crates:\n{}",
+        crates(shared, shared, "")
+            .lines()
+            .map(|l| format!("    {l}\n"))
+            .collect::<String>()
+    ));
+    assert!(held(&grouped, &["a"], None), "a workspaces: group");
+    let mut overlaid = grouped.clone();
+    overlaid.record_repository_crates();
+    overlaid.crates = overlaid.workspaces.take().unwrap()[0].crates.clone();
+    assert!(held(&overlaid, &["a"], None), "after the overlay");
+}

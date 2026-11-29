@@ -111,11 +111,12 @@ pub(crate) fn run_root_after_hooks(
 /// to the named crates (the crates a publish-only dist carries).
 ///
 /// A failed crate hook still lets every other crate's hooks run; the root
-/// lane runs only when every crate's lane succeeded.
+/// lane runs only when every crate's lane succeeded, and `root` is true.
 pub(crate) fn run_after_lanes(
     ctx: &mut Context,
     config: &Config,
     only: Option<&[String]>,
+    root: bool,
     dry_run: bool,
     log: &StageLogger,
 ) -> Result<()> {
@@ -126,6 +127,9 @@ pub(crate) fn run_after_lanes(
         dry_run,
         log,
     )?;
+    if !root {
+        return Ok(());
+    }
     run_root_after_hooks(ctx, config, dry_run, log)
 }
 
@@ -135,10 +139,14 @@ pub(crate) fn run_after_lanes(
 /// fires them, the leg the announce stage also runs from; otherwise the run
 /// without a `--publishers` list fires them at its end. In a release split
 /// across legs that is before any publisher a later leg runs: anodizer's
-/// own workflow publishes npm, PyPI and crates.io on a leg after it.
+/// own workflow publishes npm, PyPI and crates.io on a leg after it. A run
+/// carrying only crates without a GitHub release, while another crate under
+/// the same tag has one, fires its crates' lanes and leaves the root lane to
+/// that crate's run (`crate_scope::root_after_lane_held`).
 ///
 /// A run that holds them back prints the reason
-/// (`AfterLanesHeld::line`) when it has an after hook to fire.
+/// (`AfterLanesHeld::line`, `ROOT_AFTER_LANE_HELD`) when it has an after
+/// hook to fire.
 pub(crate) fn run_release_after_lanes(
     ctx: &mut Context,
     config: &Config,
@@ -152,7 +160,19 @@ pub(crate) fn run_release_after_lanes(
         }
         return Ok(());
     }
-    run_after_lanes(ctx, config, only, dry_run, log)
+    let root_held = anodizer_core::crate_scope::root_after_lane_held(ctx, only);
+    if root_held && !ctx.should_skip("after") && root_after_configured(config) {
+        log.status(anodizer_core::crate_scope::ROOT_AFTER_LANE_HELD);
+    }
+    run_after_lanes(ctx, config, only, !root_held, dry_run, log)
+}
+
+fn root_after_configured(config: &Config) -> bool {
+    config
+        .after
+        .as_ref()
+        .and_then(|b| b.hooks.as_ref())
+        .is_some_and(|h| !h.is_empty())
 }
 
 /// Whether the run has an after hook to fire: a root one, or one of a crate
@@ -162,7 +182,7 @@ fn after_lanes_configured(ctx: &Context, config: &Config, only: Option<&[String]
         b.and_then(|b| b.hooks.as_ref())
             .is_some_and(|h| !h.is_empty())
     };
-    has(config.after.as_ref())
+    root_after_configured(config)
         || config
             .selected_crates(&ctx.options.selected_crates)
             .into_iter()

@@ -6520,6 +6520,18 @@ fn the_test_os_env_reader_reads_each_spelling_as_a_shell_would() {
             "{line}:\n{out}"
         );
     }
+
+    // A file saved with CRLF endings is refused on its first setting, and the
+    // carriage return a terminal would print invisibly is shown as \r.
+    let (code, out) = read_test_os_env("# first\r\nTEST_OS_A=mbp\r\n", &[], &["TEST_OS_A"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains(
+            "line 2 cannot be read (it is in none of the accepted forms): TEST_OS_A=mbp\\r\n"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains('\r'), "{out:?}");
 }
 
 /// A configured host that does not answer never ran its suite, so the gate
@@ -6568,46 +6580,82 @@ fn the_test_os_gate_reports_an_unreachable_configured_host_as_not_run() {
     }
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let mut cmd = bash();
-    cmd.arg(scripts.join("test-os.sh"))
-        .current_dir(&repo)
-        .env("HOME", &home)
-        .env(
-            "PATH",
-            format!(
-                "{}:{}",
-                stubs.display(),
-                std::env::var("PATH").unwrap_or_default()
-            ),
-        );
-    for (key, _) in std::env::vars() {
-        if key.starts_with("TEST_OS_") {
-            cmd.env_remove(key);
+    let run_gate = |env: &[(&str, &str)]| {
+        let mut cmd = bash();
+        cmd.arg(scripts.join("test-os.sh"))
+            .current_dir(&repo)
+            .env("HOME", &home)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    stubs.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            );
+        for (key, _) in std::env::vars() {
+            if key.starts_with("TEST_OS_") {
+                cmd.env_remove(key);
+            }
         }
-    }
-    let out = cmd.output().expect("running test-os.sh");
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    assert_eq!(out.status.code(), Some(1), "{text}");
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
+        let out = cmd.output().expect("running test-os.sh");
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        (out.status.code(), text)
+    };
+    let replaced_note = |var: &str, host: &str| {
+        format!(
+            ".claude/test-os.env sets {var} on a line that replaces the environment's value, so {var}= on the command line is not taken; write that line as : \"${{{var}={host}}}\" to let the command line decide"
+        )
+    };
+    let (code, text) = run_gate(&[]);
+    assert_eq!(code, Some(1), "{text}");
     for needle in [
         "NOT RUN windows (winbox unreachable)",
         "NOT RUN macos (macbox unreachable)",
         "local      PASS",
         "windows    NOT-RUN(unreachable)",
         "macos      NOT-RUN(unreachable)",
-        "macos is configured (macbox) but did not answer, so its suite did not run; leave TEST_OS_MACOS_HOST empty to run without it",
+        "macos is configured (macbox) but did not answer, so its suite did not run; to run without it: TEST_OS_MACOS_HOST= task test:os",
+        &replaced_note("TEST_OS_MACOS_HOST", "macbox"),
+        &replaced_note("TEST_OS_WINDOWS_HOST", "winbox"),
         "GATE INCOMPLETE (1 leg passed, not run: windows macos)",
     ] {
         assert!(text.contains(needle), "{needle}:\n{text}");
     }
     assert!(!text.contains("GATE PASS"), "{text}");
+
+    // A host set with the `:` default form gives way to the command line, so
+    // the advice is the command alone, and following it drops the leg.
+    std::fs::write(
+        repo.join(".claude/test-os.env"),
+        ": \"${TEST_OS_MACOS_HOST=macbox}\"\n",
+    )
+    .unwrap();
+    let (code, text) = run_gate(&[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("to run without it: TEST_OS_MACOS_HOST= task test:os"),
+        "{text}"
+    );
+    assert!(!text.contains("replaces the environment's value"), "{text}");
+    let (code, text) = run_gate(&[("TEST_OS_MACOS_HOST", "")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("SKIP macos (no host configured)"), "{text}");
+    assert!(text.contains("GATE PASS (1 leg passed)"), "{text}");
 }
 
 /// Runs `audit-deps-ignores.sh` on a root holding `config` as
 /// `.cargo/audit.toml` (none when `None`), with a `cargo` stand-in that
-/// prints `report` and exits `rc`. The stand-in fails the run unless it is
-/// handed the root's lockfile and runs where no `.cargo/audit.toml` is read,
-/// so the report it stands for names the ignored advisories too.
+/// prints `report` and exits `rc`. The run's cargo home holds an
+/// `audit.toml` of its own, as a developer's `~/.cargo` can. The stand-in
+/// fails the run unless it is handed the root's lockfile and runs in a
+/// directory whose `.cargo/audit.toml` is empty (cargo-audit reads that file
+/// in place of the cargo home's), so the report it stands for names the
+/// ignored advisories too.
 fn run_deps_ignores(config: Option<&str>, report: &str, rc: i32) -> (i32, String) {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("root");
@@ -6616,14 +6664,22 @@ fn run_deps_ignores(config: Option<&str>, report: &str, rc: i32) -> (i32, String
     if let Some(config) = config {
         std::fs::write(root.join(".cargo/audit.toml"), config).unwrap();
     }
+    let cargo_home = tmp.path().join("cargo-home");
+    std::fs::create_dir_all(&cargo_home).unwrap();
+    std::fs::write(
+        cargo_home.join("audit.toml"),
+        "[advisories]\nignore = [\"RUSTSEC-2026-0194\"]\n",
+    )
+    .unwrap();
     let stubs = tmp.path().join("stubs");
     std::fs::create_dir_all(&stubs).unwrap();
     std::fs::write(tmp.path().join("report.json"), report).unwrap();
     let lock = root.join("Cargo.lock");
     let cargo = format!(
         "#!/bin/sh\n\
-         [ \"$1 $2 $3 $4\" = 'audit --json --file {lock}' ] || {{ echo \"unexpected args: $*\" >&2; exit 9; }}\n\
-         [ -e .cargo/audit.toml ] && {{ echo 'ran beside an audit.toml' >&2; exit 9; }}\n\
+         [ \"$*\" = 'audit --json --file {lock}' ] || {{ echo \"unexpected args: $*\" >&2; exit 9; }}\n\
+         [ -f .cargo/audit.toml ] || {{ echo 'ran where the cargo home audit.toml is read' >&2; exit 9; }}\n\
+         [ -s .cargo/audit.toml ] && {{ echo 'ran beside an audit.toml that is not empty' >&2; exit 9; }}\n\
          cat '{report}'\n\
          exit {rc}\n",
         lock = lock.display(),
@@ -6638,7 +6694,25 @@ fn run_deps_ignores(config: Option<&str>, report: &str, rc: i32) -> (i32, String
         std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
     }
-    run_audit_with_path("audit-deps-ignores.sh", &root, Some(&stubs))
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/scripts/audit-deps-ignores.sh");
+    let out = bash()
+        .arg(&script)
+        .arg(&root)
+        .env("CARGO_HOME", &cargo_home)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                stubs.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .output()
+        .expect("running audit-deps-ignores.sh");
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    (out.status.code().unwrap_or(-1), text)
 }
 
 /// An advisory ignore outlives its reason once the lockfile moves past the
@@ -6738,5 +6812,34 @@ fn the_cargo_audit_job_and_task_run_the_stale_ignore_check() {
     assert!(
         task.contains("- cargo audit\n      - bash .claude/scripts/audit-deps-ignores.sh"),
         "{task}"
+    );
+}
+
+/// `task check:determinism` runs on a Windows host too: it copies
+/// `anodizer.exe` there (`{{exeExt}}`), runs the copy through the literal
+/// `./.det-bin/anodizer`, which go-task's shell finds through PATHEXT, and
+/// reads jq's answers with `-j`, since jq on Windows ends a line with CRLF
+/// and `$(…)` keeps the `\r`.
+#[test]
+fn the_determinism_task_runs_its_copied_binary_on_every_host() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let taskfile = std::fs::read_to_string(repo.join("Taskfile.yml")).expect("Taskfile.yml");
+    let task = taskfile_block(&taskfile, "check:determinism");
+    assert!(
+        task.contains("/release/anodizer{{exeExt}}\"") && task.contains("cp \"$bin\" .det-bin/"),
+        "{task}"
+    );
+    assert!(
+        task.contains("./.det-bin/anodizer check determinism"),
+        "{task}"
+    );
+    assert!(
+        task.contains("./.det-bin/anodizer targets --json"),
+        "{task}"
+    );
+    assert_eq!(task.matches("jq -j").count(), 2, "{task}");
+    assert!(
+        !task.contains("jq -r"),
+        "a jq -r answer keeps a CRLF on Windows:\n{task}"
     );
 }

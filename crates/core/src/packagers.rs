@@ -40,7 +40,9 @@ pub struct MakeselfConfig {
     pub maintainer: Option<String>,
     /// Keywords for LSM metadata.
     pub keywords: Option<Vec<String>>,
-    /// Homepage URL for LSM metadata.
+    /// Homepage URL for LSM metadata (default: the project homepage,
+    /// `metadata.homepage`, else the crate's Cargo.toml `homepage`,
+    /// `documentation` or `repository`).
     pub homepage: Option<String>,
     /// License for LSM metadata.
     pub license: Option<String>,
@@ -198,7 +200,10 @@ pub struct InstallScriptConfig {
     pub name: Option<String>,
     /// One-line description rendered into the script's header banner.
     pub description: Option<String>,
-    /// Project homepage URL rendered into the script's header banner.
+    /// Project homepage URL rendered into the script's header banner
+    /// (default: the release owner crate's project homepage,
+    /// `metadata.homepage`, else its Cargo.toml `homepage`, `documentation`
+    /// or `repository`).
     pub homepage: Option<String>,
     /// Skip this config. Accepts bool or template string.
     /// Accepts the legacy `disable:` spelling via serde alias for back-compat

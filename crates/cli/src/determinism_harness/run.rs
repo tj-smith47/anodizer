@@ -253,10 +253,14 @@ impl Harness {
             let _ = std::fs::remove_dir_all(&worktree_path);
             let worktree = Worktree::add(&self.repo_root, &worktree_path, &self.commit)
                 .with_context(|| format!("creating worktree for determinism run {}", run_idx))?;
+            let env =
+                self.build_isolated_env(&worktree, &shared_cargo_home, signing_keys.as_ref())?;
+            let forwarded_toolchain = env.get("RUSTUP_TOOLCHAIN").map(String::as_str);
             copy_toolchain_files(
                 &self.repo_root,
                 worktree.path(),
                 &toolchain_files,
+                forwarded_toolchain,
                 (run_idx == 0).then_some(&log),
             )?;
             if run_idx == 0 {
@@ -275,11 +279,9 @@ impl Harness {
                         .context("prefetching dependencies for the determinism harness")?;
                 }
             }
-            let env =
-                self.build_isolated_env(&worktree, &shared_cargo_home, signing_keys.as_ref())?;
             if run_idx == 0 {
                 log.verbose(&toolchain_line(
-                    env.get("RUSTUP_TOOLCHAIN").map(String::as_str),
+                    forwarded_toolchain,
                     std::env::var("RUSTUP_TOOLCHAIN_SOURCE").ok().as_deref(),
                 ));
             }
@@ -717,11 +719,12 @@ impl Harness {
 /// `repo_root`) to the same place in `worktree`, so a rebuild selects the
 /// compiler the checkout selects. A file the worktree already holds (one the
 /// rebuilt commit tracks) is left as the commit has it. With `log`, each copy
-/// is named.
+/// is named, by [`toolchain_copy_line`].
 pub(super) fn copy_toolchain_files(
     repo_root: &Path,
     worktree: &Path,
     files: &[PathBuf],
+    forwarded_toolchain: Option<&str>,
     log: Option<&StageLogger>,
 ) -> Result<()> {
     for rel in files {
@@ -744,13 +747,25 @@ pub(super) fn copy_toolchain_files(
             )
         })?;
         if let Some(log) = log {
-            log.status(&format!(
-                "copied {} into the rebuild worktree: git does not track it, and it selects the toolchain",
-                anodizer_core::path_util::display_path(rel)
-            ));
+            log.status(&toolchain_copy_line(rel, forwarded_toolchain));
         }
     }
     Ok(())
+}
+
+/// The line naming one copied toolchain file. A forwarded
+/// `RUSTUP_TOOLCHAIN` overrides the file, so the line says so instead of
+/// claiming the file selects the toolchain.
+pub(super) fn toolchain_copy_line(rel: &Path, forwarded_toolchain: Option<&str>) -> String {
+    let shown = anodizer_core::path_util::display_path(rel);
+    match forwarded_toolchain {
+        None => format!(
+            "copied {shown} into the rebuild worktree: git does not track it, and it selects the toolchain"
+        ),
+        Some(toolchain) => format!(
+            "copied {shown} into the rebuild worktree: git does not track it; RUSTUP_TOOLCHAIN={toolchain} is forwarded to every rebuild and overrides it"
+        ),
+    }
 }
 
 /// The verbose line naming the toolchain every rebuild compiles with.

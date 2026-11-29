@@ -56,7 +56,7 @@ install_scripts:
     install_dir: /usr/local/bin  # optional; install directory
     name: myapp                  # optional; header-banner name (default: project name)
     description: "My tool"        # optional; header-banner description
-    homepage: https://myapp.dev  # optional; header-banner homepage
+    homepage: https://myapp.dev  # optional; header-banner homepage (default: the project homepage)
     skip: false                  # optional; bool or template string
 ```
 
@@ -73,6 +73,7 @@ you require none of it:
 | `base_url` | the GitHub host `github_urls` names (`github_urls.download`, else the host of `github_urls.api`), else `https://github.com`; the API base is derived as `<base_url>/api/v3` for GHE |
 | `verify_checksum` | `true` |
 | `install_dir` | `/usr/local/bin` (falls back to `$HOME/.local/bin` at run time) |
+| `homepage` | `metadata.homepage`, else the release owner crate's Cargo.toml `homepage`, `documentation`, then `repository` |
 | asset names | derived from the configured targets, version-templated |
 | checksums filename | the flagship crate's checksum `name_template`, version-templated |
 | tag prefix | the flagship crate's `tag_template` (`v{{ Version }}` → `v`) |

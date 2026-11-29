@@ -228,6 +228,42 @@ pub fn after_lanes_held(ctx: &Context, only: Option<&[String]>) -> Option<AfterL
     (!ctx.options.publisher_allowlist.is_empty()).then_some(AfterLanesHeld::PublishersLeg)
 }
 
+/// The skip line of a run that fires the after lanes of the crates it
+/// carries and leaves the root lane to the run that publishes the GitHub
+/// release of another crate under the same tag.
+pub const ROOT_AFTER_LANE_HELD: &str = "skipped root after hooks — another crate under this tag has a GitHub release; the run that publishes it fires them";
+
+/// Whether a release run that fires its crates' after lanes
+/// ([`after_lanes_held`] is `None`) leaves the root `after:` lane to
+/// another run: no crate it carries (the selection, narrowed to `only`) has
+/// a GitHub release its config keeps, and a crate it does not carry, under
+/// the same tag, has one. `release --crate a` and `release --crate b` of a
+/// lockstep workspace where only `b` has a `release:` block are two runs of
+/// one release; the root lane fires once, on `b`'s run, and each crate's
+/// lane on the run that carries it. Crates under different tag families
+/// are separate releases, so a crate's run there keeps its root lane.
+pub fn root_after_lane_held(ctx: &Context, only: Option<&[String]>) -> bool {
+    let carried: Vec<&crate::config::CrateConfig> = ctx
+        .config
+        .selected_crates(&ctx.options.selected_crates)
+        .into_iter()
+        .filter(|c| only.is_none_or(|names| names.iter().any(|n| n == &c.name)))
+        .collect();
+    let keeps_release = |c: &crate::config::CrateConfig| {
+        c.release.is_some() && !matches!(release_turned_off_by_config(ctx, &c.name), Ok(Some(_)))
+    };
+    if carried.is_empty() || carried.iter().any(|c| keeps_release(c)) {
+        return false;
+    }
+    ctx.config.repository_universe().into_iter().any(|other| {
+        !carried.iter().any(|c| c.name == other.name)
+            && keeps_release(other)
+            && carried
+                .iter()
+                .any(|c| c.tag_family_template() == other.tag_family_template())
+    })
+}
+
 /// Whether this run releases `crate_name`, the one answer every step after
 /// the tag asks (the announce render check and stage, the root hooks, the
 /// release targets): the crate is not in the release

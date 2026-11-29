@@ -17,10 +17,11 @@ pub struct ChocolateyConfig {
     pub ids: Option<Vec<String>>,
     /// Unified project repo config (owner/name). Used to derive
     /// `<projectUrl>` (the Chocolatey gallery link) and download URLs.
-    /// `<projectUrl>` resolves through `project_url:` (if set) → the
-    /// project homepage (`metadata.homepage`, else the crate's Cargo.toml
-    /// `homepage`, `documentation` or `repository`) → derived
-    /// `https://github.com/{repository.owner}/{repository.name}`.
+    /// `<projectUrl>` resolves through `project_url:` (if set) → derived
+    /// `https://github.com/{repository.owner}/{repository.name}`. It does
+    /// not read the project homepage: a re-run of an approved version
+    /// compares the package's hash with the feed's, so a changed
+    /// `<projectUrl>` would report that version diverged.
     pub repository: Option<RepositoryConfig>,
     /// URL shown as the package source in the Chocolatey gallery.
     pub package_source_url: Option<String>,
@@ -30,8 +31,7 @@ pub struct ChocolateyConfig {
     pub title: Option<String>,
     /// Package authors displayed in the Chocolatey gallery.
     pub authors: Option<String>,
-    /// Project homepage URL (default: the project homepage, else the
-    /// repository page).
+    /// Project homepage URL (default: the repository page).
     pub project_url: Option<String>,
     /// Custom URL template for download URLs (overrides release URL).
     pub url_template: Option<String>,

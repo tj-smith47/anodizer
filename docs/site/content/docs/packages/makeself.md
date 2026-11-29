@@ -30,7 +30,7 @@ makeselfs:
     description: ""                  # optional; LSM metadata description
     maintainer: ""                   # optional; LSM metadata maintainer
     keywords: []                     # optional; LSM metadata keywords
-    homepage: ""                     # optional; LSM metadata homepage URL
+    homepage: ""                     # optional; LSM metadata homepage URL (default: the project homepage)
     license: ""                      # optional; LSM metadata license
     compression: ""                  # optional; gzip | bzip2 | xz | lzo | compress | none
     extra_args: []                   # optional; extra makeself CLI arguments
@@ -66,7 +66,7 @@ Not applicable — this is a local packaging stage and publishes nothing.
 | `description` | string | none | LSM metadata description |
 | `maintainer` | string | none | LSM metadata maintainer |
 | `keywords` | list | none | LSM metadata keywords |
-| `homepage` | string | none | LSM metadata homepage URL |
+| `homepage` | string | `metadata.homepage`, else the crate's Cargo.toml `homepage`, `documentation`, then `repository` | LSM metadata homepage URL, written as `Primary-site` |
 | `license` | string | none | LSM metadata license |
 | `compression` | string | makeself default | Compression: `gzip`, `bzip2`, `xz`, `lzo`, `compress`, or `none` |
 | `extra_args` | list | none | Extra `makeself` CLI arguments |

@@ -180,7 +180,11 @@ impl Stage for InstallScriptStage {
                 verify_checksum,
                 name: &name,
                 description: cfg.description.as_deref().unwrap_or(""),
-                homepage: cfg.homepage.as_deref().unwrap_or(""),
+                homepage: cfg
+                    .homepage
+                    .as_deref()
+                    .or_else(|| ctx.config.meta_homepage_for(&owner))
+                    .unwrap_or(""),
                 filename: &filename,
                 checksums: &derived.checksums_filename,
                 tag_prefix: &derived.tag_prefix,

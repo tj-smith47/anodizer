@@ -254,7 +254,7 @@ fn run_inside_always_bracket(
     // the run once every artifact the command produces exists (including the
     // `--output` copy). A failed build short-circuits above and reaches only
     // `always:`.
-    helpers::run_after_lanes(ctx, config, None, false, log)?;
+    helpers::run_after_lanes(ctx, config, None, true, false, log)?;
 
     log.status("build complete");
     Ok(())

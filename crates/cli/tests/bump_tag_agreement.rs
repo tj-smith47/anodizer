@@ -633,6 +633,75 @@ fn a_config_below_the_repository_top_reads_only_its_own_directory() {
     }
 }
 
+/// A lockstep workspace whose config sits below the repository top reads
+/// the commits under its own directory: an empty release commit and a
+/// commit outside the directory ask for nothing, a commit to a crate or to
+/// the workspace manifest is read, for `tag` and `bump` alike.
+#[test]
+fn a_lockstep_config_below_the_repository_top_reads_only_its_own_directory() {
+    let tmp = TempDir::new().unwrap();
+    let top = tmp.path();
+    let dir = top.join("sub");
+    let mut yaml = String::from("version: 2\nproject_name: proj\ncrates:\n");
+    for (name, _) in crates_of("lockstep") {
+        std::fs::create_dir_all(dir.join(format!("{name}/src"))).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}/Cargo.toml")),
+            format!("[package]\nname = \"{name}\"\nversion.workspace = true\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(format!("{name}/src/main.rs")), "fn main() {}\n").unwrap();
+        yaml.push_str(&format!(
+            "  - name: {name}\n    path: {name}\n    tag_template: \"v{{{{ Version }}}}\"\n"
+        ));
+    }
+    let manifest = "[workspace]\nmembers = [\"core\", \"app\"]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"0.1.0\"\n";
+    std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+    std::fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
+    git(top, &["init", "-q", "-b", "master"]);
+    git(top, &["add", "-A"]);
+    git(top, &["commit", "-q", "-m", "initial"]);
+    git(top, &["tag", "v0.1.0"]);
+    git(
+        top,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "chore: release #minor",
+        ],
+    );
+    commit_outside(top, "feat: outside the project #minor");
+    agree(
+        &dir,
+        "lockstep",
+        &[],
+        None,
+        "lockstep below the repository top",
+    );
+
+    std::fs::write(dir.join("Cargo.toml"), format!("{manifest}# a\n")).unwrap();
+    git(top, &["add", "-A"]);
+    git(top, &["commit", "-q", "-m", "fix: the workspace manifest"]);
+    agree(
+        &dir,
+        "lockstep",
+        &[],
+        Some("0.1.1"),
+        "lockstep below the repository top, manifest",
+    );
+
+    commit(&dir, "lockstep", "feat: inside a crate");
+    agree(
+        &dir,
+        "lockstep",
+        &[],
+        Some("0.2.0"),
+        "lockstep below the repository top, crate",
+    );
+}
+
 /// `--changelog` over a config with no `changelog:` block, or one with
 /// `skip: true`, warns once in `tag` and `bump --commit`, dry run or not;
 /// with a block, the bump commit carries the changelog in every config mode,

@@ -465,6 +465,20 @@ impl RemoteTags {
             _ => None,
         }
     }
+
+    /// Print [`Self::unreadable_warning`] for a release run: a warning on a
+    /// run that publishes, a verbose line on a snapshot, a dry run or a
+    /// nightly (`rehearsal`), whose output must not change because the
+    /// machine is offline.
+    pub fn report_unreadable(&self, log: &crate::log::StageLogger, rehearsal: bool) {
+        if let Some(warning) = self.unreadable_warning() {
+            if rehearsal {
+                log.verbose(&warning);
+            } else {
+                log.warn(&warning);
+            }
+        }
+    }
 }
 
 /// One tag of a family, with its version and where it is held.

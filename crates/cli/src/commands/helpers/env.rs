@@ -315,7 +315,7 @@ pub fn setup_env(
         && !ctx.options.publish_only
     {
         let mut needs_token = false;
-        for c in config.crate_universe() {
+        for c in config.selected_crates(&ctx.options.selected_crates) {
             if c.release.is_some()
                 && anodizer_core::crate_scope::release_skipped_by_config(ctx, &c.name)?.is_none()
             {

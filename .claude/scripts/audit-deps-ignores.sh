@@ -5,9 +5,9 @@
 # An ignore outlives its reason once the lockfile moves past the advisory: it
 # hides nothing, and it would hide the same advisory again if a later update
 # took the crate back into the affected range. cargo-audit is run on the
-# lockfile from a directory with no `.cargo/audit.toml`, so it reports every
-# advisory that matches, the ignored ones included; an ignored id it does not
-# report is stale.
+# lockfile from a directory whose `.cargo/audit.toml` is empty, so it reports
+# every advisory that matches, the ignored ones included; an ignored id it
+# does not report is stale.
 #
 # Exit codes: 0 every ignore matches, 1 a stale ignore, 2 the check did not
 # run (no cargo-audit, yq or jq; an unreadable config; cargo-audit failed).
@@ -49,6 +49,12 @@ fi
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
+# cargo-audit reads the cargo home's `audit.toml` when the directory it runs
+# in has none, and its ignores would hide an advisory and report a live ignore
+# as stale. An empty config in the run's directory is read in its place.
+audit_config="$scratch/.cargo/audit.toml"
+mkdir "${audit_config%/*}"
+: >"$audit_config"
 if ! report=$(cd "$scratch" && cargo audit --json --file "$LOCK" 2>"$scratch/stderr"); then
     # cargo-audit exits 1 when it finds a vulnerability, and still prints the
     # report; anything else is a run that did not finish.

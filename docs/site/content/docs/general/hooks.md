@@ -419,6 +419,18 @@ the run has a GitHub release that any run would publish (no `release:`
 block, a `release.skip` that is true, or a workspace whose `skip:` lists
 `release` or `github-release`), that is the run without `--publishers`.
 
+Crates under one tag (a lockstep workspace, a `workspaces:` group) released
+in separate `--crate` runs are one release. When only `b` has a GitHub
+release, `release --crate a` fires `a`'s `after` lane and leaves the root
+lane to `release --crate b`, which fires `b`'s lane and the root's:
+
+```
+skipped root after hooks — another crate under this tag has a GitHub release; the run that publishes it fires them
+```
+
+Crates on their own tag families are separate releases, so each crate's run
+fires the root lane.
+
 The `after` lanes fire on the leg that publishes the GitHub release. In a release split across legs, that is before any publisher a later leg runs: anodizer's own release workflow fires them on its publish job, before the job that publishes to npm, PyPI and crates.io.
 
 So a release split across CI jobs fires each `after` lane once. A custom publisher, a milestone close or

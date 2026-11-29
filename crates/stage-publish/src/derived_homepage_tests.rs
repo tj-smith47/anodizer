@@ -208,8 +208,8 @@ fn a_documentation_url_is_the_homepage_of_every_manifest_in_every_config_mode() 
                 .unwrap_or_else(|e| panic!("{at} chocolatey: {e:#}"))
                 .unwrap();
             assert!(
-                nuspec.contains(&format!("<projectUrl>{DOCS}</projectUrl>")),
-                "{at} chocolatey:\n{nuspec}"
+                nuspec.contains("<projectUrl>https://github.com/o/demo</projectUrl>"),
+                "{at} chocolatey keeps the repository page:\n{nuspec}"
             );
 
             let krew = crate::krew::render_krew_manifest_for_crate(&scope, name, log)
@@ -238,6 +238,7 @@ fn chocolatey_project_url(
     mode: &str,
     cargo_toml: &str,
     metadata_homepage: Option<&str>,
+    project_url: Option<&str>,
 ) -> Vec<String> {
     let repo = two_family_repo();
     anodizer_core::test_helpers::cargo_fixture::write_manifest(
@@ -245,7 +246,12 @@ fn chocolatey_project_url(
         cargo_toml,
     );
     let log = test_logger();
-    let mut config = scope_mode_config(mode, publishers);
+    let mut config = scope_mode_config(mode, |c| {
+        publishers(c);
+        if let Some(choco) = c.publish.as_mut().and_then(|p| p.chocolatey.as_mut()) {
+            choco.project_url = project_url.map(str::to_string);
+        }
+    });
     if let Some(home) = metadata_homepage {
         config.metadata = Some(anodizer_core::config::MetadataConfig {
             homepage: Some(home.to_string()),
@@ -281,20 +287,30 @@ fn chocolatey_project_url(
 }
 
 #[test]
-fn the_chocolatey_project_url_reads_the_homepage_then_the_repository_page_in_every_config_mode() {
+fn the_chocolatey_project_url_reads_project_url_then_the_repository_page_in_every_config_mode() {
     let with_urls = format!(
-        "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n\
+        "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nhomepage = \"https://cargo.example/\"\n\
          documentation = \"{DOCS}\"\nrepository = \"{REPOSITORY}\"\n"
     );
     let bare = "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n";
     for mode in SCOPE_MODES {
-        for url in chocolatey_project_url(mode, &with_urls, Some("https://home.example/")) {
+        for url in chocolatey_project_url(
+            mode,
+            &with_urls,
+            Some("https://home.example/"),
+            Some("https://choco.example/"),
+        ) {
+            assert_eq!(url, "https://choco.example/", "{mode}: project_url wins");
+        }
+        // A homepage from metadata or Cargo.toml does not reach <projectUrl>,
+        // so the bytes v0.30.0 pushed for an approved version stay the same.
+        for url in chocolatey_project_url(mode, &with_urls, Some("https://home.example/"), None) {
             assert_eq!(
-                url, "https://home.example/",
-                "{mode}: metadata.homepage wins"
+                url, "https://github.com/o/demo",
+                "{mode}: the homepage is not read"
             );
         }
-        for url in chocolatey_project_url(mode, bare, None) {
+        for url in chocolatey_project_url(mode, bare, None, None) {
             assert_eq!(
                 url, "https://github.com/o/demo",
                 "{mode}: the repository page"
