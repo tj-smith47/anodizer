@@ -38,19 +38,45 @@ pub(crate) fn resolve_changelog_enabled(
     opt_in: bool,
     log: &anodizer_core::log::StageLogger,
 ) -> bool {
-    if !opt_in {
-        return false;
-    }
-    let Some(cl) = config.and_then(|c| c.changelog.as_ref()) else {
-        log.warn(CHANGELOG_WITHOUT_BLOCK);
-        return false;
-    };
-    match cl.skip.as_ref() {
-        Some(skip) if !skip.is_template() && skip.as_bool() => {
-            log.warn(CHANGELOG_SKIPPED);
-            false
+    let flag = ChangelogFlag::of(config, opt_in);
+    flag.warn(log);
+    flag.enabled
+}
+
+/// Whether `--changelog` renders, and the warning it prints when the flag
+/// was given and renders nothing. `tag` prints the warning only on a run
+/// that cuts a tag, where `bump` prints it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChangelogFlag {
+    pub enabled: bool,
+    pub warning: Option<&'static str>,
+}
+
+impl ChangelogFlag {
+    pub(crate) fn of(config: Option<&Config>, opt_in: bool) -> Self {
+        let off = |warning| Self {
+            enabled: false,
+            warning,
+        };
+        if !opt_in {
+            return off(None);
         }
-        _ => true,
+        let Some(cl) = config.and_then(|c| c.changelog.as_ref()) else {
+            return off(Some(CHANGELOG_WITHOUT_BLOCK));
+        };
+        match cl.skip.as_ref() {
+            Some(skip) if !skip.is_template() && skip.as_bool() => off(Some(CHANGELOG_SKIPPED)),
+            _ => Self {
+                enabled: true,
+                warning: None,
+            },
+        }
+    }
+
+    pub(crate) fn warn(&self, log: &anodizer_core::log::StageLogger) {
+        if let Some(w) = self.warning {
+            log.warn(w);
+        }
     }
 }
 

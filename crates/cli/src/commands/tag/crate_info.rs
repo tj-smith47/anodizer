@@ -56,29 +56,32 @@ pub(crate) fn tag_base_version(cfg: &ResolvedConfig, tag: &str) -> Result<git::S
 /// Find the previous tag for version derivation, among the tags of the
 /// repository at `root`.
 ///
-/// When `remote_tags` is `Some` (an `origin`-style remote exists and its tag
-/// list was fetched), local candidates absent from the remote are dropped:
-/// a tag deleted on the remote (the documented re-cut recipe) must not count
-/// as "previous" just because a clone still holds it. Remote-only tags are
-/// not added — commit-range scans against them could not resolve locally.
+/// When the remote was listed, its names decide: a tag only this clone holds
+/// (withdrawn on the remote for a re-cut, or never pushed) does not count.
+/// A tag of the family only the remote holds is fetched first when this
+/// clone holds its commit ([`bring_in_remote_only_tags`]), so the commit
+/// window and the changelog read it as they read any other tag.
 pub(crate) fn find_previous_tag(
     root: &Path,
     cfg: &ResolvedConfig,
     git_config: Option<&GitConfig>,
-    remote_tags: Option<&std::collections::HashSet<String>>,
+    remote: &git::RemoteTags,
 ) -> Result<Option<String>> {
+    let skip_prereleases = git_config
+        .and_then(|gc| gc.tag_sort.as_deref())
+        .unwrap_or("-version:refname")
+        == "smartsemver"
+        && !cfg.prerelease;
+    bring_in_remote_only_tags(root, cfg, git_config, remote, skip_prereleases)?;
     let mut tags = match cfg.tag_context.as_str() {
         "branch" => git::get_branch_semver_tags_in(root, &cfg.tag_prefix, git_config, None)?,
         _ => git::get_all_semver_tags_in(root, &cfg.tag_prefix, git_config, None)?,
     };
-    if let Some(remote) = remote_tags {
-        tags.retain(|t| remote.contains(t));
+    if let Some(names) = remote.names() {
+        tags.retain(|t| names.contains(t));
     }
 
-    let tag_sort = git_config
-        .and_then(|gc| gc.tag_sort.as_deref())
-        .unwrap_or("-version:refname");
-    if tag_sort == "smartsemver" && !cfg.prerelease {
+    if skip_prereleases {
         // When targeting a non-prerelease version, skip prerelease candidates
         // so the changelog base points at the previous stable release rather
         // than an intervening beta or RC.
@@ -93,6 +96,64 @@ pub(crate) fn find_previous_tag(
     }
 
     Ok(tags.into_iter().next())
+}
+
+/// Fetch the remote's newest tag of `cfg`'s family when this clone lacks it
+/// and holds its commit. When the clone holds neither, the run stops: a bump
+/// from an older tag would plan a version the remote already holds, and a
+/// bump from no tag would read as a first release. A tag on another branch
+/// does not count under `tag_context: branch`, and its commit, not being
+/// behind HEAD, is no reason to stop.
+fn bring_in_remote_only_tags(
+    root: &Path,
+    cfg: &ResolvedConfig,
+    git_config: Option<&GitConfig>,
+    remote: &git::RemoteTags,
+    skip_prereleases: bool,
+) -> Result<()> {
+    let Some(names) = remote.names() else {
+        return Ok(());
+    };
+    let local: std::collections::HashSet<String> =
+        git::get_all_semver_tags_in(root, &cfg.tag_prefix, git_config, None)?
+            .into_iter()
+            .collect();
+    let candidates = git::semver_tags_among(
+        names.iter().map(String::as_str),
+        &cfg.tag_prefix,
+        git_config,
+        None,
+    )?;
+    for tag in candidates {
+        if skip_prereleases && tag_version(cfg, &tag).is_some_and(|v| v.is_prerelease()) {
+            continue;
+        }
+        if local.contains(&tag) {
+            return Ok(());
+        }
+        let Some((remote_name, commit)) = remote.commit_of(&tag) else {
+            continue;
+        };
+        if git::holds_commit_in(root, commit) {
+            git::fetch_tag_in(root, remote_name, &tag).map_err(|e| {
+                refusal!("could not fetch tag {tag} from the remote '{remote_name}': {e:#}")
+            })?;
+            // Under `tag_context: branch` the fetched tag may sit on another
+            // branch, so the next one down is still a candidate.
+            if cfg.tag_context != "branch" {
+                return Ok(());
+            }
+            continue;
+        }
+        if cfg.tag_context != "branch" {
+            refuse!(
+                "the remote '{remote_name}' holds tag {tag}, whose commit this clone has not \
+                 fetched, so the next version cannot be planned from it; fetch the tags \
+                 (git fetch --tags {remote_name}), then run again"
+            );
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn branch_matches(branch: &str, patterns: &[String]) -> bool {

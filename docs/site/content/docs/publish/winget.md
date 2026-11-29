@@ -489,6 +489,14 @@ You cannot mix archive and portable binary artifacts in the same manifest. Anodi
 
 ## Existing PR behavior
 
+A version whose pull request winget-pkgs already merged counts as published.
+When no pull request for the version is open, anodizer searches the upstream
+for a merged pull request carrying the title it would open
+(`New version: <PackageIdentifier> <version>` by default). A match makes the
+reconcile report the version published, and a run that reaches the publisher
+pushes no branch and opens nothing. A pull request closed without being merged
+does not count, so the version is submitted again.
+
 When `gh pr create` reports that a PR for the same head branch already exists,
 Anodizer's default is to **skip and emit a warning**:
 

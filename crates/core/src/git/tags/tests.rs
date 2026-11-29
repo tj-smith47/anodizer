@@ -732,7 +732,15 @@ mod family_tag_version_tests {
             )
         );
         assert!(RemoteTags::NoRemote.unreadable_warning().is_none());
-        assert!(RemoteTags::Listed(remote).unreadable_warning().is_none());
+        assert!(
+            RemoteTags::Listed {
+                remote: "origin".into(),
+                names: remote,
+                commits: Default::default(),
+            }
+            .unreadable_warning()
+            .is_none()
+        );
     }
 
     /// `anodizer tag`'s base listing and the latest-tag search break a SemVer
@@ -1423,7 +1431,11 @@ mod remote_listing {
         );
         assert_eq!(
             RemoteTags::read(work.path(), "origin"),
-            RemoteTags::Listed(Default::default()),
+            RemoteTags::Listed {
+                remote: "origin".into(),
+                names: Default::default(),
+                commits: Default::default()
+            },
             "a remote pointed at another repository is listed again"
         );
     }

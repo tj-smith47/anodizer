@@ -299,6 +299,39 @@ pub(crate) fn query_open_version_pr(
     )
 }
 
+/// Query the GitHub search API for a MERGED pull request whose title is
+/// exactly `query.expect_title`: the submitter's own PR for this version
+/// already put the manifest on the upstream's default branch, so a re-run
+/// rendering different bytes (a homepage derived another way) must not open
+/// a second PR for a version the index already holds. A query with no exact
+/// title finds nothing, since a word-level hit could be another package's PR.
+pub(crate) fn query_merged_version_pr(
+    query: &OpenPrQuery<'_>,
+    token: Option<&str>,
+    policy: &RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    log: &StageLogger,
+) -> Result<OpenPrLookup> {
+    if query.expect_title.is_none() {
+        return Ok(OpenPrLookup::NotFound);
+    }
+    let q = format!(
+        "repo:{}/{} is:pr is:merged {} {} in:title",
+        query.upstream_owner, query.upstream_repo, query.package, query.version
+    );
+    let encoded = anodizer_core::url::percent_encode_unreserved(&q);
+    let url = format!("{}/search/issues?q={}&per_page=30", query.api_base, encoded);
+    query_open_version_pr_at(
+        query.publisher,
+        query.expect_title,
+        &url,
+        token,
+        policy,
+        deadline,
+        log,
+    )
+}
+
 /// Variant of [`query_open_version_pr`] that takes a pre-built URL. Sole call
 /// site for the HTTP+parse plumbing — exposed so tests can substitute a local
 /// mock-server URL while still exercising the retry / parse pipeline

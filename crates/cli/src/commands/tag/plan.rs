@@ -13,6 +13,35 @@ pub(crate) struct TagPlan {
     /// crate name. Every crate in a lockstep or single-crate repository;
     /// only the crates of a changed group in a per-crate one.
     pub crate_versions: HashMap<String, String>,
+    /// How the version was chosen, printed as `part=`.
+    pub chosen: Chosen,
+}
+
+/// How a cut's version was chosen, the `part=` value `tag` prints and the
+/// part `bump` previews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Chosen {
+    /// The previous tag bumped by this level.
+    Bump(BumpKind),
+    /// The family's first tag.
+    Initial,
+    /// An explicit `--version`, or a custom tag.
+    Custom,
+    /// A manifest version ahead of the tag the bump would cut.
+    Manifest,
+}
+
+impl Chosen {
+    /// The `part=` value: `major`, `minor`, `patch`, `initial`, `custom` or
+    /// `manifest`.
+    pub(crate) fn part(self) -> String {
+        match self {
+            Chosen::Bump(kind) => kind.to_string(),
+            Chosen::Initial => "initial".to_string(),
+            Chosen::Custom => "custom".to_string(),
+            Chosen::Manifest => "manifest".to_string(),
+        }
+    }
 }
 
 /// What the derivation reads once the caller has resolved the previous tag
@@ -73,6 +102,11 @@ pub(crate) fn planned_version(
     };
 
     let mut new_version = suffixed(cfg, new_major, new_minor, new_patch);
+    let mut chosen = if prev_tag.is_some() {
+        Chosen::Bump(bump)
+    } else {
+        Chosen::Initial
+    };
 
     // A manifest version already higher than the tag-derived one wins, so
     // autotag never downgrades a manual bump. Computed even under `--version`
@@ -87,9 +121,13 @@ pub(crate) fn planned_version(
             ));
         }
         new_version = cargo_ver;
+        if prev_tag.is_some() {
+            chosen = Chosen::Manifest;
+        }
     }
 
     if let Some(pinned) = version_override {
+        chosen = Chosen::Custom;
         if pinned != new_version {
             log.warn(&format!(
                 "--version {} overrides the derived version {} (autotag + Cargo.toml-ahead guard bypassed)",
@@ -104,6 +142,7 @@ pub(crate) fn planned_version(
         new_version,
         old_tag: old_tag_str.to_string(),
         crate_versions: HashMap::new(),
+        chosen,
     }))
 }
 
@@ -244,7 +283,9 @@ pub(crate) fn plan_next_version(
     };
 
     if let Some(groups) = groups {
-        let PerCrateTags { results, skipped } = compute_per_crate_tags(
+        let PerCrateTags {
+            results, skipped, ..
+        } = compute_per_crate_tags(
             &root,
             &groups,
             &opts,
@@ -252,6 +293,7 @@ pub(crate) fn plan_next_version(
             config.git.as_ref(),
             Some(&config),
             &remote_tags,
+            Spelling::Loop,
             log,
         )?;
         let planned: Vec<(git::SemVer, &str, &GroupTagResult)> = results
@@ -278,6 +320,7 @@ pub(crate) fn plan_next_version(
                 new_version: semver.version_string(),
                 old_tag: group.prev_tag.clone().unwrap_or_default(),
                 crate_versions,
+                chosen: group.chosen,
             }),
             skipped,
         });

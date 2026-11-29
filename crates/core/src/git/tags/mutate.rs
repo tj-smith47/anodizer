@@ -155,6 +155,24 @@ pub fn delete_local_tag_in(cwd: &Path, tag: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether this clone holds the commit `sha` names.
+pub fn holds_commit_in(cwd: &Path, sha: &str) -> bool {
+    git_output_in(cwd, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_ok()
+}
+
+/// Fetch the one tag `tag` from `remote` into this clone, as the remote
+/// holds it (an annotated tag stays annotated), and nothing else.
+pub fn fetch_tag_in(cwd: &Path, remote: &str, tag: &str) -> Result<()> {
+    let refspec = format!("refs/tags/{tag}:refs/tags/{tag}");
+    crate::git::git_output_limited_in(
+        cwd,
+        &["fetch", "--no-tags", remote, &refspec],
+        crate::git::GIT_REMOTE_READ_TIMEOUT,
+        &[],
+    )?;
+    Ok(())
+}
+
 /// Delete a tag on the `origin` remote (`git push origin :refs/tags/<tag>`).
 ///
 /// Idempotent: when the remote tag is already absent, git exits non-zero

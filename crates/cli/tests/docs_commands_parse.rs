@@ -1,8 +1,11 @@
 //! Every `anodizer …` command a docs page quotes is one the CLI accepts: a
 //! `$ anodizer …` line of any fenced block, a bare `anodizer …` line of a
-//! shell block (behind `NAME=value` words too) and an inline code span
-//! starting `anodizer `. A flag renamed or dropped (or a short form the docs
-//! use that does not exist) fails here instead of in a reader's terminal.
+//! shell block (behind `NAME=value` words too), a YAML `run: anodizer …`
+//! line, the `args:` of an anodizer-action step and an inline code span
+//! running `anodizer ` (behind `NAME=value` words too). Clap checks each
+//! flag's value against its parser, so a value the flag does not take fails
+//! too. A flag renamed or dropped (or a short form the docs use that does
+//! not exist) fails here instead of in a reader's terminal.
 
 #![cfg_attr(
     test,
@@ -191,8 +194,42 @@ fn quoted_commands(page: &str) -> Vec<(String, String, Quoted)> {
     for block in fenced_blocks(page) {
         let language = block.info.split_whitespace().next().unwrap_or("");
         let shell = SHELL_LANGUAGES.contains(&language);
+        let yaml = matches!(language, "yaml" | "yml");
+        let mut action_step = false;
         let mut lines = block.body.lines();
         while let Some(line) = lines.next() {
+            if yaml {
+                let item = line.trim_start();
+                if item.starts_with("- ") {
+                    action_step = false;
+                }
+                let key = item.strip_prefix("- ").unwrap_or(item);
+                if key
+                    .strip_prefix("uses:")
+                    .is_some_and(|u| u.contains("anodizer-action"))
+                {
+                    action_step = true;
+                }
+                if let Some(args) = key.strip_prefix("args:").filter(|_| action_step) {
+                    let args = unquoted(args.trim());
+                    if !args.is_empty() && !args.starts_with(['|', '>']) {
+                        found.push((
+                            line.trim().to_string(),
+                            without_expressions(args),
+                            Quoted::Bare,
+                        ));
+                    }
+                    continue;
+                }
+                if let Some((_, args)) = key.strip_prefix("run:").and_then(anodizer_args) {
+                    found.push((
+                        line.trim().to_string(),
+                        without_expressions(first_command(args)),
+                        Quoted::Bare,
+                    ));
+                    continue;
+                }
+            }
             let Some((prompted, args)) = anodizer_args(line) else {
                 continue;
             };
@@ -213,14 +250,14 @@ fn quoted_commands(page: &str) -> Vec<(String, String, Quoted)> {
             }
             found.push((
                 line.trim().to_string(),
-                first_command(&joined).to_string(),
+                without_expressions(first_command(&joined)),
                 Quoted::Bare,
             ));
         }
     }
     for span in inline_code_spans(page) {
         let span = span.trim();
-        if let Some(args) = span.strip_prefix("anodizer ") {
+        if let Some(args) = without_env_prefix(span).strip_prefix("anodizer ") {
             if PROSE_PLACEHOLDERS.iter().any(|(p, _)| *p == span) {
                 continue;
             }
@@ -232,6 +269,32 @@ fn quoted_commands(page: &str) -> Vec<(String, String, Quoted)> {
         }
     }
     found
+}
+
+/// A YAML scalar with one pair of surrounding quotes taken off.
+fn unquoted(value: &str) -> &str {
+    ['"', '\'']
+        .into_iter()
+        .find_map(|q| value.strip_prefix(q).and_then(|v| v.strip_suffix(q)))
+        .unwrap_or(value)
+}
+
+/// A GitHub Actions `${{ … }}` expression written as the value `1`: the
+/// runner fills it in before the command runs, and its inner spaces would
+/// otherwise split it into several words.
+fn without_expressions(args: &str) -> String {
+    let mut out = String::new();
+    let mut rest = args;
+    while let Some(open) = rest.find("${{") {
+        let Some(close) = rest[open..].find("}}") else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        out.push('1');
+        rest = &rest[open + close + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `<name>` in a span written as the value `1`, which every flag that takes
@@ -304,7 +367,7 @@ fn every_anodizer_command_quoted_in_the_docs_parses() {
 
 #[test]
 fn the_command_reader_finds_every_spelling_of_a_quoted_command() {
-    let page = "Run `anodizer tag --dry-run` first; `cargo build` is not one, and `anodizer tag\n--crate <name>` breaks across lines.\n\n```bash\n$ anodizer release --snapshot\nanodizer check config\nGITHUB_TOKEN=x anodizer preflight\n$ RUST_LOG=debug CI=true anodizer build\nanodizer release \\\n  --snapshot\nanodizer release -v 2>&1 | less\nanodizerx tag\n```\n\n```yaml\nrun: anodizer tag --crate \"$crate\" || true\n```\n\n```text\nanodizer check determinism: runs=2\n$ anodizer changelog\n```\n";
+    let page = "Run `anodizer tag --dry-run` first; `cargo build` is not one, and `anodizer tag\n--crate <name>` breaks across lines.\n\n```bash\n$ anodizer release --snapshot\nanodizer check config\nGITHUB_TOKEN=x anodizer preflight\n$ RUST_LOG=debug CI=true anodizer build\nanodizer release \\\n  --snapshot\nanodizer release -v 2>&1 | less\nanodizerx tag\n```\n\n```yaml\nrun: anodizer tag --crate \"$crate\" || true\n- uses: tj-smith47/anodizer-action@v1\n  with:\n    args: release --crate ${{ steps.r.outputs.crate }} --clean\n- name: sign\n  args: [\"sign-blob\", \"--key=cosign.key\"]\n- run: anodizer check config\n- uses: tj-smith47/anodizer-action@v1\n  with:\n    args: \"tag --push\"\n```\n\n```text\nanodizer check determinism: runs=2\n$ anodizer changelog\n```\n\nOr `GITHUB_TOKEN=x anodizer preflight -v`.\n";
     let found: Vec<(String, Quoted)> = quoted_commands(page)
         .into_iter()
         .map(|(_, a, q)| (a, q))
@@ -316,9 +379,14 @@ fn the_command_reader_finds_every_spelling_of_a_quoted_command() {
         ("build", Quoted::Prompt),
         ("release   --snapshot", Quoted::Bare),
         ("release -v", Quoted::Bare),
+        ("tag --crate \"$crate\"", Quoted::Bare),
+        ("release --crate 1 --clean", Quoted::Bare),
+        ("check config", Quoted::Bare),
+        ("tag --push", Quoted::Bare),
         ("changelog", Quoted::Prompt),
         ("tag --dry-run", Quoted::Inline),
         ("tag --crate 1", Quoted::Inline),
+        ("preflight -v", Quoted::Inline),
     ];
     let expect: Vec<(String, Quoted)> = expect.iter().map(|(a, q)| (a.to_string(), *q)).collect();
     assert_eq!(found, expect);

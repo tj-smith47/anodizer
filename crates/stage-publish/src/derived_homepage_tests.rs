@@ -239,6 +239,7 @@ fn chocolatey_project_url(
     cargo_toml: &str,
     metadata_homepage: Option<&str>,
     project_url: Option<&str>,
+    github_api: Option<&str>,
 ) -> Vec<String> {
     let repo = two_family_repo();
     anodizer_core::test_helpers::cargo_fixture::write_manifest(
@@ -258,6 +259,10 @@ fn chocolatey_project_url(
             ..Default::default()
         });
     }
+    config.github_urls = github_api.map(|api| anodizer_core::config::GitHubUrlsConfig {
+        api: Some(api.to_string()),
+        ..Default::default()
+    });
     config.populate_derived_metadata(repo.path());
     let names: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
     let mut ctx = scope_mode_ctx(repo.path(), config, Default::default());
@@ -299,21 +304,36 @@ fn the_chocolatey_project_url_reads_project_url_then_the_repository_page_in_ever
             &with_urls,
             Some("https://home.example/"),
             Some("https://choco.example/"),
+            None,
         ) {
             assert_eq!(url, "https://choco.example/", "{mode}: project_url wins");
         }
         // A homepage from metadata or Cargo.toml does not reach <projectUrl>,
         // so the bytes v0.30.0 pushed for an approved version stay the same.
-        for url in chocolatey_project_url(mode, &with_urls, Some("https://home.example/"), None) {
+        for url in
+            chocolatey_project_url(mode, &with_urls, Some("https://home.example/"), None, None)
+        {
             assert_eq!(
                 url, "https://github.com/o/demo",
                 "{mode}: the homepage is not read"
             );
         }
-        for url in chocolatey_project_url(mode, bare, None, None) {
+        for url in chocolatey_project_url(mode, bare, None, None, None) {
             assert_eq!(
                 url, "https://github.com/o/demo",
                 "{mode}: the repository page"
+            );
+        }
+        for url in chocolatey_project_url(
+            mode,
+            bare,
+            None,
+            None,
+            Some("https://ghe.example.com/api/v3"),
+        ) {
+            assert_eq!(
+                url, "https://ghe.example.com/o/demo",
+                "{mode}: the repository page on the github_urls host"
             );
         }
     }

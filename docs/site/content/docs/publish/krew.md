@@ -242,6 +242,12 @@ valid semantic version, the two write the same manifest.
 
 ## Existing PR behavior
 
+A version whose pull request krew-index already merged counts as published.
+When no pull request for the version is open, the reconcile searches the
+upstream for a merged pull request carrying the title anodizer would open, and
+a match reports the version published, so a re-run opens no second pull
+request. A pull request closed without being merged does not count.
+
 When `gh pr create` reports that a PR for the same head branch already exists,
 Anodizer's default is to **skip and emit a warning**:
 

@@ -2480,6 +2480,135 @@ mod live_pr {
         drop(bare);
     }
 
+    /// A 200 JSON response the scripted responder can serve.
+    #[cfg(unix)]
+    fn search_200(body: &str) -> &'static str {
+        Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .into_boxed_str(),
+        )
+    }
+
+    /// The two upstream searches for `AcmeCo.widget 1.0.0`: no open pull
+    /// request, and one merged pull request carrying the commit title.
+    #[cfg(unix)]
+    fn merged_only_routes() -> Vec<ScriptedRoute> {
+        let route = |state: &str, body: &'static str| {
+            let q =
+                format!("repo:microsoft/winget-pkgs is:pr is:{state} AcmeCo.widget 1.0.0 in:title");
+            let path: &'static str = Box::leak(
+                format!(
+                    "/search/issues?q={}&per_page=30",
+                    anodizer_core::url::percent_encode_unreserved(&q)
+                )
+                .into_boxed_str(),
+            );
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: path,
+                response: body,
+                times: None,
+            }
+        };
+        vec![
+            route("open", search_200(r#"{"total_count":0,"items":[]}"#)),
+            route(
+                "merged",
+                search_200(
+                    r#"{"total_count":1,"items":[{"title":"New version: AcmeCo.widget 1.0.0","html_url":"https://github.com/microsoft/winget-pkgs/pull/7","state":"closed"}]}"#,
+                ),
+            ),
+        ]
+    }
+
+    #[cfg(unix)]
+    fn merged_pr_ctx(bare_url: &str, addr: &std::net::SocketAddr) -> (Context, tempfile::TempDir) {
+        let mut c = live_winget_crate("widget", bare_url);
+        if let Some(w) = c.publish.as_mut().and_then(|p| p.winget.as_mut())
+            && let Some(r) = w.repository.as_mut()
+        {
+            r.pull_request = None;
+        }
+        let mut ctx = build_ctx(vec![c], "1.0.0");
+        let repo = crate::testing::hermetic_repo_with_tags(&["v1.0.0"]);
+        ctx.options.project_root = Some(repo.path().to_path_buf());
+        inject_api_base(&mut ctx, addr);
+        add_windows_zip(&mut ctx, "widget", &"9".repeat(64));
+        (ctx, repo)
+    }
+
+    /// winget-pkgs merged the version's pull request: the reconcile reads
+    /// the version as submitted, so a re-run does not open a second one.
+    #[cfg(unix)]
+    #[test]
+    #[serial(path_env)]
+    fn a_merged_pull_request_for_the_version_reconciles_as_complete() {
+        use anodizer_core::Publisher;
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
+        let (_tools, _guard) = gh_absent();
+        let (bare_url, bare) = init_bare_fork();
+        let (addr, req_log) = spawn_scripted_responder(merged_only_routes());
+        let (mut ctx, _repo) = merged_pr_ctx(&bare_url, &addr);
+
+        let state = WingetPublisher::new()
+            .reconcile(&mut ctx)
+            .expect("reconcile");
+        match state {
+            anodizer_core::ReconcileState::Complete { note } => assert_eq!(
+                note,
+                "merged PR for AcmeCo.widget 1.0.0: https://github.com/microsoft/winget-pkgs/pull/7"
+            ),
+            other => panic!(
+                "expected Complete, got {other:?}; requests: {:?}",
+                req_log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|e| e.path.clone())
+                    .collect::<Vec<_>>()
+            ),
+        }
+        drop(bare);
+    }
+
+    /// A run over a version winget-pkgs already merged pushes no branch and
+    /// opens no pull request.
+    #[cfg(unix)]
+    #[test]
+    #[serial(path_env)]
+    fn a_run_over_a_merged_version_pushes_nothing_and_opens_no_pull_request() {
+        use anodizer_core::Publisher;
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
+        let (_tools, _guard) = gh_absent();
+        let (bare_url, bare) = init_bare_fork();
+        let (addr, req_log) = spawn_scripted_responder(merged_only_routes());
+        let (mut ctx, _repo) = merged_pr_ctx(&bare_url, &addr);
+
+        WingetPublisher::new().run(&mut ctx).expect("run ok");
+
+        let branches = git_stdout(bare.path(), &["branch", "--list"]);
+        assert!(
+            !branches.contains("AcmeCo.widget-1.0.0"),
+            "no branch may be pushed for a merged version; bare branches:\n{branches}"
+        );
+        let paths: Vec<String> = req_log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        assert!(
+            paths.iter().all(|p| p.starts_with("/search/issues")),
+            "only the two searches may be sent: {paths:?}"
+        );
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        drop(bare);
+    }
+
     /// A configured `pull_request.base` overrides the canonical upstream:
     /// the `gh pr create` invocation must target the configured mirror
     /// slug (`acme/winget-mirror`), not `microsoft/winget-pkgs`. Exercises

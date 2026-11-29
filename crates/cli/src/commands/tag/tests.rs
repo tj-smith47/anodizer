@@ -2202,6 +2202,7 @@ fn group_result(
         old_version: old_version.map(str::to_string),
         prev_tag: prev_tag.map(str::to_string),
         crate_version_files,
+        chosen: super::plan::Chosen::Bump(BumpKind::Patch),
     }
 }
 
@@ -3524,4 +3525,46 @@ fn every_tag_and_bump_refusal_exits_deterministic() {
             ("g".to_string(), ".with_context(".to_string()),
         ]
     );
+}
+
+/// The `part=` table on the auto-tagging page lists every value `tag`
+/// prints: each `Chosen` part and `none`. The match below has no wildcard,
+/// so a new way of choosing a version fails to compile until it is listed.
+#[test]
+fn the_part_table_on_the_auto_tagging_page_lists_every_part_tag_prints() {
+    let every = [
+        Chosen::Bump(BumpKind::Major),
+        Chosen::Bump(BumpKind::Minor),
+        Chosen::Bump(BumpKind::Patch),
+        Chosen::Initial,
+        Chosen::Custom,
+        Chosen::Manifest,
+    ];
+    for chosen in every {
+        match chosen {
+            Chosen::Bump(_) | Chosen::Initial | Chosen::Custom | Chosen::Manifest => {}
+        }
+    }
+    let mut printed: Vec<String> = every.iter().map(|c| c.part()).collect();
+    printed.push("none".to_string());
+    printed.sort();
+
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/auto-tagging.md");
+    let mut in_table = false;
+    let mut listed: Vec<String> = Vec::new();
+    for line in page.lines() {
+        if line.starts_with("| `part=` |") {
+            in_table = true;
+            continue;
+        }
+        if !in_table || line.starts_with("|---") {
+            continue;
+        }
+        let Some(cell) = line.strip_prefix('|').and_then(|l| l.split('|').next()) else {
+            break;
+        };
+        listed.extend(cell.split('`').skip(1).step_by(2).map(str::to_string));
+    }
+    listed.sort();
+    assert_eq!(listed, printed, "the page's part= table");
 }

@@ -52,7 +52,10 @@ read_test_os_env() {
             value="${value:1:${#value}-2}"
         fi
         case "$op" in
-            '') printf -v "$name" '%s' "$value" && TEST_OS_ENV_REPLACED+=("$name") ;;
+            '')
+                printf -v "$name" '%s' "$value"
+                [[ " ${TEST_OS_ENV_REPLACED[*]} " == *" $name "* ]] || TEST_OS_ENV_REPLACED+=("$name")
+                ;;
             '=') [[ -n "${!name+x}" ]] || printf -v "$name" '%s' "$value" ;;
             ':=') [[ -n "${!name:-}" ]] || printf -v "$name" '%s' "$value" ;;
         esac

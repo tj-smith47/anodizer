@@ -138,6 +138,7 @@ pub(crate) fn group_window(
     cfg: &ResolvedConfig,
     reads: TagReads<'_>,
     changed: &HashSet<String>,
+    version_given: bool,
 ) -> Result<GroupWindow> {
     let first = &group[0];
     let group_cfg = ResolvedConfig {
@@ -147,7 +148,12 @@ pub(crate) fn group_window(
     };
     let prev_tag = reads.previous_tag(&group_cfg)?;
     let manifest = group_manifest_version(group, root);
-    let decision = if group.iter().any(|c| changed.contains(&c.name)) {
+    // A forced run, and an explicit `--version`, read the window even when no
+    // crate of the group changed, as a single crate's run does.
+    let decision = if group.iter().any(|c| changed.contains(&c.name))
+        || version_given
+        || forced_without_changes(&group_cfg)
+    {
         let paths: Vec<&str> = group.iter().map(|c| c.path.as_str()).collect();
         Some(window_decision(
             root,
@@ -339,7 +345,7 @@ fn read_units(
     groups
         .iter()
         .map(|group| {
-            let window = group_window(root, group, base, reads, &changed)?;
+            let window = group_window(root, group, base, reads, &changed, false)?;
             Ok(UnitBump {
                 scope: UnitScope::Crates(group.iter().map(|c| c.name.clone()).collect()),
                 cfg: window.cfg,

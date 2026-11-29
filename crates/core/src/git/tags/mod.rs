@@ -30,7 +30,7 @@ pub use discover::{
     FamilyTag, RemoteTags, family_tag_versions_among, family_tag_versions_in,
     find_family_tag_at_head_in, find_latest_tag_matching_among_in, find_latest_tag_matching_in,
     find_latest_tag_matching_with_prefix_in, get_all_semver_tags_in, get_branch_semver_tags_in,
-    list_remote_tag_names_in, list_tags_with_prefix,
+    list_remote_tag_names_in, list_tags_with_prefix, semver_tags_among,
 };
 pub use family::{
     compose_prefix, excluded_sibling_prefixes, extract_tag_prefix, family_tag_version,
@@ -41,7 +41,7 @@ pub use family::{
 pub(crate) use family::{nightly_exclude_describe_args, per_crate_tag_family_template};
 pub use mutate::{
     AtomicPushSpec, create_and_push_tag_in, create_tag_local_only, delete_local_tag_in,
-    delete_remote_tag_in, push_branch_and_tags_atomic_in,
+    delete_remote_tag_in, fetch_tag_in, holds_commit_in, push_branch_and_tags_atomic_in,
 };
 // Production callers of these two sit inside `mutate` itself and reach them
 // directly; the module-level alias exists purely so test code can address them

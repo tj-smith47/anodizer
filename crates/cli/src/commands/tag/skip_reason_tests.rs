@@ -369,9 +369,9 @@ fn no_nothing_cut_payload_in_tag_is_printed_without_a_skip_line_before_it() {
         missing.join("\n")
     );
     // The branch guard (both dialects), no changes, no bump signal and the
-    // per-crate run with nothing to tag.
+    // per-crate run with nothing to tag, in its loop and `--crate` spellings.
     assert_eq!(
-        seen, 5,
+        seen, 6,
         "the nothing-cut payloads of tag moved or multiplied"
     );
 }

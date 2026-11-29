@@ -1050,19 +1050,26 @@ fn published_version(ctx: &mut Context, crate_name: &str) -> String {
 
 /// Reconcile a context against a responder that answers the open-PR search
 /// with `search_body`, returning the verdict and how many searches ran.
+const EMPTY_SEARCH: &str = r#"{"total_count":0,"items":[]}"#;
+
 fn reconcile_against(
     mut ctx: ReleaseCtx,
-    search_body: &str,
+    search_bodies: &[&str],
 ) -> (anodizer_core::ReconcileState, u32) {
-    let response = Box::leak(
-        format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{search_body}",
-            search_body.len()
-        )
-        .into_boxed_str(),
-    );
+    let responses = search_bodies
+        .iter()
+        .map(|body| {
+            &*Box::leak(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .into_boxed_str(),
+            )
+        })
+        .collect();
     let (addr, calls) =
-        anodizer_core::test_helpers::responder::spawn_oneshot_http_responder(vec![response]);
+        anodizer_core::test_helpers::responder::spawn_oneshot_http_responder(responses);
     let _lock = anodizer_core::test_helpers::env::env_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -1106,12 +1113,10 @@ fn reconcile_visits_the_same_tap_cask_of_a_gated_off_formula() {
 
     let mut ctx = gated_formula_with_same_tap_cask(&bare_url, true);
     let version = published_version(&mut ctx, "alpha");
-    let (state, searches) = reconcile_against(
-        ctx,
-        &format!(
-            r#"{{"total_count":1,"items":[{{"title":"Update alpha cask to {version}","html_url":"https://github.com/myorg/homebrew-tap/pull/9"}}]}}"#
-        ),
+    let open = format!(
+        r#"{{"total_count":1,"items":[{{"title":"Update alpha cask to {version}","html_url":"https://github.com/myorg/homebrew-tap/pull/9"}}]}}"#
     );
+    let (state, searches) = reconcile_against(ctx, &[&open]);
     match state {
         anodizer_core::ReconcileState::Complete { note } => {
             assert_eq!(
@@ -1127,17 +1132,18 @@ fn reconcile_visits_the_same_tap_cask_of_a_gated_off_formula() {
 
     let (state, searches) = reconcile_against(
         gated_formula_with_same_tap_cask(&bare_url, true),
-        r#"{"total_count":0,"items":[]}"#,
+        &[EMPTY_SEARCH, EMPTY_SEARCH],
     );
     assert!(
         matches!(state, anodizer_core::ReconcileState::Absent),
         "{state:?}"
     );
-    assert_eq!(searches, 1);
+    // The open search, then the merged one.
+    assert_eq!(searches, 2);
 
     let (state, searches) = reconcile_against(
         gated_formula_with_same_tap_cask(&bare_url, false),
-        r#"{"total_count":0,"items":[]}"#,
+        &[EMPTY_SEARCH],
     );
     assert!(
         matches!(state, anodizer_core::ReconcileState::Absent),

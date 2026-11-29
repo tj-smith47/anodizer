@@ -12,7 +12,7 @@ pub(crate) struct TagReads<'a> {
 impl TagReads<'_> {
     /// The tag a bump of `cfg`'s family starts from ([`find_previous_tag`]).
     pub(crate) fn previous_tag(&self, cfg: &ResolvedConfig) -> Result<Option<String>> {
-        find_previous_tag(self.root, cfg, self.git_config, self.remote.names())
+        find_previous_tag(self.root, cfg, self.git_config, self.remote)
     }
 
     /// The highest version tag of the family `prefix` names, prereleases
@@ -68,19 +68,23 @@ impl FamilyNewest {
 /// Stop before any write when a tag the run would cut is already in this
 /// clone at a commit other than the one the run tags and the listed remote
 /// `remote` does not hold it: a tag left by a run that never pushed, or one
-/// withdrawn on the remote for a re-cut. `head_moves` says the run writes a
-/// bump commit, so a tag at the current HEAD collides too. The tag cannot be
-/// created over it, so a real run stops here, before the bump commit; a dry
-/// run warns `would stop: …`.
+/// withdrawn on the remote for a re-cut. The tag cannot be created over it,
+/// so a real run stops here, before the bump commit; a dry run warns `would
+/// stop: …`.
+///
+/// Such a tag at the current HEAD is reused when the run tags HEAD itself,
+/// and collides when the run makes a bump commit, which only the writeback's
+/// plan pass knows: it is held for [`super::refuse_writes_over_edits`],
+/// which stops the run the same way when the plan changes a file.
 pub(crate) fn refuse_an_unpushed_tag<'t>(
     root: &Path,
     remote_tags: &git::RemoteTags,
     remote: &str,
     tags: impl IntoIterator<Item = &'t str>,
-    head_moves: bool,
     dry_run: bool,
     log: &StageLogger,
 ) -> Result<()> {
+    UNPUSHED_AT_HEAD.with(|h| h.borrow_mut().clear());
     let Some(names) = remote_tags.names() else {
         return Ok(());
     };
@@ -88,12 +92,12 @@ pub(crate) fn refuse_an_unpushed_tag<'t>(
         if names.contains(tag) {
             continue;
         }
-        // A tag at HEAD is reused only when the run tags HEAD itself: a bump
-        // commit moves HEAD past it, and the tag would then sit at another
-        // commit.
         let collides = match git::tag_position_in(root, tag)? {
             git::TagPosition::Missing => false,
-            git::TagPosition::AtHead => head_moves,
+            git::TagPosition::AtHead => {
+                UNPUSHED_AT_HEAD.with(|h| h.borrow_mut().push(unpushed_tag_message(tag, remote)));
+                false
+            }
             git::TagPosition::AncestorOfHead | git::TagPosition::UnrelatedToHead => true,
         };
         if collides {
@@ -105,6 +109,19 @@ pub(crate) fn refuse_an_unpushed_tag<'t>(
         }
     }
     Ok(())
+}
+
+thread_local! {
+    /// The refusal for each tag the run would cut that this clone holds at
+    /// HEAD and the remote does not, read once the plan pass says whether
+    /// the run makes a bump commit.
+    static UNPUSHED_AT_HEAD: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The refusal for the first tag [`refuse_an_unpushed_tag`] found at HEAD,
+/// taken once: a bump commit would move HEAD past it.
+pub(crate) fn take_unpushed_tag_at_head() -> Option<String> {
+    UNPUSHED_AT_HEAD.with(|h| std::mem::take(&mut *h.borrow_mut()).into_iter().next())
 }
 
 /// The refusal for a tag this clone holds that the remote does not hold and
@@ -124,7 +141,7 @@ pub(crate) enum VersionFlag {
     Unset,
     /// Passed: a hotfix or re-cut the operator asked for by number.
     Given,
-    /// The shape refuses it (a `workspaces:` group), so no remedy names it.
+    /// The bare per-crate loop refuses it, so no remedy names it.
     Refused,
 }
 

@@ -66,7 +66,7 @@ Not applicable — this is a local packaging stage and publishes nothing.
 | `description` | string | none | LSM metadata description |
 | `maintainer` | string | none | LSM metadata maintainer |
 | `keywords` | list | none | LSM metadata keywords |
-| `homepage` | string | `metadata.homepage`, else the crate's Cargo.toml `homepage`, `documentation`, then `repository` | LSM metadata homepage URL, written as `Primary-site` |
+| `homepage` | string | `metadata.homepage`, else the crate's Cargo.toml `homepage`, `documentation`, then `repository` | LSM metadata homepage URL, written as `Primary-site`. Releases made by v0.30.0 and earlier left it empty when `homepage` was unset, so re-running such a release builds a `.run` with other bytes. The re-run then stops before any upload and names the asset. To replace the asset and its checksum line, run with `--replace-existing` or set `replace_existing_artifacts` |
 | `license` | string | none | LSM metadata license |
 | `compression` | string | makeself default | Compression: `gzip`, `bzip2`, `xz`, `lzo`, `compress`, or `none` |
 | `extra_args` | list | none | Extra `makeself` CLI arguments |

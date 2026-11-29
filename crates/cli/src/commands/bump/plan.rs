@@ -24,6 +24,9 @@ pub enum BumpLevel {
     /// A family's first tag: `initial_version`, or a manifest version ahead
     /// of it, as `tag` cuts it.
     Initial,
+    /// A manifest version ahead of the previous tag, which `tag` cuts as it
+    /// stands.
+    Manifest,
     Skip,
 }
 
@@ -31,6 +34,7 @@ impl BumpLevel {
     fn label(self) -> &'static str {
         match self {
             BumpLevel::Initial => "initial",
+            BumpLevel::Manifest => "manifest",
             BumpLevel::Major => "major",
             BumpLevel::Minor => "minor",
             BumpLevel::Patch => "patch",
@@ -208,8 +212,47 @@ pub fn build_plan(
                     }
                 };
                 let inferred = inference::infer_for_crate(unit);
-                match inferred.level {
-                    BumpLevel::Skip => (BumpLevel::Skip, current.clone(), inferred.reason),
+                // The cut `tag` would make decides the row: a manifest ahead
+                // of the previous tag is cut at its own version whatever the
+                // window asks for.
+                let planned = match unit.decision.as_ref() {
+                    Some(decision) => crate::commands::tag::planned_version(
+                        crate::commands::tag::PlanInputs {
+                            cfg: &unit.cfg,
+                            prev_tag: unit.prev_tag.as_deref(),
+                            bump: decision.kind,
+                            cargo_current_ver: unit.manifest.clone(),
+                            version_override: None,
+                        },
+                        &anodizer_core::log::StageLogger::new(
+                            "bump",
+                            anodizer_core::log::Verbosity::Quiet,
+                        ),
+                    )?,
+                    None => None,
+                };
+                let chosen = planned.as_ref().map(|p| p.chosen);
+                match (chosen, inferred.level) {
+                    (None, _) => (BumpLevel::Skip, current.clone(), inferred.reason),
+                    (Some(crate::commands::tag::Chosen::Manifest), _) => {
+                        let plan = planned.expect("a planned cut");
+                        let next = Version::parse(&plan.new_version)
+                            .with_context(|| {
+                                format!(
+                                    "crate '{}' carries an un-parseable version '{}'",
+                                    m.name, plan.new_version
+                                )
+                            })
+                            .map_err(anodizer_core::error_class::deterministic)?;
+                        (
+                            BumpLevel::Manifest,
+                            with_pre(next, opts.pre.as_deref()),
+                            format!(
+                                "the Cargo.toml version {} is ahead of {}, so the tag is cut at it; {}",
+                                plan.new_version, plan.old_tag, inferred.reason
+                            ),
+                        )
+                    }
                     // With no tag in its family, `tag` cuts the first tag
                     // whatever level the window asks for.
                     _ if unit.prev_tag.is_none() => {
@@ -239,7 +282,7 @@ pub fn build_plan(
                             ),
                         )
                     }
-                    other => (
+                    (_, other) => (
                         other,
                         apply_level(&current, other, opts.pre.as_deref()),
                         inferred.reason,
@@ -331,7 +374,11 @@ fn apply_level(cur: &Version, level: BumpLevel, pre: Option<&str>) -> Version {
         BumpLevel::Patch => {
             next.patch += 1;
         }
-        BumpLevel::Explicit | BumpLevel::Release | BumpLevel::Initial | BumpLevel::Skip => {}
+        BumpLevel::Explicit
+        | BumpLevel::Release
+        | BumpLevel::Initial
+        | BumpLevel::Manifest
+        | BumpLevel::Skip => {}
     }
     with_pre(next, pre)
 }

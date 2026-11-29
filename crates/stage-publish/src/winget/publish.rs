@@ -359,6 +359,51 @@ fn open_pr_for_target(
     policy: &anodizer_core::retry::RetryPolicy,
     log: &StageLogger,
 ) -> Result<crate::preflight::OpenPrLookup> {
+    version_pr_for_target(
+        ctx,
+        crate_name,
+        target,
+        crate::preflight::query_open_version_pr,
+        policy,
+        log,
+    )
+}
+
+/// A merged pull request for this exact version: winget-pkgs already holds
+/// the manifest, so a re-run whose bytes differ must not open another.
+fn merged_pr_for_target(
+    ctx: &Context,
+    crate_name: &str,
+    target: &WingetTarget,
+    policy: &anodizer_core::retry::RetryPolicy,
+    log: &StageLogger,
+) -> Result<crate::preflight::OpenPrLookup> {
+    version_pr_for_target(
+        ctx,
+        crate_name,
+        target,
+        crate::preflight::query_merged_version_pr,
+        policy,
+        log,
+    )
+}
+
+type VersionPrQuery = fn(
+    &crate::preflight::OpenPrQuery<'_>,
+    Option<&str>,
+    &anodizer_core::retry::RetryPolicy,
+    Option<std::time::Instant>,
+    &StageLogger,
+) -> Result<crate::preflight::OpenPrLookup>;
+
+fn version_pr_for_target(
+    ctx: &Context,
+    crate_name: &str,
+    target: &WingetTarget,
+    query: VersionPrQuery,
+    policy: &anodizer_core::retry::RetryPolicy,
+    log: &StageLogger,
+) -> Result<crate::preflight::OpenPrLookup> {
     let cfg = crate::util::find_crate_in_universe(ctx, crate_name)
         .and_then(|c| c.publish.as_ref())
         .and_then(|p| p.winget.as_ref());
@@ -376,7 +421,7 @@ fn open_pr_for_target(
     )
     .ok();
     let deadline = ctx.retry_deadline();
-    crate::preflight::query_open_version_pr(
+    query(
         &crate::preflight::OpenPrQuery {
             publisher: "winget",
             api_base: &anodizer_core::github_host::public_index_api_base(ctx.env_source()),
@@ -509,12 +554,12 @@ impl anodizer_core::Publisher for WingetPublisher {
 
     fn reconcile(&self, ctx: &mut Context) -> anyhow::Result<anodizer_core::ReconcileState> {
         use anodizer_core::ReconcileState;
-        // `Complete` = an OPEN PR for this exact `<PackageIdentifier> <version>`
-        // already exists on the upstream for EVERY active crate — a re-run
-        // must not open duplicates, so the whole publisher skips. A
-        // merged/closed PR is `Absent` (a republish proceeds). Mixed state
-        // (some PRs open, some missing) is `Absent`; `run()`'s own per-crate
-        // open-PR skip then submits only the missing ones.
+        // `Complete` = an open or merged PR for this exact
+        // `<PackageIdentifier> <version>` exists on the upstream for EVERY
+        // active crate — a re-run must not open duplicates, so the whole
+        // publisher skips. A closed, unmerged PR is `Absent` (a republish
+        // proceeds). Mixed state is `Absent`; `run()`'s own per-crate skip
+        // then submits only the missing ones.
         let log = ctx.logger("publish");
         let policy = anodizer_core::retry::RetryPolicy::PREFLIGHT;
         let selected = ctx.options.selected_crates.clone();
@@ -560,7 +605,27 @@ impl anodizer_core::Publisher for WingetPublisher {
                     ));
                 }
                 Ok(crate::preflight::OpenPrLookup::NotFound) => {
-                    return Ok(ReconcileState::Absent);
+                    match merged_pr_for_target(ctx, crate_name, &target, &policy, &log) {
+                        Ok(crate::preflight::OpenPrLookup::Found(url)) => {
+                            notes.push(format!(
+                                "merged PR for {} {}: {url}",
+                                target.package_id, target.version
+                            ));
+                        }
+                        Ok(crate::preflight::OpenPrLookup::NotFound) => {
+                            return Ok(ReconcileState::Absent);
+                        }
+                        Ok(crate::preflight::OpenPrLookup::ItemWithoutUrl) => {
+                            return Ok(ReconcileState::Unknown {
+                                reason: "winget merged PR search response missing html_url".into(),
+                            });
+                        }
+                        Err(e) => {
+                            return Ok(ReconcileState::Unknown {
+                                reason: format!("winget merged PR search failed: {e:#}"),
+                            });
+                        }
+                    }
                 }
                 Ok(crate::preflight::OpenPrLookup::ItemWithoutUrl) => {
                     return Ok(ReconcileState::Unknown {
@@ -675,19 +740,29 @@ impl anodizer_core::Publisher for WingetPublisher {
                     if let Some(ref t) = target
                         && active
                         && !ctx.is_dry_run()
-                        && let Ok(crate::preflight::OpenPrLookup::Found(url)) = open_pr_for_target(
-                            ctx,
-                            crate_name,
-                            t,
-                            &anodizer_core::retry::RetryPolicy::PREFLIGHT,
-                            &log,
-                        )
                     {
-                        log.status(&format!(
-                            "skipping winget submission for '{}' — open PR already exists: {url}",
-                            crate_name
-                        ));
-                        return Ok(None);
+                        let policy = anodizer_core::retry::RetryPolicy::PREFLIGHT;
+                        if let Ok(crate::preflight::OpenPrLookup::Found(url)) =
+                            open_pr_for_target(ctx, crate_name, t, &policy, &log)
+                        {
+                            log.status(&format!(
+                                "skipping winget submission for '{}' — open PR already exists: {url}",
+                                crate_name
+                            ));
+                            return Ok(None);
+                        }
+                        // A merged PR for this version means winget-pkgs
+                        // already holds it; a second PR would be a duplicate
+                        // the upstream closes.
+                        if let Ok(crate::preflight::OpenPrLookup::Found(url)) =
+                            merged_pr_for_target(ctx, crate_name, t, &policy, &log)
+                        {
+                            log.status(&format!(
+                                "skipping winget submission for '{}' — merged PR already exists: {url}",
+                                crate_name
+                            ));
+                            return Ok(None);
+                        }
                     }
                     let submitted = publish_to_winget_with_config(ctx, crate_name, &derived, &log)?;
                     // A crate the publish path skipped (`skip_upload:`, a falsy

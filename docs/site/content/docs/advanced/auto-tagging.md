@@ -228,8 +228,16 @@ config governs both:
 |---------|----------------------------------------------------|
 | no `--changelog` flag | **No refresh** (default) — `CHANGELOG.md` untouched |
 | `anodizer tag --changelog`, `changelog:` present | **Refreshes** |
-| `--changelog` but no `changelog:` block | Nothing to render; refresh is a no-op |
-| `--changelog` but `changelog: { skip: true }` | Suppressed — `skip: true` overrides the flag, for both `tag` and `bump --commit` |
+| `--changelog` but no `changelog:` block | **No refresh**, and a run that cuts a tag (or `bump --commit`) warns with the first line below |
+| `--changelog` but `changelog: { skip: true }` | **No refresh**: `skip: true` overrides the flag for both `tag` and `bump --commit`, which warn with the second line below |
+
+`tag` prints the warning only on a run that cuts a tag, just before the bump
+commit; a run that cuts nothing prints its skip line alone.
+
+```text
+Warning --changelog renders no changelog: the config has no changelog: block; add one to write CHANGELOG.md in the bump commit
+Warning --changelog renders no changelog: changelog.skip is true; remove it to write CHANGELOG.md in the bump commit
+```
 
 #### Config modes
 
@@ -428,6 +436,17 @@ A first tag has no previous tag to bump from, so `tag` prints `old_tag=`
 and `part=initial` on stdout, and `bump --dry-run` previews the same version
 at the level `initial`, with a Reason that starts `no tag yet, so the first
 tag is 1.2.0 (the Cargo.toml version, ahead of initial_version)`.
+
+`part=` on stdout says how the cut's version was chosen. `bump --dry-run`
+shows the same word in its level column:
+
+| `part=` | The version came from |
+|---|---|
+| `major`, `minor`, `patch` | the previous tag bumped by that level |
+| `initial` | no previous tag: the family's first tag |
+| `custom` | `--version`, or `tag.custom_tag` |
+| `manifest` | a manifest version ahead of the tag the bump would cut |
+| `none` | nothing is cut |
 
 The bump commit writes the new version into the manifest, the enrolled
 `version_files` and, under `--changelog`, the changelog.

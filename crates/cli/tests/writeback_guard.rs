@@ -1418,13 +1418,19 @@ fn the_writeback_refusals_quoted_in_the_auto_tagging_docs_are_what_tag_and_bump_
     let mut bump_warnings = printed(&bump_dry, "Warning ");
     bump_warnings.dedup();
     warnings.extend(bump_warnings);
+    // The `--changelog` warnings are held by
+    // `the_changelog_flag_writes_the_changelog_or_says_why_not_in_every_config_mode`.
+    let writeback_warnings: Vec<String> = quoted("Warning ")
+        .into_iter()
+        .filter(|l| !l.starts_with("--changelog "))
+        .collect();
     assert_eq!(quoted("Error "), errors, "the page's Error lines");
-    assert_eq!(quoted("Warning "), warnings, "the page's Warning lines");
+    assert_eq!(writeback_warnings, warnings, "the page's Warning lines");
     assert_eq!(quoted("Error ").len(), 2, "the page quotes two Error lines");
     assert_eq!(
         quoted("Warning ").len(),
-        2,
-        "the page quotes two Warning lines"
+        4,
+        "the page quotes four Warning lines"
     );
 
     // The page names the files each command writes: `tag` rewrites an
@@ -1637,7 +1643,10 @@ fn a_file_changed_between_the_writeback_and_the_commit_is_refused_in_every_confi
                     "advanced/auto-tagging.md quotes the put-back note as printed: {note}"
                 );
             }
-            if mode == "lockstep" {
+            // Lockstep and the per-crate path (`tag --crate`) write the version
+            // file after the lock refresh, so the refresh's change came first
+            // and the whole file is put back.
+            if mode != "single crate" {
                 assert!(
                     notes[0].contains("the run put back each file it wrote as it found it: "),
                     "{case}: {out}"

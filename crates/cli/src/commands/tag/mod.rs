@@ -68,7 +68,7 @@ use crate::commands::bump::cargo_edit::{
 };
 use crate::commands::bump::plan::{BumpLevel, PlanRow};
 use crate::commands::changelog_sync::{
-    ChangelogRouting, ChangelogTarget, render_and_stage_changelogs, resolve_changelog_enabled,
+    ChangelogFlag, ChangelogRouting, ChangelogTarget, render_and_stage_changelogs,
 };
 use crate::commands::version_files_resolve::{enrolled_units, resolve_version_files};
 
@@ -385,7 +385,15 @@ pub(crate) fn refuse_writes_over_edits<T>(
         )?;
     }
     let quiet = StageLogger::new("writeback plan", anodizer_core::log::Verbosity::Quiet);
-    let (planned, edits) = git::TreeGuard::plan(root, || write(&quiet));
+    let (planned, edits, changes) = git::TreeGuard::plan_changes(root, || write(&quiet));
+    let unpushed_at_head = family_ahead::take_unpushed_tag_at_head();
+    if changes && let Some(refusal) = unpushed_at_head {
+        stop_or_warn_dry_run(
+            dry_run,
+            log,
+            anodizer_core::error_class::deterministic_msg(refusal),
+        )?;
+    }
     if let Some(mut refusal) = git::uncommitted_edits_refusal(&edits) {
         if dirty_flag {
             refusal.push_str(" (`--allow-dirty` does not cover a file the writeback writes)");
@@ -553,6 +561,17 @@ pub(crate) struct GroupTagResult {
     /// Effective `version_files` enrollment per crate, parallel to
     /// `version_updates` (same crate order within the group).
     crate_version_files: Vec<Vec<anodizer_core::config::VersionFileEntry>>,
+    /// How the group's version was chosen (`part=`).
+    chosen: Chosen,
+}
+
+/// How a per-crate run was asked for: the bare loop over every group, or
+/// `tag --crate <name>`, which runs the one group holding that crate and
+/// takes `--version`.
+#[derive(Clone, Copy)]
+pub(crate) enum Spelling<'a> {
+    Loop,
+    Crate { version_override: Option<&'a str> },
 }
 
 /// Execute per-crate / hybrid-workspace tagging when no `--crate` is given
@@ -571,7 +590,7 @@ pub(crate) struct PushControls<'a> {
     /// Resolved signed-tag selection (`--sign`/`--no-sign`/`tag.sign`), threaded
     /// in so per-crate tags are signed identically to the single/lockstep path.
     sign: bool,
-    changelog_enabled: bool,
+    changelog: ChangelogFlag,
     /// `tag_pre_hooks` / `tag_post_hooks`, threaded in so the per-crate path
     /// honors the same hook config as the single/lockstep `create_tag` closure.
     pre_hooks: &'a [anodizer_core::config::HookEntry],
@@ -595,6 +614,9 @@ pub(crate) struct PerCrateDispatch {
     /// engine's git ops and cross-crate scans resolve the same root from a
     /// subdirectory as from the repo root.
     workspace_root: PathBuf,
+    /// `Some` for `tag --crate <name>` (holding its `--version`), whose
+    /// `groups` is the one group holding the crate.
+    crate_flag: Option<Option<String>>,
 }
 
 /// Info extracted from a crate's config for path-scoped tagging.

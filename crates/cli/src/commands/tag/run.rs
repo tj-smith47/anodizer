@@ -155,12 +155,23 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         })?;
         cfg.tag_prefix = info.tag_prefix;
         crate_path = Some(info.path);
-        // Where crates tag separately, the bare per-crate loop rewrites every
-        // crate it cuts whatever `version_sync` says, and `tag --crate` cuts
-        // the same commit for that crate.
-        version_sync_enabled = info.version_sync || matches!(repo_shape, RepoShape::PerCrate(_));
+        version_sync_enabled = info.version_sync;
         crate_version_files = info.version_files;
     }
+
+    // Where crates tag on their own cadence, `tag --crate <name>` runs the one
+    // release group holding the crate through the engine of the bare loop, so
+    // both spellings cut the same tags and write the same files. A custom tag
+    // names one tag and keeps the single-unit path below.
+    let crate_group: Option<Vec<CrateConfig>> = match (opts.crate_name.as_deref(), &repo_shape) {
+        _ if cfg.custom_tag.is_some() => None,
+        (Some(name), RepoShape::PerCrate(groups)) => groups
+            .iter()
+            .find(|g| g.iter().any(|c| c.name == name))
+            .cloned(),
+        (Some(_), RepoShape::FlatAggregate(crates)) => Some(crates.clone()),
+        _ => None,
+    };
 
     // A lockstep workspace cuts its one version in every tag family its
     // crates declare: the first prefix scans for the previous tag and the
@@ -244,14 +255,14 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     // custom-tag fall-through below. The per-crate engine ignores
     // `custom_tag`, so a `FlatAggregate` WITH a custom tag stays out of the
     // group dispatch.
-    let mut is_flat_aggregate = false;
-    let dispatch_groups: Option<Vec<Vec<CrateConfig>>> = if opts.crate_name.is_none() {
+    let is_flat_aggregate = matches!(repo_shape, RepoShape::FlatAggregate(_));
+    let crate_flag = crate_group.is_some().then(|| version_override.clone());
+    let dispatch_groups: Option<Vec<Vec<CrateConfig>>> = if let Some(group) = crate_group {
+        Some(vec![group])
+    } else if opts.crate_name.is_none() {
         match repo_shape {
             RepoShape::PerCrate(groups) => Some(groups),
-            RepoShape::FlatAggregate(crates) if cfg.custom_tag.is_none() => {
-                is_flat_aggregate = true;
-                Some(vec![crates])
-            }
+            RepoShape::FlatAggregate(crates) if cfg.custom_tag.is_none() => Some(vec![crates]),
             // Genuine Cargo-workspace lockstep, single-crate repos, and a
             // `FlatAggregate` carrying a custom tag keep the existing
             // fall-through paths below.
@@ -275,7 +286,8 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     // `git add` as the Cargo.toml / version_files edits) when `changelog:` is
     // configured and not skipped — `tag` is what release CI runs, so without
     // this the changelogs rot between releases even though `bump` refreshes them.
-    let changelog_enabled = resolve_changelog_enabled(Some(&loaded_config), opts.changelog, &log);
+    let changelog = ChangelogFlag::of(Some(&loaded_config), opts.changelog);
+    let changelog_enabled = changelog.enabled;
 
     // Previous-tag resolution must reflect the REMOTE's tags. The local
     // clone can be stale: a tag deleted on the remote for a re-cut can survive locally
@@ -308,7 +320,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
                 branch: &current_branch,
                 release_branches: &cfg.release_branches,
             };
-            if dispatch_groups.is_some() {
+            if dispatch_groups.is_some() && crate_flag.is_none() {
                 // Per-crate consumers parse the `anodizer-output` lines; empty
                 // payloads are the established "nothing tagged" shape.
                 log.status(&branch_skip.line(&cfg));
@@ -349,11 +361,16 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
             refuse!(
                 "git_api_tagging: true is not supported with per-crate tagging \
                  (per-crate tags are pushed atomically with the bump commit); \
-                 remove git_api_tagging or use --crate <name> to tag one crate"
+                 remove git_api_tagging"
             );
         }
         log.status(&format!(
-            "running auto-tag (per-crate){}",
+            "running auto-tag{}{}",
+            if crate_flag.is_none() {
+                " (per-crate)"
+            } else {
+                ""
+            },
             if opts.dry_run { " (dry-run)" } else { "" }
         ));
         return run_per_crate_tag(
@@ -361,6 +378,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
                 groups,
                 is_flat_aggregate,
                 workspace_root: workspace_root_path.clone(),
+                crate_flag,
             },
             &opts,
             &cfg,
@@ -370,7 +388,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
                 remote: &remote,
                 config_push,
                 sign: effective_sign,
-                changelog_enabled,
+                changelog,
                 pre_hooks: &pre_hooks,
                 post_hooks: &post_hooks,
                 remote_tags: &remote_tags,
@@ -631,14 +649,14 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
             &remote_tags,
             &remote,
             [new_tag.as_str()],
-            false,
             opts.dry_run,
             &log,
         )?;
+        changelog.warn(&log);
         create_tags(&[(new_tag.clone(), prev_for_custom)], opts.dry_run)?;
         println!("new_tag={}", new_tag);
         println!("old_tag=");
-        println!("part=custom");
+        println!("part={}", Chosen::Custom.part());
         return Ok(());
     }
 
@@ -737,6 +755,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         new_tag,
         new_version,
         old_tag: old_tag_str,
+        chosen,
         ..
     } = plan;
     let old_tag_str = old_tag_str.as_str();
@@ -755,18 +774,11 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         reads,
         &log,
     )?;
-    // The writeback makes a bump commit unless the manifest already carries
-    // the version (a manual bump, or a re-run after a push that failed).
-    let head_moves = (workspace_info.is_some()
-        || (crate_path.is_some() && version_sync_enabled)
-        || (crate_path.is_none() && (!crate_version_files.is_empty() || changelog_enabled)))
-        && cargo_current_ver.as_deref() != Some(new_version.as_str());
     super::family_ahead::refuse_an_unpushed_tag(
         &workspace_root_path,
         &remote_tags,
         &remote,
         tags_to_cut.iter().map(|(tag, _)| tag.as_str()),
-        head_moves,
         opts.dry_run,
         &log,
     )?;
@@ -805,6 +817,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     // `on: push: tags:` release trigger. It is only safe with a
     // `workflow_run`-triggered release; the tag-push pattern
     // must leave it off or the release silently never fires.
+    changelog.warn(&log);
     if let Some(ws) = workspace_info {
         let root = workspace_root_path.as_path();
         // Lockstep moves every declared crate at once, so the enrollment is
@@ -918,20 +931,9 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         ));
     }
 
-    // A first tag is `initial_version` (or the manifest's version), never the
-    // bump applied to anything, so the bump level would misname it.
-    let first_tag = old_tag_str.is_empty() && matches!(version_flag, VersionFlag::Unset);
-    let part_str = match bump {
-        _ if first_tag => "initial",
-        BumpKind::Major => "major",
-        BumpKind::Minor => "minor",
-        BumpKind::Patch => "patch",
-        BumpKind::None => "none",
-    };
-
     println!("new_tag={}", new_tag);
     println!("old_tag={}", old_tag_str);
-    println!("part={}", part_str);
+    println!("part={}", chosen.part());
 
     Ok(())
 }

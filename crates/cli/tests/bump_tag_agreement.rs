@@ -27,7 +27,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
                 .env("GIT_AUTHOR_NAME", "Test")
                 .env("GIT_AUTHOR_EMAIL", "test@example.com")
                 .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.com");
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                // Two repositories built alike get the same commit ids, so
+                // the changelogs they render (which name short hashes) and
+                // the trees holding them compare equal.
+                .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+                .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z");
             cmd
         },
         "git",
@@ -753,6 +758,18 @@ fn the_changelog_flag_writes_the_changelog_or_says_why_not_in_every_config_mode(
                 }
             }
             let files = git(dir, &["show", "--name-only", "--format=", "HEAD"]);
+            // A run that cuts nothing prints its skip line and no warning.
+            let idle = run(dir, &["tag", "--changelog", "--dry-run"]);
+            let idle_err = String::from_utf8_lossy(&idle.stderr).to_string();
+            assert!(
+                String::from_utf8_lossy(&idle.stdout).contains("part=none")
+                    || String::from_utf8_lossy(&idle.stdout).contains("crates=[]"),
+                "{label}: the re-run cuts nothing:\n{idle_err}"
+            );
+            assert!(
+                !idle_err.contains("--changelog renders no changelog"),
+                "{label}: a run that cuts nothing warns:\n{idle_err}"
+            );
             assert_eq!(
                 files.lines().any(|f| f == "CHANGELOG.md"),
                 warning.is_none(),
@@ -779,4 +796,296 @@ fn the_changelog_flag_writes_the_changelog_or_says_why_not_in_every_config_mode(
             }
         }
     }
+    // The page quotes both warnings as the binary prints them; its other two
+    // Warning lines are held by
+    // `the_writeback_refusals_quoted_in_the_auto_tagging_docs_are_what_tag_and_bump_print`.
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/auto-tagging.md");
+    let quoted: Vec<&str> = page
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("Warning "))
+        .collect();
+    assert_eq!(quoted.len(), 4, "the page quotes four Warning lines");
+    let flag_lines: Vec<&str> = quoted
+        .into_iter()
+        .filter(|l| l.starts_with("--changelog "))
+        .collect();
+    assert_eq!(flag_lines, [WITHOUT_BLOCK, SKIPPED]);
+}
+
+fn run_any(dir: &Path, args: &[&str]) -> std::process::Output {
+    anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .env_remove("GITHUB_ACTIONS")
+        .env_remove("CI")
+        .output()
+        .unwrap()
+}
+
+fn text(out: &std::process::Output) -> (String, String) {
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// A bare repository named `origin` of `dir`, holding its branch and tags.
+fn with_origin(dir: &Path) -> TempDir {
+    let bare = TempDir::new().unwrap();
+    git(bare.path(), &["init", "-q", "--bare", "-b", "master"]);
+    git(
+        dir,
+        &["remote", "add", "origin", bare.path().to_str().unwrap()],
+    );
+    git(dir, &["push", "-q", "origin", "master", "--tags"]);
+    bare
+}
+
+/// `version_sync` on for the single crate, so `tag` writes its manifest and
+/// commits, as it does in the other modes.
+fn sync_single(dir: &Path, mode: &str) {
+    if mode != "single" {
+        return;
+    }
+    let path = dir.join(".anodizer.yaml");
+    let yaml = std::fs::read_to_string(&path).unwrap().replace(
+        "tag_template: \"v{{ Version }}\"\n",
+        "tag_template: \"v{{ Version }}\"\n    version_sync:\n      enabled: true\n",
+    );
+    std::fs::write(&path, yaml).unwrap();
+    git(dir, &["commit", "-q", "-am", "chore: sync the version"]);
+}
+
+/// The manifest holding `app`'s version in `mode`.
+fn app_manifest(mode: &str) -> &'static str {
+    match mode {
+        "lockstep" | "no-crates" => "Cargo.toml",
+        _ => "app/Cargo.toml",
+    }
+}
+
+/// Set `app`'s version (the shared one in lockstep) to `version` and commit.
+fn set_app_version(dir: &Path, mode: &str, from: &str, version: &str) {
+    let path = dir.join(app_manifest(mode));
+    let body = std::fs::read_to_string(&path).unwrap().replace(
+        &format!("version = \"{from}\""),
+        &format!("version = \"{version}\""),
+    );
+    std::fs::write(&path, body).unwrap();
+    git(
+        dir,
+        &["commit", "-q", "-am", "chore: set the version by hand"],
+    );
+}
+
+/// The `tag` arguments that cut `app` in `mode`: the bare command where one
+/// tag family is cut, `--crate app` where each crate tags on its own.
+fn tag_app<'a>(mode: &str, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec!["tag"];
+    if matches!(mode, "per-crate" | "workspaces") {
+        args.extend(["--crate", "app"]);
+    }
+    args.extend_from_slice(extra);
+    args
+}
+
+fn field<'a>(stdout: &'a str, key: &str) -> Option<&'a str> {
+    stdout.lines().find_map(|l| l.strip_prefix(key))
+}
+
+/// `tag --crate core` in a group sharing one tag cuts what the bare `tag`
+/// cuts: the whole group moves, the commit carries the same tree (the
+/// changelog included) and one line names the group's crates.
+#[test]
+fn a_crate_tag_in_a_shared_group_cuts_what_the_bare_tag_cuts() {
+    for shape in ["workspaces", "per-crate"] {
+        let build = || {
+            let tmp = group_repo(shape);
+            let dir = tmp.path();
+            let path = dir.join(".anodizer.yaml");
+            let mut yaml = std::fs::read_to_string(&path).unwrap();
+            yaml.push_str("changelog: {}\n");
+            std::fs::write(&path, yaml).unwrap();
+            git(dir, &["commit", "-q", "-am", "chore: write a changelog"]);
+            let file = dir.join("app/src/main.rs");
+            std::fs::write(&file, "fn main() { }\n").unwrap();
+            git(dir, &["commit", "-q", "-am", "feat: app only"]);
+            tmp
+        };
+        let bare = build();
+        let one = build();
+        run(bare.path(), &["tag", "--changelog"]);
+        let out = run(one.path(), &["tag", "--crate", "core", "--changelog"]);
+        let (stdout, stderr) = text(&out);
+        assert_eq!(
+            field(&stdout, "new_tag="),
+            Some("g-v0.2.0"),
+            "[{shape}] {stdout}"
+        );
+        assert_eq!(field(&stdout, "part="), Some("minor"), "[{shape}] {stdout}");
+        assert_eq!(
+            stderr.matches("tagging 'core' with its group (").count(),
+            1,
+            "[{shape}] {stderr}"
+        );
+        for args in [
+            &["ls-tree", "-r", "HEAD"][..],
+            &["tag", "--points-at", "HEAD"][..],
+            &["log", "--format=%s", "-1"][..],
+        ] {
+            assert_eq!(
+                git(bare.path(), args),
+                git(one.path(), args),
+                "[{shape}] git {args:?} differs between the bare tag and tag --crate core"
+            );
+        }
+    }
+}
+
+/// A manifest set ahead of the newest tag by hand is cut at its own version
+/// with `part=manifest`, `bump` previews the same level, and the bump commit
+/// carries the changelog although the version file is already right.
+#[test]
+fn a_manifest_ahead_of_the_tag_is_cut_as_manifest_with_its_changelog_in_every_config_mode() {
+    for mode in MODES {
+        let tmp = repo(mode, "0.1.0", true, "changelog: {}\n");
+        let dir = tmp.path();
+        sync_single(dir, mode);
+        set_app_version(dir, mode, "0.1.0", "0.3.0");
+        let rows = bump_plan(dir, mode, &[]);
+        assert_eq!(
+            rows["app"].level, "manifest",
+            "[{mode}] {}",
+            rows["app"].reason
+        );
+        assert_eq!(rows["app"].next.as_deref(), Some("0.3.0"), "[{mode}]");
+        let before = git(dir, &["rev-parse", "HEAD"]);
+        let out = run(dir, &tag_app(mode, &["--changelog"]));
+        let (stdout, _) = text(&out);
+        assert_eq!(
+            field(&stdout, "part="),
+            Some("manifest"),
+            "[{mode}] {stdout}"
+        );
+        let prefix = crates_of(mode).iter().find(|(n, _)| *n == "app").unwrap().1;
+        assert_eq!(
+            field(&stdout, "new_tag="),
+            Some(format!("{prefix}0.3.0").as_str()),
+            "[{mode}]"
+        );
+        assert_ne!(
+            before,
+            git(dir, &["rev-parse", "HEAD"]),
+            "[{mode}] no bump commit"
+        );
+        let files = git(dir, &["show", "--name-only", "--format=", "HEAD"]);
+        assert!(
+            files.lines().any(|f| f.ends_with("CHANGELOG.md")),
+            "[{mode}] the bump commit's files:\n{files}"
+        );
+    }
+}
+
+/// A tag at HEAD that the remote does not hold collides once the run would
+/// move HEAD: a writeback that changes only the changelog moves it, and a
+/// run that writes nothing does not.
+#[test]
+fn a_changelog_only_writeback_moves_head_past_an_unpushed_tag_in_every_config_mode() {
+    for mode in MODES {
+        let tmp = repo(mode, "0.1.0", true, "changelog: {}\n");
+        let dir = tmp.path();
+        sync_single(dir, mode);
+        let _origin = with_origin(dir);
+        set_app_version(dir, mode, "0.1.0", "0.1.1");
+        let prefix = crates_of(mode).iter().find(|(n, _)| *n == "app").unwrap().1;
+        git(dir, &["tag", &format!("{prefix}0.1.1")]);
+        let refusal = "already exists in this clone and the remote 'origin' does not hold it";
+        let (_, quiet) = text(&run(dir, &tag_app(mode, &["--dry-run"])));
+        assert!(
+            !quiet.contains(refusal),
+            "[{mode}] no write, no collision:\n{quiet}"
+        );
+        let (_, moving) = text(&run(dir, &tag_app(mode, &["--changelog", "--dry-run"])));
+        assert!(
+            moving.contains(refusal),
+            "[{mode}] the changelog moves HEAD:\n{moving}"
+        );
+    }
+}
+
+/// A family tag only the remote holds is fetched when its commit is here
+/// and the run plans from it; when its commit is not, the run stops naming
+/// `git fetch --tags`. Neither plans a first tag.
+#[test]
+fn a_tag_only_the_remote_holds_is_fetched_or_named_in_every_config_mode() {
+    for mode in MODES {
+        let prefix = crates_of(mode).iter().find(|(n, _)| *n == "app").unwrap().1;
+        let tmp = repo(mode, "0.1.0", true, "");
+        let work = tmp.path();
+        let origin = with_origin(work);
+        let clone_dir = TempDir::new().unwrap();
+        git(
+            clone_dir.path(),
+            &[
+                "clone",
+                "-q",
+                "--no-tags",
+                origin.path().to_str().unwrap(),
+                "c",
+            ],
+        );
+        let clone = clone_dir.path().join("c");
+        commit(work, mode, "fix: published elsewhere");
+        let tag = format!("{prefix}0.1.1");
+        git(work, &["tag", &tag]);
+        git(work, &["push", "-q", "origin", &tag]);
+
+        let out = run_any(&clone, &tag_app(mode, &["--dry-run"]));
+        let (stdout, stderr) = text(&out);
+        assert!(
+            !out.status.success(),
+            "[{mode}] planned without the remote tag:\n{stdout}"
+        );
+        assert!(
+            stderr.contains("git fetch --tags origin"),
+            "[{mode}] {stderr}"
+        );
+        assert!(!stdout.contains("part=initial"), "[{mode}] {stdout}");
+
+        git(work, &["push", "-q", "origin", "master"]);
+        git(
+            &clone,
+            &["pull", "-q", "--no-tags", "--ff-only", "origin", "master"],
+        );
+        commit(&clone, mode, "fix: after the remote tag");
+        let (stdout, stderr) = text(&run(&clone, &tag_app(mode, &["--dry-run"])));
+        assert_eq!(
+            field(&stdout, "new_tag="),
+            Some(format!("{prefix}0.1.2").as_str()),
+            "[{mode}] {stdout}\n{stderr}"
+        );
+        assert_eq!(field(&stdout, "part="), Some("patch"), "[{mode}]");
+    }
+}
+
+/// The release workflow's `tag --push --changelog` in a lockstep workspace
+/// plans from the newest tag with the bump the commits ask for.
+#[test]
+fn the_lockstep_push_flow_plans_from_the_newest_tag_with_a_bump_level() {
+    let tmp = repo("lockstep", "0.30.0", true, "changelog: {}\n");
+    let dir = tmp.path();
+    let origin = with_origin(dir);
+    commit(dir, "lockstep", "feat: a feature");
+    let (stdout, stderr) = text(&run(dir, &["tag", "--push", "--changelog"]));
+    assert_eq!(
+        field(&stdout, "old_tag="),
+        Some("v0.30.0"),
+        "{stdout}\n{stderr}"
+    );
+    assert_eq!(field(&stdout, "new_tag="), Some("v0.31.0"), "{stdout}");
+    assert_eq!(field(&stdout, "part="), Some("minor"), "{stdout}");
+    assert!(git(origin.path(), &["tag"]).lines().any(|t| t == "v0.31.0"));
+    let files = git(dir, &["show", "--name-only", "--format=", "HEAD"]);
+    assert!(files.lines().any(|f| f == "CHANGELOG.md"), "{files}");
 }

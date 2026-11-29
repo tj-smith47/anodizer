@@ -146,6 +146,7 @@ Re-running a release is safe — the bump is a no-op when it has already happene
 
 - **Formula already current** — if the formula's `url` / `tag:` / `version` already reference the new release, anodizer logs `formula … already at <version> — skipping (idempotent)` and opens nothing.
 - **Open PR already exists** — if a bump branch from this run's head already has an open PR, anodizer logs `open PR already bumps … — skipping (idempotent)` and opens no duplicate.
+- **PR already merged** — when no bump PR for the version is open, the reconcile searches the formula repository for a merged PR carrying the title the bump would open; a match reports the version published, so the re-run opens nothing. A PR closed without being merged does not count.
 - **Branch re-created** — a stale bump branch from a prior failed run is force-moved to the fresh upstream base, so the retried bump starts clean.
 
 ## GitHub host

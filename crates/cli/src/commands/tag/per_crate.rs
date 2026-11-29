@@ -3,8 +3,12 @@ use super::*;
 /// The groups a per-crate run tags, and a skip line for each group it does not.
 pub(crate) struct PerCrateTags {
     pub results: Vec<GroupTagResult>,
-    /// `skipped tag for crate 'a' — <reason>`, one per group left untagged.
+    /// `skipped tag for crate 'a' — <reason>`, one per group left untagged
+    /// (`skipped tag — <reason>` under `--crate`).
     pub skipped: Vec<String>,
+    /// The previous tag of the last group left untagged, which `--crate`
+    /// prints as `new_tag=` and `old_tag=` when it cuts nothing.
+    pub skipped_prev: Option<String>,
 }
 
 /// Compute tag results for all per-crate groups, performing change detection.
@@ -17,8 +21,13 @@ pub(crate) fn compute_per_crate_tags(
     git_config: Option<&GitConfig>,
     preloaded_config: Option<&anodizer_core::config::Config>,
     remote_tags: &git::RemoteTags,
+    spelling: Spelling<'_>,
     log: &StageLogger,
 ) -> Result<PerCrateTags> {
+    let version_override = match spelling {
+        Spelling::Crate { version_override } => version_override,
+        Spelling::Loop => None,
+    };
     // Use the already-loaded config when available to avoid a redundant disk
     // read; fall back to a fresh load, then to an empty default for fixture
     // repos that have no config file (e.g. integration-test temp dirs).
@@ -46,6 +55,11 @@ pub(crate) fn compute_per_crate_tags(
 
     let mut results: Vec<GroupTagResult> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
+    let mut skipped_prev: Option<String> = None;
+    let line = |skip: &NoCut<'_>, group_cfg: &ResolvedConfig, names: &[&str]| match spelling {
+        Spelling::Loop => skip.crate_line(group_cfg, names),
+        Spelling::Crate { .. } => skip.line(group_cfg),
+    };
 
     for group in groups {
         let names: Vec<&str> = group.iter().map(|c| c.name.as_str()).collect();
@@ -54,13 +68,21 @@ pub(crate) fn compute_per_crate_tags(
             prev_tag,
             manifest,
             decision,
-        } = group_window(workspace_root, group, cfg, reads, &changed)?;
+        } = group_window(
+            workspace_root,
+            group,
+            cfg,
+            reads,
+            &changed,
+            version_override.is_some(),
+        )?;
         let tag_prefix = group_cfg.tag_prefix.clone();
         let Some(decision) = decision else {
             let skip = NoCut::NoChanges {
                 since: prev_tag.as_deref(),
             };
-            skipped.push(skip.crate_line(&group_cfg, &names));
+            skipped.push(line(&skip, &group_cfg, &names));
+            skipped_prev = prev_tag;
             continue;
         };
 
@@ -73,25 +95,27 @@ pub(crate) fn compute_per_crate_tags(
                 prev_tag: prev_tag.as_deref(),
                 bump: decision.kind,
                 cargo_current_ver: manifest,
-                version_override: None,
+                version_override: version_override.map(str::to_string),
             },
             log,
         )?
         else {
-            // A group of several crates shares one version, which `--version`
-            // cannot set.
-            let version_flag = match names.as_slice() {
-                [one] => Some(format!("--crate {one} --version")),
-                _ => None,
+            // `--version` sets one group's version, so the loop names the
+            // `--crate` spelling that takes it.
+            let version_flag = match spelling {
+                Spelling::Crate { .. } => "--version".to_string(),
+                Spelling::Loop => format!("--crate {} --version", names[0]),
             };
             let skip = NoCut::NoBump {
                 decision: &decision,
                 prev_tag: prev_tag.as_deref(),
-                version_flag: version_flag.as_deref(),
+                version_flag: Some(&version_flag),
             };
-            skipped.push(skip.crate_line(&group_cfg, &names));
+            skipped.push(line(&skip, &group_cfg, &names));
+            skipped_prev = prev_tag;
             continue;
         };
+        let chosen = plan.chosen;
         let new_version = plan.new_version;
         let old_tag_str = plan.old_tag.as_str();
 
@@ -119,7 +143,15 @@ pub(crate) fn compute_per_crate_tags(
             &new_version,
             &group_cfg,
             &sibling_prefixes,
-            VersionFlag::Refused,
+            match spelling {
+                Spelling::Loop => VersionFlag::Refused,
+                Spelling::Crate {
+                    version_override: Some(_),
+                } => VersionFlag::Given,
+                Spelling::Crate {
+                    version_override: None,
+                } => VersionFlag::Unset,
+            },
             TagReads {
                 root: workspace_root,
                 git_config,
@@ -152,10 +184,15 @@ pub(crate) fn compute_per_crate_tags(
             old_version: git::version_from_tag(old_tag_str),
             prev_tag: (!old_tag_str.is_empty()).then(|| old_tag_str.to_string()),
             crate_version_files,
+            chosen,
         });
     }
 
-    Ok(PerCrateTags { results, skipped })
+    Ok(PerCrateTags {
+        results,
+        skipped,
+        skipped_prev,
+    })
 }
 /// Template vars + process env every tag hook site provides: `Tag`,
 /// `PrefixedTag`, `Version`, `PreviousTag` plus `ANODIZER_CURRENT_TAG` /
@@ -295,11 +332,19 @@ pub(crate) fn run_per_crate_tag(
         groups,
         is_flat_aggregate,
         workspace_root,
+        crate_flag,
     } = dispatch;
+    let spelling = match &crate_flag {
+        Some(version) => Spelling::Crate {
+            version_override: version.as_deref(),
+        },
+        None => Spelling::Loop,
+    };
     let cwd = workspace_root.clone();
     let PerCrateTags {
         results: tag_results,
         skipped,
+        skipped_prev,
     } = compute_per_crate_tags(
         &workspace_root,
         &groups,
@@ -308,25 +353,42 @@ pub(crate) fn run_per_crate_tag(
         git_config,
         anodizer_config,
         controls.remote_tags,
+        spelling,
         log,
     )?;
+    if tag_results.is_empty() {
+        match spelling {
+            Spelling::Loop => {
+                for line in &skipped {
+                    log.status(line);
+                }
+                println!("anodizer-output crates=[]");
+                println!("anodizer-output versions={{}}");
+            }
+            Spelling::Crate { .. } => {
+                for line in &skipped {
+                    log.status(line);
+                }
+                let prev = skipped_prev.as_deref().unwrap_or("");
+                println!("new_tag={prev}");
+                println!("old_tag={prev}");
+                println!("part=none");
+            }
+        }
+        return Ok(());
+    }
     for line in &skipped {
         log.status(line);
     }
-
-    if tag_results.is_empty() {
-        println!("anodizer-output crates=[]");
-        println!("anodizer-output versions={{}}");
-        return Ok(());
+    if let (Spelling::Crate { .. }, Some(group)) = (spelling, tag_results.first())
+        && group.crate_names.len() > 1
+        && let Some(name) = opts.crate_name.as_deref()
+    {
+        log.status(&format!(
+            "tagging '{name}' with its group ({}), which shares one version",
+            group.crate_names.join(", ")
+        ));
     }
-    // A crate whose manifest already carries its new version is not
-    // rewritten; any other makes the bump commit.
-    let head_moves = tag_results.iter().any(|r| {
-        r.version_updates.iter().any(|(path, version)| {
-            anodizer_core::config::package_version(&workspace_root.join(path)).as_deref()
-                != Some(version.as_str())
-        })
-    });
     super::family_ahead::refuse_an_unpushed_tag(
         &workspace_root,
         controls.remote_tags,
@@ -334,7 +396,6 @@ pub(crate) fn run_per_crate_tag(
         tag_results
             .iter()
             .flat_map(|r| r.new_tags.iter().map(|(tag, _)| tag.as_str())),
-        head_moves,
         opts.dry_run,
         log,
     )?;
@@ -372,7 +433,8 @@ pub(crate) fn run_per_crate_tag(
     // One changelog target per bumped crate across all groups, each rendered
     // from its OWN group's previous tag to ITS new version. Empty when the
     // refresh is disabled.
-    let mut changelog_targets = if controls.changelog_enabled {
+    controls.changelog.warn(log);
+    let mut changelog_targets = if controls.changelog.enabled {
         plan_changelog_targets(&cwd, &tag_results)
     } else {
         Vec::new()
@@ -801,8 +863,17 @@ pub(crate) fn run_per_crate_tag(
     // unprinted (a CI consumer would read the missing payload as "nothing
     // tagged" while live tags exist). In dry-run the lines still appear so CI
     // can observe what would be tagged.
-    println!("anodizer-output crates={}", crates_json);
-    println!("anodizer-output versions={}", versions_json);
+    match (spelling, tag_results.first()) {
+        (Spelling::Crate { .. }, Some(group)) => {
+            println!("new_tag={}", all_new_tags[0]);
+            println!("old_tag={}", group.prev_tag.as_deref().unwrap_or(""));
+            println!("part={}", group.chosen.part());
+        }
+        _ => {
+            println!("anodizer-output crates={}", crates_json);
+            println!("anodizer-output versions={}", versions_json);
+        }
+    }
 
     // Post hooks run only after the push succeeded, mirroring the closure's
     // post-push placement (a failed push must not fire release-announce-style

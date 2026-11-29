@@ -296,7 +296,12 @@ pub fn rewrite_version_in_files(
             }
         }
         if !edits.is_empty() {
-            pending.push((path, apply_edits(&original, edits)));
+            let body = apply_edits(&original, edits);
+            // A rewrite to the bytes already there is no write, so the
+            // writeback's plan pass does not count it as a commit.
+            if body != original {
+                pending.push((path, body));
+            }
         }
     }
 

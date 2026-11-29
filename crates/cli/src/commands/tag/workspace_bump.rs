@@ -48,12 +48,18 @@ pub(crate) fn apply_workspace_bump(
         })
         .collect();
 
-    if rows.iter().all(|r| r.level == BumpLevel::Skip) {
+    // A manifest already at the new version (a manual bump) still gets its
+    // changelog section, in a commit of its own; its manifests and version
+    // files were moved by hand.
+    let moves = rows.iter().any(|r| r.level != BumpLevel::Skip);
+    if !moves {
         log.verbose(&format!(
             "workspace already at {}, nothing to sync",
             new_version
         ));
-        return Ok(false);
+        if !cl.enabled {
+            return Ok(false);
+        }
     }
 
     // Lockstep splits the changelog destinations: per-crate files get one target
@@ -127,27 +133,28 @@ pub(crate) fn apply_workspace_bump(
     let write = |log: &StageLogger| -> Result<bool> {
         // `apply_plan` heals every minimum in this workspace as the last step of its
         // dep-spec propagation, so the real path needs no separate sweep.
-        apply_plan(workspace_root, &rows, false, log)?;
-
-        let lockfile = super::refresh_cargo_lock(workspace_root, workspace_root, log)?;
-
-        let mut staged: Vec<PathBuf> = Vec::new();
-        let root_manifest = ws.root.join("Cargo.toml");
-        staged.push(root_manifest.clone());
-        for m in &members {
-            if m.manifest_path != root_manifest && !staged.contains(&m.manifest_path) {
-                staged.push(m.manifest_path.clone());
+        let mut staged_rel: Vec<String> = Vec::new();
+        if moves {
+            apply_plan(workspace_root, &rows, false, log)?;
+            let lockfile = super::refresh_cargo_lock(workspace_root, workspace_root, log)?;
+            let root_manifest = ws.root.join("Cargo.toml");
+            let mut staged: Vec<PathBuf> = vec![root_manifest.clone()];
+            for m in &members {
+                if m.manifest_path != root_manifest && !staged.contains(&m.manifest_path) {
+                    staged.push(m.manifest_path.clone());
+                }
             }
+            staged_rel.extend(
+                staged
+                    .iter()
+                    .map(|p| anodizer_core::path_util::display_under_root(workspace_root, p)),
+            );
+            staged_rel.extend(lockfile);
         }
-        let mut staged_rel: Vec<String> = staged
-            .iter()
-            .map(|p| anodizer_core::path_util::display_under_root(workspace_root, p))
-            .collect();
-        staged_rel.extend(lockfile);
 
         // version_files are repo-root-relative already; rewrite the shared old→new
         // and fold the changed paths into the same bump commit.
-        if let Some(old) = vf.old {
+        if let Some(old) = vf.old.filter(|_| moves) {
             let plan = shared_version_files_plan(vf.units, old, new_version)?;
             let vf_changed = rewrite_and_stage_version_files(workspace_root, &plan, false, log)?;
             for f in vf_changed {
@@ -220,17 +227,19 @@ pub(crate) fn apply_workspace_bump(
         )
     };
     super::refuse_writes_over_edits(workspace_root, dry_run, false, log, &write)?;
+    let moved = format!(
+        "{} → {new_version}",
+        anodizer_core::text::count_noun(
+            rows.iter().filter(|r| r.level != BumpLevel::Skip).count(),
+            "workspace crate",
+            "workspace crates"
+        )
+    );
     if dry_run {
-        log.status(&format!(
-            "(dry-run) would bump {} → {}",
-            anodizer_core::text::count_noun(
-                rows.iter().filter(|r| r.level != BumpLevel::Skip).count(),
-                "workspace crate",
-                "workspace crates"
-            ),
-            new_version
-        ));
-        if let Some(old) = vf.old {
+        if moves {
+            log.status(&format!("(dry-run) would bump {moved}"));
+        }
+        if let Some(old) = vf.old.filter(|_| moves) {
             let plan = shared_version_files_plan(vf.units, old, new_version)?;
             rewrite_and_stage_version_files(workspace_root, &plan, true, log)?;
         }
@@ -260,18 +269,11 @@ pub(crate) fn apply_workspace_bump(
         return Ok(false);
     }
 
-    super::guard_the_writeback(workspace_root, || write(log))?;
-
-    log.status(&format!(
-        "bumped {} → {}",
-        anodizer_core::text::count_noun(
-            rows.iter().filter(|r| r.level != BumpLevel::Skip).count(),
-            "workspace crate",
-            "workspace crates"
-        ),
-        new_version
-    ));
-    Ok(true)
+    let committed = super::guard_the_writeback(workspace_root, || write(log))?;
+    if moves {
+        log.status(&format!("bumped {moved}"));
+    }
+    Ok(committed)
 }
 
 /// Refuse a run over crates whose Cargo layout cargo refuses, before anything

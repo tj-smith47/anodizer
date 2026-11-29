@@ -558,80 +558,7 @@ pub(crate) fn resolve_upstream_coords(
     }
 }
 
-/// One PR-mode entry's open-PR coordinates for [`reconcile_open_prs`].
-pub(crate) struct PrReconcileTarget {
-    /// Publisher name, used only to label the probe's log lines and errors.
-    pub publisher: String,
-    /// The API base the upstream lives on ([`crate::preflight::OpenPrQuery::api_base`]).
-    pub api_base: String,
-    /// The EXACT pull-request title this publisher's submitter would open
-    /// for `package` at `version`. Source it by calling the submitter's own
-    /// title-building code rather than re-deriving the format here: a probe
-    /// that re-derives what the submitter already knows drifts silently, and
-    /// a drifted probe reports `Complete` for a PR that was never opened.
-    pub title: String,
-    pub upstream_owner: String,
-    pub upstream_repo: String,
-    pub package: String,
-    pub version: String,
-    pub token: Option<String>,
-}
-
-/// Reconcile a PR-mode publisher against its upstream index: `Complete` only
-/// when EVERY target already has an open PR for its exact package+version.
-///
-/// All-or-nothing by design — a publisher that skipped its `run()` on mixed
-/// state would never submit the missing entries. On mixed state the caller
-/// falls through to `run()`, which owns the per-entry duplicate-PR self-skip.
-/// A search failure is `Unknown` (fail toward publishing) rather than a false
-/// "no PR", which would open a duplicate.
-pub(crate) fn reconcile_open_prs(
-    targets: &[PrReconcileTarget],
-    policy: &anodizer_core::retry::RetryPolicy,
-    deadline: Option<std::time::Instant>,
-    log: &StageLogger,
-) -> anodizer_core::ReconcileState {
-    use crate::preflight::{OpenPrLookup, OpenPrQuery, query_open_version_pr};
-    use anodizer_core::ReconcileState;
-
-    if targets.is_empty() {
-        return ReconcileState::Absent;
-    }
-    let mut notes: Vec<String> = Vec::new();
-    for t in targets {
-        let query = OpenPrQuery {
-            publisher: &t.publisher,
-            api_base: &t.api_base,
-            expect_title: Some(&t.title),
-            upstream_owner: &t.upstream_owner,
-            upstream_repo: &t.upstream_repo,
-            package: &t.package,
-            version: &t.version,
-        };
-        match query_open_version_pr(&query, t.token.as_deref(), policy, deadline, log) {
-            Ok(OpenPrLookup::Found(url)) => {
-                notes.push(format!("open PR for {} {}: {url}", t.package, t.version));
-            }
-            Ok(OpenPrLookup::NotFound) => return ReconcileState::Absent,
-            Ok(OpenPrLookup::ItemWithoutUrl) => {
-                return ReconcileState::Unknown {
-                    reason: format!(
-                        "PR search for {} {} returned a row without html_url",
-                        t.package, t.version
-                    ),
-                };
-            }
-            Err(e) => {
-                return ReconcileState::Unknown {
-                    reason: format!("PR search failed for {} {}: {e:#}", t.package, t.version),
-                };
-            }
-        }
-    }
-    ReconcileState::Complete {
-        note: notes.join(", "),
-    }
-}
+pub(crate) use super::pr_reconcile::{PrReconcileTarget, reconcile_open_prs};
 
 /// Submit a pull request if `repo.pull_request.enabled` is true.
 ///
@@ -2811,15 +2738,114 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_open_prs_is_absent_when_no_open_pr_matches() {
+    fn reconcile_open_prs_is_absent_when_no_open_or_merged_pr_matches() {
         let t = probe_target("mytool", "Update mytool manifest to 1.2.3");
         let state = run_probe(
             std::slice::from_ref(&t),
-            vec![json_200(r#"{"total_count":0,"items":[]}"#)],
+            vec![
+                json_200(r#"{"total_count":0,"items":[]}"#),
+                json_200(r#"{"total_count":0,"items":[]}"#),
+            ],
         );
         assert!(
             matches!(state, anodizer_core::ReconcileState::Absent),
-            "no open PR means run() must still submit: {state:?}"
+            "no open or merged PR means run() must still submit: {state:?}"
+        );
+    }
+
+    /// A merged PR means upstream already holds the version, so a re-run
+    /// whose bytes differ must not open a second PR for it.
+    #[test]
+    fn reconcile_open_prs_is_complete_when_the_versions_pr_was_already_merged() {
+        let t = probe_target("mytool", "Update mytool manifest to 1.2.3");
+        let state = run_probe(
+            std::slice::from_ref(&t),
+            vec![
+                json_200(r#"{"total_count":0,"items":[]}"#),
+                json_200(
+                    r#"{"total_count":1,"items":[{"title":"Update mytool manifest to 1.2.3","html_url":"https://github.com/upstream-org/bucket/pull/9"}]}"#,
+                ),
+            ],
+        );
+        match state {
+            anodizer_core::ReconcileState::Complete { note } => {
+                assert!(
+                    note.contains("merged PR for mytool 1.2.3") && note.contains("pull/9"),
+                    "note must name the merged PR: {note}"
+                );
+            }
+            other => panic!("expected Complete, got {other:?}"),
+        }
+    }
+
+    /// The merged search asks GitHub for merged PRs only, so a closed PR that
+    /// was never merged leaves the version unpublished.
+    #[test]
+    fn the_merged_pr_search_asks_for_merged_prs_only() {
+        let search = |state: &str| -> &'static str {
+            let q = format!("repo:upstream-org/bucket is:pr is:{state} mytool 1.2.3 in:title");
+            Box::leak(
+                format!(
+                    "/search/issues?q={}&per_page=30",
+                    anodizer_core::url::percent_encode_unreserved(&q)
+                )
+                .into_boxed_str(),
+            )
+        };
+        let empty = json_200(r#"{"total_count":0,"items":[]}"#);
+        let (addr, req_log) = spawn_scripted_responder(vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: search("open"),
+                response: empty,
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: search("merged"),
+                response: empty,
+                times: None,
+            },
+        ]);
+        let mut t = probe_target("mytool", "Update mytool manifest to 1.2.3");
+        t.api_base = format!("http://{addr}");
+        let log = StageLogger::new("publish", Verbosity::Quiet);
+        let state = super::reconcile_open_prs(
+            std::slice::from_ref(&t),
+            &anodizer_core::retry::RetryPolicy::PREFLIGHT,
+            None,
+            &log,
+        );
+        assert!(
+            matches!(state, anodizer_core::ReconcileState::Absent),
+            "no open or merged PR is Absent: {state:?}"
+        );
+        let paths: Vec<String> = req_log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![search("open").to_string(), search("merged").to_string()],
+            "the open search, then the merged one, and no search over closed PRs"
+        );
+    }
+
+    #[test]
+    fn reconcile_open_prs_is_unknown_when_the_merged_search_fails() {
+        let t = probe_target("mytool", "Update mytool manifest to 1.2.3");
+        let state = run_probe(
+            std::slice::from_ref(&t),
+            vec![
+                json_200(r#"{"total_count":0,"items":[]}"#),
+                json_200("not json at all"),
+            ],
+        );
+        assert!(
+            matches!(state, anodizer_core::ReconcileState::Unknown { .. }),
+            "a failed merged search must not read as a clean miss: {state:?}"
         );
     }
 
@@ -2830,9 +2856,14 @@ mod tests {
         // submitter title proves THIS release already has one open.
         let state = run_probe(
             std::slice::from_ref(&t),
-            vec![json_200(
-                r#"{"total_count":1,"items":[{"title":"Bump mytool to 1.2.3 in docs","html_url":"https://x/1"}]}"#,
-            )],
+            vec![
+                json_200(
+                    r#"{"total_count":1,"items":[{"title":"Bump mytool to 1.2.3 in docs","html_url":"https://x/1"}]}"#,
+                ),
+                json_200(
+                    r#"{"total_count":1,"items":[{"title":"Bump mytool to 1.2.3 in docs","html_url":"https://x/1"}]}"#,
+                ),
+            ],
         );
         assert!(
             matches!(state, anodizer_core::ReconcileState::Absent),
@@ -2881,6 +2912,7 @@ mod tests {
                 json_200(
                     r#"{"total_count":1,"items":[{"title":"Update tool-a manifest to 1.2.3","html_url":"https://x/1"}]}"#,
                 ),
+                json_200(r#"{"total_count":0,"items":[]}"#),
                 json_200(r#"{"total_count":0,"items":[]}"#),
             ],
         );

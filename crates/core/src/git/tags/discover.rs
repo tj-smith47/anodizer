@@ -292,10 +292,18 @@ fn collect_semver_tags_in(
     template_vars: Option<&TemplateVars>,
 ) -> Result<Vec<String>> {
     let tags_output = git_output_in(cwd, git_args)?;
-    if tags_output.is_empty() {
-        return Ok(vec![]);
-    }
+    semver_tags_among(tags_output.lines(), prefix, git_config, template_vars)
+}
 
+/// The tags among `tags` of the family `<prefix><version>`, filtered and
+/// sorted as [`get_all_semver_tags_in`] lists this clone's: the same
+/// `ignore_tags` / `ignore_tag_prefixes` and nightly filters, highest first.
+pub fn semver_tags_among<'a>(
+    tags: impl IntoIterator<Item = &'a str>,
+    prefix: &str,
+    git_config: Option<&GitConfig>,
+    template_vars: Option<&TemplateVars>,
+) -> Result<Vec<String>> {
     let (rendered_ignore_tags, rendered_ignore_prefixes) =
         render_ignore_patterns(git_config, template_vars);
     let ignore_tag_globs: Vec<glob::Pattern> = rendered_ignore_tags
@@ -304,8 +312,9 @@ fn collect_semver_tags_in(
         .collect();
 
     let matcher = TagTemplateMatcher::new(&super::family::prefix_tag_template(prefix), None)?;
-    let mut matching: Vec<(SemVer, String)> = tags_output
-        .lines()
+    let mut matching: Vec<(SemVer, String)> = tags
+        .into_iter()
+        .filter(|t| !t.is_empty())
         .filter(|t| !is_nightly_tag(t))
         .filter(|t| t.starts_with(prefix))
         .filter(|t| !ignore_tag_globs.iter().any(|g| g.matches(t)))
@@ -373,17 +382,23 @@ pub fn get_branch_semver_tags_in(
 /// Errors (unreachable remote, auth failure, …) propagate so callers can
 /// decide whether to fall back to the local tag list.
 pub fn list_remote_tag_names_in(cwd: &Path, remote: &str) -> Result<Vec<String>> {
-    list_remote_tag_names_limited(cwd, remote, crate::git::GIT_REMOTE_READ_TIMEOUT)
+    Ok(
+        list_remote_tags_limited(cwd, remote, crate::git::GIT_REMOTE_READ_TIMEOUT)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+    )
 }
 
-/// [`list_remote_tag_names_in`] under `limit`. Off a terminal anodizer holds,
-/// ssh runs with `BatchMode=yes`, so a host key or password prompt nobody can
-/// answer fails at once instead of waiting out the limit.
-fn list_remote_tag_names_limited(
+/// Each tag on `remote` with the commit it names, under `limit`. Off a
+/// terminal anodizer holds, ssh runs with `BatchMode=yes`, so a host key or
+/// password prompt nobody can answer fails at once instead of waiting out
+/// the limit.
+fn list_remote_tags_limited(
     cwd: &Path,
     remote: &str,
     limit: std::time::Duration,
-) -> Result<Vec<String>> {
+) -> Result<Vec<(String, String)>> {
     let args = ["ls-remote", "--tags", remote];
     let ssh = crate::run::ToolLimit::bounds_a_terminal_prompt()
         .then(|| batch_mode_ssh_command(cwd))
@@ -393,22 +408,32 @@ fn list_remote_tag_names_limited(
         .map(|cmd| vec![("GIT_SSH_COMMAND", cmd)])
         .unwrap_or_default();
     let output = crate::git::git_output_limited_in(cwd, &args, limit, &envs)?;
-    let mut seen = std::collections::HashSet::new();
-    let mut names = Vec::new();
+    let mut tags: Vec<(String, String)> = Vec::new();
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for line in output.lines() {
-        // Each line is `<sha>\trefs/tags/<name>[^{}]`.
-        let Some(refname) = line.split('\t').nth(1) else {
+        // Each line is `<sha>\trefs/tags/<name>[^{}]`; the peeled line of an
+        // annotated tag names its commit and replaces the tag object's sha.
+        let mut fields = line.split('\t');
+        let (Some(sha), Some(refname)) = (fields.next(), fields.next()) else {
             continue;
         };
         let Some(tag) = refname.strip_prefix("refs/tags/") else {
             continue;
         };
-        let tag = tag.strip_suffix("^{}").unwrap_or(tag);
-        if seen.insert(tag.to_string()) {
-            names.push(tag.to_string());
+        let (tag, peeled) = match tag.strip_suffix("^{}") {
+            Some(t) => (t, true),
+            None => (tag, false),
+        };
+        match index.get(tag) {
+            Some(&i) if peeled => tags[i].1 = sha.to_string(),
+            Some(_) => {}
+            None => {
+                index.insert(tag.to_string(), tags.len());
+                tags.push((tag.to_string(), sha.to_string()));
+            }
         }
     }
-    Ok(names)
+    Ok(tags)
 }
 
 /// The ssh command git would run, with `-o BatchMode=yes` added:
@@ -502,8 +527,13 @@ pub enum RemoteTags {
     /// The repository has no remote of that name: this clone's tags are all
     /// there is.
     NoRemote,
-    /// The remote's tag names.
-    Listed(std::collections::HashSet<String>),
+    /// The remote's tag names, and the commit each names (an annotated tag
+    /// peeled to its commit).
+    Listed {
+        remote: String,
+        names: std::collections::HashSet<String>,
+        commits: std::collections::HashMap<String, String>,
+    },
     /// The remote could not be listed (offline, no access); the error text.
     Unreadable { remote: String, error: String },
 }
@@ -549,8 +579,12 @@ impl RemoteTags {
         if !has_remote_in(cwd, remote) {
             return Self::NoRemote;
         }
-        match list_remote_tag_names_limited(cwd, remote, limit) {
-            Ok(names) => Self::Listed(names.into_iter().collect()),
+        match list_remote_tags_limited(cwd, remote, limit) {
+            Ok(tags) => Self::Listed {
+                remote: remote.to_string(),
+                names: tags.iter().map(|(name, _)| name.clone()).collect(),
+                commits: tags.into_iter().collect(),
+            },
             Err(e) => Self::Unreadable {
                 remote: remote.to_string(),
                 error: format!("{e:#}"),
@@ -616,7 +650,18 @@ impl RemoteTags {
     /// The remote's tag names, when it was listed.
     pub fn names(&self) -> Option<&std::collections::HashSet<String>> {
         match self {
-            Self::Listed(names) => Some(names),
+            Self::Listed { names, .. } => Some(names),
+            _ => None,
+        }
+    }
+
+    /// The listed remote's name and the commit its `tag` names, when the
+    /// remote was listed and holds the tag.
+    pub fn commit_of(&self, tag: &str) -> Option<(&str, &str)> {
+        match self {
+            Self::Listed {
+                remote, commits, ..
+            } => commits.get(tag).map(|c| (remote.as_str(), c.as_str())),
             _ => None,
         }
     }

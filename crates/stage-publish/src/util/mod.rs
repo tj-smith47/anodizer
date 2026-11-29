@@ -33,6 +33,7 @@ mod git_revert;
 mod github_pr;
 mod parallelism;
 mod pr;
+mod pr_reconcile;
 mod pr_submission;
 mod pr_token;
 #[cfg(test)]

@@ -121,7 +121,7 @@ the caller needing to know the harness CLI. See
 | `versions` | JSON object mapping crate name to its new version string (e.g. `{"core":"1.2.0","bin-a":"0.5.1"}`). Set when `args: tag` is used on a per-crate workspace. |
 | `new-tag` | New tag `anodizer tag` created (e.g. `v1.2.3`), for **single-crate and lockstep-workspace** repos. Empty when no tag was cut. |
 | `old-tag` | Previous tag `anodizer tag` bumped from. Empty on a first release. |
-| `part` | Semver part bumped: `major` / `minor` / `patch` / `none` / `custom` (a `tag.custom_tag`) / `initial` (the first tag of a family that had none). |
+| `part` | How the cut's version was chosen: `major` / `minor` / `patch` (the previous tag bumped), `initial` (the first tag of a family that had none), `custom` (`--version` or a `tag.custom_tag`), `manifest` (a Cargo.toml version ahead of the tag the bump would cut), `none` (nothing cut). |
 | `tagged` | `'true'` when this run cut a new tag (`new-tag` non-empty and differs from `old-tag`), `'false'` on a no-op. Gate downstream release jobs on `if: needs.<job>.outputs.tagged == 'true'` for single-crate / lockstep repos (the lockstep counterpart to the per-crate `crates != '[]'` gate). |
 | `head-sha` | Commit at HEAD after `anodizer tag --push` (the tag target — the version-sync bump commit, or the original HEAD when no bump was needed). Check this out in downstream jobs so the tree matches the tag. |
 | `irreversibly_published` | `'true'` when the run summary records a one-way-door publisher (crates.io, chocolatey, winget, snapcraft, ...) whose publish succeeded — the version is burned. anodizer never rolls anything back automatically (`on_failure: hold` is the only behavior), so most workflows never need this; it exists for **custom** destructive recovery steps you wire yourself. Gate any such step on `steps.<id>.outputs.irreversibly_published != 'true'`. |
@@ -374,7 +374,7 @@ jobs:
 - uses: tj-smith47/anodizer-action@v1
   with:
     install-only: true
-- run: anodizer check
+- run: anodizer check config
 - run: anodizer release --snapshot
 - run: anodizer resolve-tag v1.2.3 --json
 ```

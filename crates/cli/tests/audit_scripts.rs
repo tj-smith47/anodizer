@@ -6628,6 +6628,21 @@ fn the_test_os_gate_reports_an_unreachable_configured_host_as_not_run() {
     }
     assert!(!text.contains("GATE PASS"), "{text}");
 
+    // A name the file assigns twice is named once.
+    std::fs::write(
+        repo.join(".claude/test-os.env"),
+        "TEST_OS_MACOS_HOST=macbox\nTEST_OS_MACOS_HOST=macbox\n",
+    )
+    .unwrap();
+    let (code, text) = run_gate(&[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(
+        text.matches(&replaced_note("TEST_OS_MACOS_HOST", "macbox"))
+            .count(),
+        1,
+        "{text}"
+    );
+
     // A host set with the `:` default form gives way to the command line, so
     // the advice is the command alone, and following it drops the leg.
     std::fs::write(

@@ -73,7 +73,7 @@ you require none of it:
 | `base_url` | the GitHub host `github_urls` names (`github_urls.download`, else the host of `github_urls.api`), else `https://github.com`; the API base is derived as `<base_url>/api/v3` for GHE |
 | `verify_checksum` | `true` |
 | `install_dir` | `/usr/local/bin` (falls back to `$HOME/.local/bin` at run time) |
-| `homepage` | `metadata.homepage`, else the release owner crate's Cargo.toml `homepage`, `documentation`, then `repository` |
+| `homepage` | `metadata.homepage`, else the release owner crate's Cargo.toml `homepage`, `documentation`, then `repository`. Releases made by v0.30.0 and earlier left the banner's homepage line empty when `homepage` was unset, so re-running such a release builds a script with other bytes. The re-run then stops before any upload and names the asset. To replace the asset and its checksum line, run with `--replace-existing` or set `replace_existing_artifacts` |
 | asset names | derived from the configured targets, version-templated |
 | checksums filename | the flagship crate's checksum `name_template`, version-templated |
 | tag prefix | the flagship crate's `tag_template` (`v{{ Version }}` → `v`) |
