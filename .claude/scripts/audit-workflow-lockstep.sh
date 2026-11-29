@@ -108,8 +108,9 @@ NIGHTLY=".github/workflows/nightly.yml"
 RESOLVE=".github/actions/resolve-release-target/action.yml"
 SUITE=".claude/scripts/test-os-suite.sh"
 TASKFILE="Taskfile.yml"
+SETUP_RUST=".github/actions/setup-rust/action.yml"
 
-for f in "$REL" "$OIDC" "$DET" "$CI" "$NIGHTLY" "$RESOLVE" "$SUITE" "$TASKFILE"; do
+for f in "$REL" "$OIDC" "$DET" "$CI" "$NIGHTLY" "$RESOLVE" "$SUITE" "$TASKFILE" "$SETUP_RUST"; do
     [[ -f "$f" ]] || { echo "audit-workflow-lockstep: FAIL — ${f} not found." >&2; exit 2; }
 done
 
@@ -146,6 +147,126 @@ jqr() {
 }
 
 sorted_words() { tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' '; }
+
+# A shfmt release other than the one CI installs may parse a script another
+# way, so a local run would pass or fail where CI does not. The pin is read
+# from setup-rust's `Install shfmt` step, the one place it is written.
+shfmt_pin=""
+shfmt_script=$(yqr -r '[.runs.steps[]? | select(.name == "Install shfmt") | .run // ""] | .[]' "$SETUP_RUST")
+while IFS= read -r pin_line; do
+    pin_line="${pin_line#"${pin_line%%[![:space:]]*}"}"
+    if [[ "$pin_line" == version=* ]]; then
+        shfmt_pin="${pin_line#version=}"
+    fi
+done <<<"$shfmt_script"
+if [[ -z "$shfmt_pin" ]]; then
+    echo "audit-workflow-lockstep: cannot read the shfmt version from the 'version=' line of ${SETUP_RUST}'s 'Install shfmt' step." >&2
+    exit 2
+fi
+shfmt_found=$(shfmt --version 2>&1) || shfmt_found="none (shfmt --version failed: ${shfmt_found})"
+if [[ "$shfmt_found" != "$shfmt_pin" ]]; then
+    echo "audit-workflow-lockstep: shfmt on PATH is ${shfmt_found}, but ${SETUP_RUST} pins ${shfmt_pin}, the release CI reads the scripts with. Install it from https://github.com/mvdan/sh/releases/tag/${shfmt_pin}." >&2
+    exit 2
+fi
+
+# The top-level `&&` terms of a GitHub expression condition, one per line,
+# read with the `${{ }}` wrapper, grouping parentheses around the whole
+# condition and whitespace outside quoted literals removed, and case-folded:
+# GitHub reads context names and compares strings without regard to case.
+# Returns 1 for a condition with a top-level `||`, or with quotes or
+# parentheses that do not balance, so a caller sees only a conjunction, in
+# which every term must hold. A negated group (`!(a && b)`) is one term.
+and_terms() {
+    local s="$1" flat="" ch i inq=0
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    if [[ "$s" == "$open_expr"*'}}' ]]; then
+        s="${s#"$open_expr"}"
+        s="${s%'}}'}"
+    fi
+    for ((i = 0; i < ${#s}; i++)); do
+        ch="${s:i:1}"
+        [[ "$ch" == "'" ]] && inq=$((1 - inq))
+        if ((inq == 0)) && [[ "$ch" == [[:space:]] ]]; then
+            continue
+        fi
+        flat+="$ch"
+    done
+    ((inq == 0)) || return 1
+    and_terms_flat "$flat"
+}
+# and_terms on a condition already read into one word. A term in grouping
+# parentheses is read again, so `(a) && (b && c)` gives a, b and c, and an
+# `||` inside such a group fails as it does at the top.
+and_terms_flat() {
+    local flat="$1" ch i depth=0 inq=0 start=0
+    # Parentheses around the whole condition group nothing.
+    while wrapped_whole "$flat"; do
+        flat="${flat:1:${#flat}-2}"
+    done
+    for ((i = 0; i < ${#flat}; i++)); do
+        ch="${flat:i:1}"
+        [[ "$ch" == "'" ]] && inq=$((1 - inq))
+        ((inq == 1)) && continue
+        case "$ch" in
+            '(') depth=$((depth + 1)) ;;
+            ')') depth=$((depth - 1)); ((depth >= 0)) || return 1 ;;
+        esac
+        if ((depth == 0)); then
+            case "${flat:i:2}" in
+                '||') return 1 ;;
+                '&&')
+                    and_term "${flat:start:i-start}" || return 1
+                    start=$((i + 2))
+                    i=$((i + 1)) ;;
+            esac
+        fi
+    done
+    ((depth == 0)) || return 1
+    and_term "${flat:start}"
+}
+# One term of a conjunction: a group is read again, anything else printed.
+and_term() {
+    if wrapped_whole "$1"; then
+        and_terms_flat "$1"
+    else
+        printf '%s\n' "${1,,}"
+    fi
+}
+# Whether the `(` that opens a word is closed by its last character.
+wrapped_whole() {
+    local w="$1" ch i depth=0 inq=0
+    [[ "$w" == '('*')' ]] || return 1
+    for ((i = 0; i < ${#w}; i++)); do
+        ch="${w:i:1}"
+        [[ "$ch" == "'" ]] && inq=$((1 - inq))
+        ((inq == 1)) && continue
+        [[ "$ch" == '(' ]] && depth=$((depth + 1))
+        [[ "$ch" == ')' ]] && depth=$((depth - 1))
+        ((depth == 0)) && break
+    done
+    ((i == ${#w} - 1))
+}
+# Whether a condition is a conjunction holding every term given (written as
+# and_terms prints them), so the step runs only where each term holds.
+condition_requires() {
+    local cond="$1" terms want
+    shift
+    terms=$(and_terms "$cond") || return 1
+    for want in "$@"; do
+        [[ $'\n'"$terms"$'\n' == *$'\n'"$want"$'\n'* ]] || return 1
+    done
+}
+# Whether a condition is exactly the conjunction of the terms given, so no
+# further term can keep the step from running where they hold.
+condition_is() {
+    local cond="$1" terms n=0
+    shift
+    condition_requires "$cond" "$@" || return 1
+    terms=$(and_terms "$cond")
+    while IFS= read -r _; do n=$((n + 1)); done <<<"$terms"
+    ((n == $#))
+}
 
 # --- 1. Determinism shard roster -------------------------------------------
 det_labels=$(yqr -r '.jobs.shard.strategy.matrix.include[].shard' "$DET" | sorted_words)
@@ -555,7 +676,15 @@ windows_target=$(yqr -r '[.jobs.clippy.steps[]? | select(.uses == "./.github/act
 if (( windows_clippy == 0 || windows_target == 0 )); then
     fail "clippy per host OS: ${CI} job 'clippy' must run 'task clippy:windows' with the x86_64-pc-windows-gnu target set up — without it no cfg(windows) spawn is linted."
 fi
-macos_clippy=$(yqr -r '[.jobs.test.steps[]? | select(.run == "task clippy" and .if == "runner.os == '"'"'macOS'"'"'")] | length' "$CI")
+# The macOS clippy step's if: is read as a parsed condition that is exactly
+# runner.os == 'macOS': an `||`, a negation or a further `&&` term that could
+# skip it on macOS does not count.
+macos_clippy=0
+while IFS= read -r clippy_if; do
+    if condition_is "$clippy_if" "runner.os=='macos'"; then
+        macos_clippy=1
+    fi
+done < <(yqr -r '.jobs.test.steps[]? | select(.run == "task clippy") | .if // ""' "$CI")
 macos_leg=$(yqr -r '[.jobs.test.strategy.matrix.os[]? | select(. == "macos-latest")] | length' "$CI")
 # The component input is read as the macOS leg renders it: a plain list
 # naming clippy installs it on every leg, and an expression installs it on
@@ -590,7 +719,6 @@ done < <(yqr -r '
     ([.jobs.clippy.steps[]?, .jobs.test.steps[]?] | .[] | select(.run == "task clippy:windows" or .run == "task clippy") | select(has("continue-on-error") and .["continue-on-error"] != false) | "step " + (.name // .run))' "$CI")
 
 # --- 13. Lint flags from the environment -----------------------------------
-SETUP_RUST=".github/actions/setup-rust/action.yml"
 shopt -s globstar nullglob
 LINT_FLAG_FILES=(.github/workflows/*.yml .github/workflows/*.yaml .github/actions/**/action.yml .github/actions/**/action.yaml "$TASKFILE")
 LINT_SCRIPT_CANDIDATES=(scripts/** .claude/scripts/** packaging/** .github/actions/**)
@@ -1036,13 +1164,13 @@ for f in "${LINT_FLAG_FILES[@]}"; do
 done
 
 # setup-rust starts sccache and exports the wrapper under one condition, so a
-# job gets both or neither; neither runs on Windows.
-if [[ -f "$SETUP_RUST" ]]; then
-    start_if=$(yqr -r '[.runs.steps[]? | select((.uses // "") | test("^mozilla-actions/sccache-action")) | .if // ""] | .[]' "$SETUP_RUST")
-    export_if=$(yqr -r '[.runs.steps[]? | select(.name == "Name sccache as the rustc wrapper") | .if // ""] | .[]' "$SETUP_RUST")
-    if [[ -z "$start_if" || "$start_if" != "$export_if" || "${start_if//[[:space:]]/}" != *"runner.os!='Windows'"* ]]; then
-        fail "lint flags: ${SETUP_RUST} must start sccache and run 'Name sccache as the rustc wrapper' under one if:, which keeps both off a Windows runner (runner.os != 'Windows'); found [${start_if}] and [${export_if}]."
-    fi
+# job gets both or neither, and only a job that asks for it; neither runs on
+# Windows. The condition is read as a conjunction, so an `||`, a missing term
+# or a negation fails.
+start_if=$(yqr -r '[.runs.steps[]? | select((.uses // "") | test("^mozilla-actions/sccache-action")) | .if // ""] | .[]' "$SETUP_RUST")
+export_if=$(yqr -r '[.runs.steps[]? | select(.name == "Name sccache as the rustc wrapper") | .if // ""] | .[]' "$SETUP_RUST")
+if [[ -z "$start_if" || "$start_if" != "$export_if" ]] || ! condition_requires "$start_if" "inputs.sccache=='true'" "runner.os!='windows'"; then
+    fail "lint flags: ${SETUP_RUST} must start sccache and run 'Name sccache as the rustc wrapper' under one if: whose top-level && holds inputs.sccache == 'true' and runner.os != 'Windows', with no ||, so sccache starts only in a job that asks for it and never on a Windows runner; found [${start_if}] and [${export_if}]."
 fi
 
 # The repository's scripts, which a workflow or the Taskfile runs by path.

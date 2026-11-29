@@ -1597,3 +1597,59 @@ fn the_prefetch_warms_the_cargo_lock_root_of_each_configured_crate() {
         vec![canon(".")]
     );
 }
+
+#[test]
+fn the_toolchain_line_names_the_forwarded_toolchain_and_where_rustup_took_it_from() {
+    use super::run::toolchain_line;
+    let tail = ", forwarded to every rebuild; it overrides every rust-toolchain file in the \
+                worktree, as it does for a release started the same way";
+    for (source, from) in [
+        (Some("default"), " (rustup's default toolchain)"),
+        (Some("toolchain-file"), " (from a rust-toolchain file)"),
+        (Some("cli"), " (from cargo +toolchain)"),
+        (Some("env"), " (set in the environment)"),
+        (Some("path-override"), " (rustup source: path-override)"),
+        (None, ""),
+    ] {
+        assert_eq!(
+            toolchain_line(Some("1.100.0"), source),
+            format!("rebuild toolchain: RUSTUP_TOOLCHAIN=1.100.0{from}{tail}")
+        );
+    }
+    assert_eq!(
+        toolchain_line(None, Some("default")),
+        "rebuild toolchain: RUSTUP_TOOLCHAIN is not set, so rustup picks each build's \
+         toolchain from the rust-toolchain files in the worktree, else its default"
+    );
+}
+
+#[test]
+fn an_untracked_toolchain_file_is_copied_and_one_the_worktree_holds_is_kept() {
+    let repo = tempfile::tempdir().unwrap();
+    let worktree = tempfile::tempdir().unwrap();
+    use std::fs;
+    fs::create_dir_all(repo.path().join("crates/a")).unwrap();
+    fs::write(repo.path().join("rust-toolchain.toml"), "checkout").unwrap();
+    fs::write(repo.path().join("crates/a/rust-toolchain"), "crate").unwrap();
+    fs::write(worktree.path().join("rust-toolchain.toml"), "committed").unwrap();
+
+    super::run::copy_toolchain_files(
+        repo.path(),
+        worktree.path(),
+        &[
+            PathBuf::from("rust-toolchain.toml"),
+            PathBuf::from("crates/a/rust-toolchain"),
+        ],
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(worktree.path().join("rust-toolchain.toml")).unwrap(),
+        "committed"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.path().join("crates/a/rust-toolchain")).unwrap(),
+        "crate"
+    );
+}

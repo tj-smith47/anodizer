@@ -89,6 +89,50 @@ impl Worktree {
     }
 }
 
+/// The names rustup reads a directory's toolchain from, in the order it
+/// prefers them.
+pub const TOOLCHAIN_FILE_NAMES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
+
+/// The rustup toolchain files ([`TOOLCHAIN_FILE_NAMES`]) at the root of
+/// `repo_root` and in each of `dirs` (relative to it) that git does not
+/// track, ignored ones included, as paths relative to `repo_root`.
+///
+/// A worktree holds only tracked files, so a toolchain file kept out of git
+/// selects the release build's compiler in the checkout and no compiler in a
+/// worktree of it.
+///
+/// # Errors
+///
+/// Returns git's error when `git ls-files` fails.
+pub fn untracked_toolchain_files(repo_root: &Path, dirs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut candidates: Vec<String> = Vec::new();
+    for dir in std::iter::once(Path::new("")).chain(dirs.iter().map(PathBuf::as_path)) {
+        for name in TOOLCHAIN_FILE_NAMES {
+            let rel = dir.join(name).to_string_lossy().replace('\\', "/");
+            let rel = rel.strip_prefix("./").unwrap_or(&rel).to_string();
+            if !candidates.contains(&rel) {
+                candidates.push(rel);
+            }
+        }
+    }
+    let mut args: Vec<String> = vec![
+        "ls-files".into(),
+        "--others".into(),
+        "-z".into(),
+        "--".into(),
+    ];
+    for rel in &candidates {
+        args.push(crate::git::literal_pathspec(rel));
+    }
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let listed = crate::git::git_output_in(repo_root, &arg_refs)?;
+    Ok(listed
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .collect())
+}
+
 impl Drop for Worktree {
     fn drop(&mut self) {
         // Best-effort: never panic in Drop. If `git worktree remove`
@@ -180,6 +224,52 @@ mod tests {
             "git",
         );
         dir
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        anodizer_core::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = Command::new("git");
+                cmd.arg("-C").arg(dir).args(args);
+                cmd
+            },
+            "git",
+        );
+    }
+
+    #[test]
+    fn untracked_and_ignored_toolchain_files_are_listed_and_tracked_ones_are_not() {
+        let repo = init_repo();
+        let root = repo.path();
+        for dir in ["crates/a", "crates/b", "crates/c"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("crates/b/rust-toolchain.toml"), "tracked").unwrap();
+        git(root, &["add", "crates/b/rust-toolchain.toml"]);
+        git(root, &["commit", "-m", "tracked toolchain"]);
+        std::fs::write(root.join(".gitignore"), "rust-toolchain.toml\n").unwrap();
+        std::fs::write(root.join("rust-toolchain.toml"), "ignored").unwrap();
+        std::fs::write(root.join("crates/a/rust-toolchain"), "untracked").unwrap();
+        // A toolchain file in a directory that is not a crate's is not asked for.
+        std::fs::write(root.join("crates/c/rust-toolchain.toml"), "elsewhere").unwrap();
+
+        let mut found = untracked_toolchain_files(
+            root,
+            &[
+                PathBuf::from("crates/a"),
+                PathBuf::from("crates/b"),
+                PathBuf::from("."),
+            ],
+        )
+        .unwrap();
+        found.sort();
+        assert_eq!(
+            found,
+            vec![
+                PathBuf::from("crates/a/rust-toolchain"),
+                PathBuf::from("rust-toolchain.toml"),
+            ]
+        );
     }
 
     #[test]

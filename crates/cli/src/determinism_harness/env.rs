@@ -43,9 +43,12 @@ use std::path::Path;
 /// [`build_subprocess_env`] additionally inherits the rest of the host env
 /// minus everything covered by `windows_env_should_drop`.
 pub(super) const HARNESS_ENV_ALLOWLIST: &[&str] = &[
-    // Toolchain identity. Without RUSTUP_TOOLCHAIN a run started under
-    // `cargo +toolchain` rebuilds with rustup's default toolchain and
-    // compares another compiler's output than the release builds.
+    // Toolchain identity. RUSTUP_TOOLCHAIN is forwarded whenever it is set:
+    // the release build's cargo inherits it the same way, and it overrides
+    // every toolchain file there too, root and per crate. Forwarding it only
+    // when it differs from the worktree root's toolchain file would let a
+    // crate's own file pick another compiler than a release started in the
+    // same environment uses.
     "RUSTUP_HOME",
     "RUSTUP_TOOLCHAIN",
     // CI signal (overridden to "true" below if unset).

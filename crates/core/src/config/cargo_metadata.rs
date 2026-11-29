@@ -2,7 +2,8 @@
 //! from a crate's `Cargo.toml [package]` table.
 //!
 //! Publishers (winget, snapcraft, nfpm, homebrew, nix, chocolatey, scoop,
-//! aur, krew, mcp) expose `description` / `license` / `homepage` /
+//! aur, aur_source, krew, mcp, npm, pypi, docker labels) expose
+//! `description` / `license` / `homepage` /
 //! `maintainer` fields and fall back to project [`MetadataConfig`] when their
 //! own field is unset. A plain Rust project already declares these facts in
 //! `Cargo.toml [package]`, so requiring the operator to repeat them in a
@@ -14,7 +15,10 @@
 //! [`MetadataConfig`] holding only the fields it could derive. Resolution
 //! precedence (highest first) is enforced by the crate-aware accessors on
 //! [`super::Config`]: a per-publisher override wins, then a hand-written
-//! top-level `metadata:` field, then this Cargo.toml-derived value.
+//! top-level `metadata:` field, then this Cargo.toml-derived value. A crate
+//! with no `homepage` gets its `documentation` URL, else its `repository`
+//! URL, as the derived homepage, so every publisher falls back in the same
+//! order.
 //!
 //! Workspace inheritance (`license.workspace = true`) is resolved against the
 //! workspace root's `[workspace.package]` table so a crate that inherits its
@@ -35,7 +39,8 @@ use super::cargo_workspace::cargo_workspace_root;
 /// - `license` ← `package.license` (an SPDX string). When the crate uses
 ///   `license-file` instead, no SPDX id can be synthesised, so `license`
 ///   is left unset.
-/// - `homepage` ← `package.homepage`, falling back to `package.repository`.
+/// - `homepage` ← `package.homepage`, falling back to `package.documentation`,
+///   then `package.repository`.
 /// - `repository` ← `package.repository`.
 /// - `documentation` ← `package.documentation`.
 /// - `maintainers` ← `package.authors`.
@@ -77,9 +82,11 @@ pub fn derive_metadata_from_cargo_toml(crate_dir: &Path) -> MetadataConfig {
 
     let repository = string_field(package, &workspace_pkg, "repository");
 
-    let homepage = string_field(package, &workspace_pkg, "homepage").or_else(|| repository.clone());
-
     let documentation = string_field(package, &workspace_pkg, "documentation");
+
+    let homepage = string_field(package, &workspace_pkg, "homepage")
+        .or_else(|| documentation.clone())
+        .or_else(|| repository.clone());
 
     let maintainers = string_array_field(package, &workspace_pkg, "authors");
 
@@ -438,19 +445,50 @@ authors = ["Ada <ada@example.com>", "Grace"]
     }
 
     #[test]
-    fn homepage_falls_back_to_repository() {
-        let dir = tempdir().unwrap();
+    fn homepage_falls_back_to_documentation_then_repository() {
+        const HOME: &str = "homepage = \"https://demo.example\"\n";
+        const DOCS: &str = "documentation = \"https://docs.rs/demo\"\n";
+        const REPO: &str = "repository = \"https://github.com/acme/demo\"\n";
+        let cases = [
+            (format!("{HOME}{DOCS}{REPO}"), Some("https://demo.example")),
+            (format!("{DOCS}{REPO}"), Some("https://docs.rs/demo")),
+            (DOCS.to_string(), Some("https://docs.rs/demo")),
+            (REPO.to_string(), Some("https://github.com/acme/demo")),
+            (format!("{HOME}{REPO}"), Some("https://demo.example")),
+            (String::new(), None),
+        ];
+        for (fields, want) in cases {
+            let dir = tempdir().unwrap();
+            write(
+                dir.path(),
+                "Cargo.toml",
+                &format!("[package]\nname = \"demo\"\n{fields}"),
+            );
+            let m = derive_metadata_from_cargo_toml(dir.path());
+            assert_eq!(m.homepage.as_deref(), want, "{fields}");
+        }
+    }
+
+    #[test]
+    fn an_inherited_documentation_is_the_homepage_fallback() {
+        let root = tempdir().unwrap();
         write(
-            dir.path(),
+            root.path(),
             "Cargo.toml",
-            r#"
-[package]
-name = "demo"
-repository = "https://github.com/acme/demo"
-"#,
+            "[workspace]\nmembers = [\"a\"]\n[workspace.package]\n\
+             documentation = \"https://docs.rs/a\"\n\
+             repository = \"https://github.com/acme/a\"\n",
         );
-        let m = derive_metadata_from_cargo_toml(dir.path());
-        assert_eq!(m.homepage.as_deref(), Some("https://github.com/acme/demo"));
+        let member = root.path().join("a");
+        std::fs::create_dir_all(&member).unwrap();
+        write(
+            &member,
+            "Cargo.toml",
+            "[package]\nname = \"a\"\ndocumentation.workspace = true\n\
+             repository.workspace = true\n",
+        );
+        let m = derive_metadata_from_cargo_toml(&member);
+        assert_eq!(m.homepage.as_deref(), Some("https://docs.rs/a"));
     }
 
     #[test]

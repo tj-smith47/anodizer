@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Cross-OS test gate. Proves the EXACT current commit (HEAD) by running the
 # workspace test suite on this box plus any configured OS validation hosts. An
-# unconfigured or unreachable host is SKIPPED loudly; a host that passes the
-# reachability probe but then fails to launch, or whose suite fails, is a hard
-# FAIL — never a silent skip. The gate fails if any non-skipped leg fails.
+# unconfigured host is SKIPPED loudly. A configured host that does not answer
+# is NOT RUN and the gate ends INCOMPLETE (exit 1), never PASS; a host that
+# passes the reachability probe but then fails to launch, or whose suite
+# fails, is a hard FAIL. The gate fails if any leg fails.
 #
 # The remote legs are OPT-IN and name no machine in-tree: set the ssh target for
 # whichever you have. With neither set the gate still runs the local suite, so a
@@ -22,24 +23,20 @@
 # hard-verifies it reached $SHA before testing, so a bad checkout can never
 # masquerade as a passing run of the wrong tree.
 set -uo pipefail
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/plural.sh"
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
+source "$LIB_DIR/plural.sh"
+source "$LIB_DIR/test-os-env.sh"
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
 # Machine names are configuration, not code: a clone must not carry anyone's
 # hostnames. `.claude/test-os.env` is gitignored, so a maintainer keeps their
 # ssh targets there once instead of exporting them into every shell, and a
-# contributor who has no such file simply gets the local leg. Its
-# `: "${TEST_OS_<NAME>=value}"` and `TEST_OS_<NAME>=value` lines are read as
-# values and never run, so the file sets no other variable and runs nothing.
+# contributor who has no such file simply gets the local leg. The file is read
+# as values and never run (lib/test-os-env.sh states the accepted lines); a
+# line it cannot read exits 2 naming it.
 if [ -f .claude/test-os.env ]; then
-  while IFS= read -r line || [ -n "$line" ]; do
-    if [[ "$line" =~ ^:\ \"\$\{(TEST_OS_[A-Z_]+)=([^}]*)\}\"[[:space:]]*$ ]]; then
-      [ -n "${!BASH_REMATCH[1]+x}" ] || printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
-    elif [[ "$line" =~ ^(TEST_OS_[A-Z_]+)=(.*)$ ]]; then
-      printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
-    fi
-  done < .claude/test-os.env
+  read_test_os_env .claude/test-os.env
 fi
 
 SHA="$(git rev-parse HEAD)"
@@ -118,10 +115,13 @@ launch_macos() {
   # hard-verify HEAD==$SHA; background ONLY the suite. The runner script ships
   # inside the bundle (it lives in-repo), so the checkout makes it available at
   # `.claude/scripts/test-os-suite.sh` — no separate copy. caffeinate holds the
-  # Mac awake; nohup detaches the build from this ssh.
+  # Mac awake; nohup detaches the build from this ssh. The suite runs under the
+  # bash the login profile puts first on PATH (Homebrew's), looked up inside
+  # the login shell: the outer `bash` and its $BASH are resolved on the
+  # non-login ssh PATH, where /bin/bash 3.2 comes first.
   # SC2029: $SHA is MEANT to expand client-side (inject this commit into checkout).
   # shellcheck disable=SC2029
-  ssh "$host" "set -e; cd ~; [ -d anodizer/.git ] || git clone -q gate.bundle anodizer; cd anodizer; git fetch -q ~/gate.bundle HEAD; git checkout -q -f $SHA; [ \"\$(git rev-parse HEAD)\" = $SHA ]; rm -f mac_test_gate.rc; nohup caffeinate -is bash -lc 'cd ~/anodizer && CARGO_BUILD_JOBS=4 \"\$BASH\" .claude/scripts/test-os-suite.sh > mac_test_gate.log 2>&1; echo \$? > mac_test_gate.rc' >/dev/null 2>&1 &" >"$CACHE/launch-macos.err" 2>&1
+  ssh "$host" "set -e; cd ~; [ -d anodizer/.git ] || git clone -q gate.bundle anodizer; cd anodizer; git fetch -q ~/gate.bundle HEAD; git checkout -q -f $SHA; [ \"\$(git rev-parse HEAD)\" = $SHA ]; rm -f mac_test_gate.rc; nohup caffeinate -is bash -lc 'cd ~/anodizer && CARGO_BUILD_JOBS=4 \"\$(command -v bash)\" .claude/scripts/test-os-suite.sh > mac_test_gate.log 2>&1; echo \$? > mac_test_gate.rc' >/dev/null 2>&1 &" >"$CACHE/launch-macos.err" 2>&1
 }
 poll_macos() { ssh "$1" "cat ~/anodizer/mac_test_gate.rc 2>/dev/null" 2>/dev/null | rc_of; }
 
@@ -155,7 +155,7 @@ for role in $ROLES; do
     say "SKIP $role (no host configured)"; R[$role]="SKIP(not-configured)"; continue
   fi
   if ! reachable "$host"; then
-    say "SKIP $role (unreachable)"; R[$role]="SKIP(unreachable)"; continue
+    say "NOT RUN $role ($host unreachable)"; R[$role]="NOT-RUN(unreachable)"; continue
   fi
   if launch_role "$role" "$host"; then
     ACTIVE="$ACTIVE $role"; say "launched $role"
@@ -198,6 +198,7 @@ echo
 say "verdict ($SHORT):"
 fail=0
 ran=0
+not_run=""
 for role in local $ROLES; do
   # Default to FAIL: an unset result for a processed role is an
   # internal bug, and the gate must report it.
@@ -205,6 +206,7 @@ for role in local $ROLES; do
   printf '  %-10s %s\n' "$role" "$v"
   case "$v" in
     FAIL*) fail=1 ;;
+    NOT-RUN*) not_run="$not_run $role" ;;
     PASS) ran=$((ran + 1)) ;;
   esac
 done
@@ -212,4 +214,15 @@ done
 # configured) executed ZERO suites — "GATE PASS" there is the empty-coverage
 # illusion the gate exists to kill. Demand at least one real PASS.
 if [ "$ran" = 0 ]; then say "GATE INCONCLUSIVE (no suite ran — every leg skipped)"; exit 1; fi
-if [ "$fail" = 0 ]; then say "GATE PASS ($(plural "$ran" leg legs) passed)"; else say "GATE FAILED"; exit 1; fi
+if [ "$fail" = 1 ]; then say "GATE FAILED"; exit 1; fi
+# A configured host that did not answer never ran its suite, so the commit is
+# unproven there; the gate does not report that as a pass. Setting the host
+# variable empty for the run drops the leg on purpose.
+if [ -n "$not_run" ]; then
+  for role in $not_run; do
+    say "$role is configured (${HOST_OF[$role]}) but did not answer, so its suite did not run; leave TEST_OS_$(printf '%s' "$role" | tr '[:lower:]' '[:upper:]')_HOST empty to run without it"
+  done
+  say "GATE INCOMPLETE ($(plural "$ran" leg legs) passed, not run:$not_run)"
+  exit 1
+fi
+say "GATE PASS ($(plural "$ran" leg legs) passed)"

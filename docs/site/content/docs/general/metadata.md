@@ -22,7 +22,7 @@ metadata:
 |-------|------|---------|-------------|
 | `description` | string | none | Project description |
 | `documentation` | string | Cargo `[package].documentation` | Project documentation URL. Drives the OCI `org.opencontainers.image.documentation` label and `{{ Metadata.Documentation }}`. Derived from `Cargo.toml` when unset. |
-| `homepage` | string | none | Project homepage URL |
+| `homepage` | string | Cargo `[package].homepage`, else `[package].documentation`, else `[package].repository` | Project homepage URL. Every publisher that writes a homepage (homebrew, scoop, nfpm, winget, chocolatey, aur, npm, pypi, nix, krew, docker labels) reads this value when its own field is unset. Derived from the crate's `Cargo.toml` when unset, in the order cargo's `redundant_homepage` lint assumes: a crate that drops a homepage equal to its documentation URL keeps the documentation URL as its homepage. |
 | `license` | string | Cargo `[package].license` | SPDX license identifier or expression (e.g., `MIT`, `Apache-2.0`, `MIT OR Apache-2.0`). Drives `{{ Metadata.License }}`. Derived from `Cargo.toml` when unset. |
 | `maintainers` | list | none | List of maintainer names/emails |
 | `mod_timestamp` | string | none | Template or Unix timestamp applied as mtime to metadata.json and artifacts.json |

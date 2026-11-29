@@ -2683,26 +2683,35 @@ const EXEC_OPTIONS: &[&str] = &["-exec", "-execdir", "-ok", "-okdir"];
 /// Every basename that runs an awk program.
 const AWK_NAMES: &[&str] = &["awk", "gawk", "mawk", "nawk"];
 
-/// The shfmt release whose syntax tree the runner check reads. The CI test and
-/// coverage jobs install this release through setup-rust's `shfmt` input.
-const SHFMT_VERSION: &str = "v3.14.1";
+/// The shfmt release whose syntax tree the runner check reads: the
+/// `version=` of setup-rust's `Install shfmt` step, the one place it is
+/// written, which the CI test and coverage jobs install and the lockstep
+/// audit compares with the shfmt on `PATH`.
+fn shfmt_pin() -> String {
+    let setup = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(".github/actions/setup-rust/action.yml");
+    let setup = std::fs::read_to_string(setup).expect("setup-rust action");
+    shfmt_step_version(&setup).expect("setup-rust's `Install shfmt` step sets `version=`")
+}
 
-/// Whether shfmt `SHFMT_VERSION` is on `PATH`. Under `CI` a missing or other
-/// release fails the test, so the CI shards cannot pass without the check
-/// running; elsewhere the test skips with the same message.
+/// Whether the pinned shfmt release is on `PATH`. Under `CI` a missing or
+/// other release fails the test, so the CI shards cannot pass without the
+/// check running; elsewhere the test skips with the same message.
 fn shfmt_available() -> bool {
+    let pin = shfmt_pin();
     let found = Command::new("shfmt")
         .arg("--version")
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    if found.as_deref() == Some(SHFMT_VERSION) {
+    if found.as_deref() == Some(pin.as_str()) {
         return true;
     }
     let message = format!(
-        "shfmt {SHFMT_VERSION} not on PATH (found {}); install it from \
-         https://github.com/mvdan/sh/releases/tag/{SHFMT_VERSION}",
+        "shfmt {pin} not on PATH (found {}); install it from \
+         https://github.com/mvdan/sh/releases/tag/{pin}",
         found.as_deref().unwrap_or("none")
     );
     assert!(!anodizer_core::env_source::runs_under_ci(), "{message}");
@@ -3634,15 +3643,6 @@ fn forbidden_command(body: &str) -> Option<String> {
 /// sits.
 #[test]
 fn every_awk_invocation_goes_through_the_shared_runner() {
-    let setup = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(".github/actions/setup-rust/action.yml");
-    let setup = std::fs::read_to_string(setup).expect("setup-rust action");
-    assert_eq!(
-        shfmt_step_version(&setup).as_deref(),
-        Some(SHFMT_VERSION),
-        "setup-rust's `Install shfmt` step must install {SHFMT_VERSION}, the release this check reads"
-    );
     if !shfmt_available() {
         return;
     }
@@ -4253,6 +4253,9 @@ fn lockstep_root() -> TempDir {
         ".claude/scripts/publish-coverage.sh",
         ".claude/scripts/test-os.sh",
         ".claude/scripts/lib/plural.sh",
+        ".claude/scripts/lib/test-os-env.sh",
+        ".claude/scripts/audit-deps-ignores.sh",
+        ".claude/scripts/lib/require-bash.sh",
     ] {
         let to = dir.path().join(rel);
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
@@ -4330,7 +4333,43 @@ fn lockstep_audit_holds_clippy_on_every_host_os() {
         let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
         assert_eq!(code, 0, "{to:?}:\n{output}");
     }
+    // The macOS clippy step's if: is read as a parsed condition: the
+    // expression wrapper, spacing, case and grouping parentheses pass.
+    let macos_if = "        if: runner.os == 'macOS'\n        run: task clippy\n";
+    for to in [
+        "        if: ${{ runner.os == 'macOS' }}\n        run: task clippy\n",
+        "        if: ${{runner.os=='MACOS'}}\n        run: task clippy\n",
+        "        if: (runner.os == 'macOS')\n        run: task clippy\n",
+    ] {
+        let root = lockstep_root();
+        let path = root.path().join(ci);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(macos_if), "{ci} no longer holds {macos_if:?}");
+        std::fs::write(&path, text.replacen(macos_if, to, 1)).unwrap();
+        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+        assert_eq!(code, 0, "{to:?}:\n{output}");
+    }
     for (from, to, finding) in [
+        (
+            macos_if,
+            "        if: runner.os == 'macOS' || runner.os == 'Linux'\n        run: task clippy\n",
+            "job 'test' must keep its macos-latest leg",
+        ),
+        (
+            macos_if,
+            "        if: ${{ runner.os == 'macOS' && inputs.lint == 'true' }}\n        run: task clippy\n",
+            "job 'test' must keep its macos-latest leg",
+        ),
+        (
+            macos_if,
+            "        if: ${{ !(runner.os == 'macOS') }}\n        run: task clippy\n",
+            "job 'test' must keep its macos-latest leg",
+        ),
+        (
+            macos_if,
+            "        if: runner.os != 'macOS'\n        run: task clippy\n",
+            "job 'test' must keep its macos-latest leg",
+        ),
         (
             component,
             "          components: ${{ matrix.os != 'macos-latest' && 'clippy' || '' }}\n",
@@ -4410,6 +4449,62 @@ fn lockstep_audit_holds_clippy_on_every_host_os() {
         let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
         assert_eq!(code, 1, "{from:?}:\n{output}");
         assert!(output.contains(finding), "{from:?}:\n{output}");
+    }
+}
+
+/// setup-rust starts sccache and names it as the rustc wrapper under one
+/// `if:`, read as a parsed condition: its top-level `&&` must hold both
+/// `inputs.sccache == 'true'` and `runner.os != 'Windows'`. An `||` would start
+/// sccache on the Windows leg (os error 206) and in every job that did not ask
+/// for it, the coverage job included, so it fails, as do a missing term and a
+/// negation. Both steps are edited alike, so only the condition differs.
+#[test]
+fn lockstep_audit_reads_the_sccache_guard_as_a_conjunction() {
+    if !lockstep_tools_available() {
+        return;
+    }
+    let setup_rust = ".github/actions/setup-rust/action.yml";
+    let guard = "      if: ${{ inputs.sccache == 'true' && runner.os != 'Windows' }}\n";
+    let run = |to: &str| {
+        let root = lockstep_root();
+        let path = root.path().join(setup_rust);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text.matches(guard).count(),
+            2,
+            "{setup_rust} no longer holds {guard:?} on both sccache steps"
+        );
+        std::fs::write(&path, text.replace(guard, to)).unwrap();
+        run_audit("audit-workflow-lockstep.sh", root.path())
+    };
+    for to in [
+        "      if: ${{inputs.sccache=='true'&&runner.os!='Windows'}}\n",
+        "      if: ${{ runner.os != 'windows' && inputs.sccache == 'true' }}\n",
+        "      if: inputs.sccache == 'true' && runner.os != 'Windows'\n",
+        "      if: ${{ (inputs.sccache == 'true') && (runner.os != 'Windows') }}\n",
+        "      if: ${{ ((inputs.sccache == 'true' && runner.os != 'Windows')) }}\n",
+        "      if: ${{ inputs.sccache == 'true' && runner.os != 'Windows' && inputs.cache == 'true' }}\n",
+    ] {
+        let (code, output) = run(to);
+        assert_eq!(code, 0, "{to:?}:\n{output}");
+    }
+    let finding =
+        "whose top-level && holds inputs.sccache == 'true' and runner.os != 'Windows', with no ||";
+    for to in [
+        "      if: ${{ inputs.sccache == 'true' || runner.os != 'Windows' }}\n",
+        "      if: ${{ inputs.sccache == 'true' && runner.os != 'Windows' || inputs.cache == 'true' }}\n",
+        "      if: ${{ (inputs.sccache == 'true' || inputs.cache == 'true') && runner.os != 'Windows' }}\n",
+        "      if: ${{ runner.os != 'Windows' }}\n",
+        "      if: ${{ inputs.sccache == 'true' }}\n",
+        "      if: ${{ !(inputs.sccache == 'true' && runner.os != 'Windows') }}\n",
+        "      if: ${{ inputs.sccache == 'true' && !(runner.os != 'Windows') }}\n",
+        "      if: ${{ inputs.sccache == 'true' && runner.os == 'Windows' }}\n",
+        "      if: ${{ (inputs.sccache == 'true' && runner.os != 'Windows' }}\n",
+        "      if: ${{ inputs.sccache == 'true' && runner.os != 'Windows) }}\n",
+    ] {
+        let (code, output) = run(to);
+        assert_eq!(code, 1, "{to:?}:\n{output}");
+        assert!(output.contains(finding), "{to:?}:\n{output}");
     }
 }
 
@@ -5516,6 +5611,47 @@ fn lockstep_audit_exits_2_when_it_cannot_read_the_clippy_commands() {
     );
 }
 
+/// A shfmt release other than the one setup-rust installs may parse a
+/// script another way, so the audit compares `shfmt --version` with the
+/// `version=` of setup-rust's `Install shfmt` step and exits 2 naming both.
+/// The pin is read from that step alone, so a step with no `version=` is
+/// exit 2 too.
+#[test]
+fn lockstep_audit_exits_2_when_the_shfmt_on_path_is_not_the_pinned_release() {
+    if !lockstep_tools_available() {
+        return;
+    }
+    let pin = shfmt_pin();
+    let setup_rust = ".github/actions/setup-rust/action.yml";
+    for (to, needle) in [
+        (
+            "version=v3.0.0".to_string(),
+            format!(
+                "shfmt on PATH is {pin}, but {setup_rust} pins v3.0.0, the release CI reads the scripts with. Install it from https://github.com/mvdan/sh/releases/tag/v3.0.0."
+            ),
+        ),
+        (
+            "release=v3.0.0".to_string(),
+            format!(
+                "cannot read the shfmt version from the 'version=' line of {setup_rust}'s 'Install shfmt' step."
+            ),
+        ),
+    ] {
+        let root = lockstep_root();
+        let path = root.path().join(setup_rust);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let from = format!("version={pin}");
+        assert!(
+            text.contains(&from),
+            "{setup_rust} no longer holds {from:?}"
+        );
+        std::fs::write(&path, text.replacen(&from, &to, 1)).unwrap();
+        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+        assert_eq!(code, 2, "{to}:\n{output}");
+        assert!(output.contains(&needle), "{to}:\n{output}");
+    }
+}
+
 /// release.yml and nightly.yml share one concurrency group so a nightly
 /// publish never runs beside a release. The run CI starts for the version-bump
 /// commit goes to a group of its own: inside the shared one it waits as the
@@ -6246,4 +6382,361 @@ fn the_suite_check_reports_the_repositorys_ignored_files_and_not_the_users() {
         assert_eq!(code, 2, "{args:?}: {out}");
         assert!(out.contains("unknown argument"), "{args:?}: {out}");
     }
+}
+
+/// Runs `lib/test-os-env.sh`'s reader on an env file, with `preset` already
+/// in the environment, and prints each `TEST_OS_*` it names as `NAME=[value]`
+/// (`unset` when it is not set).
+fn read_test_os_env(body: &str, preset: &[(&str, &str)], names: &[&str]) -> (i32, String) {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("test-os.env");
+    std::fs::write(&file, body).unwrap();
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(".claude/scripts/lib/test-os-env.sh");
+    let mut cmd = bash();
+    cmd.arg("-c")
+        .arg(
+            "source \"$1\"; read_test_os_env \"$2\"; shift 2; \
+             for n in \"$@\"; do printf '%s=[%s]\\n' \"$n\" \"${!n-unset}\"; done",
+        )
+        .arg("_")
+        .arg(&lib)
+        .arg(&file)
+        .args(names);
+    for (key, _) in std::env::vars() {
+        if key.starts_with("TEST_OS_") {
+            cmd.env_remove(key);
+        }
+    }
+    for (key, value) in preset {
+        cmd.env(key, value);
+    }
+    let out = cmd.output().expect("running the test-os env reader");
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    (out.status.code().unwrap_or(-1), text)
+}
+
+/// `.claude/test-os.env` was sourced once, so every spelling a shell accepts
+/// for a setting must mean what the shell made of it: a quoted value loses its
+/// quotes, an `export` line sets the variable, a `:` default line keeps a value
+/// already set, and a trailing comment is no part of the value. A line the
+/// reader cannot read ends the run with exit 2 naming it, so a host is never
+/// dropped (and its leg reported as unconfigured) without a word.
+#[test]
+fn the_test_os_env_reader_reads_each_spelling_as_a_shell_would() {
+    let names = [
+        "TEST_OS_A",
+        "TEST_OS_B",
+        "TEST_OS_C",
+        "TEST_OS_D",
+        "TEST_OS_E",
+        "TEST_OS_F",
+        "TEST_OS_G",
+        "TEST_OS_H",
+        "TEST_OS_I",
+        "TEST_OS_J",
+    ];
+    let body = "# comment\n\
+                \n\
+                TEST_OS_A=plain\n\
+                export TEST_OS_B=winserver\n\
+                TEST_OS_C=\"mbp\"\n\
+                export TEST_OS_D='single'  # a trailing comment\n\
+                : \"${TEST_OS_E=kept}\"\n\
+                : \"${TEST_OS_F=default}\"\n\
+                : ${TEST_OS_G:=filled}\n\
+                : \"${TEST_OS_H:=empty-filled}\"\n\
+                \x20 TEST_OS_I=a#b # a word may hold a hash\n\
+                TEST_OS_J=\n";
+    let (code, out) = read_test_os_env(
+        body,
+        &[("TEST_OS_E", "from-env"), ("TEST_OS_H", "")],
+        &names,
+    );
+    assert_eq!(code, 0, "{out}");
+    for line in [
+        "TEST_OS_A=[plain]",
+        "TEST_OS_B=[winserver]",
+        "TEST_OS_C=[mbp]",
+        "TEST_OS_D=[single]",
+        "TEST_OS_E=[from-env]",
+        "TEST_OS_F=[default]",
+        "TEST_OS_G=[filled]",
+        "TEST_OS_H=[empty-filled]",
+        "TEST_OS_I=[a#b]",
+        "TEST_OS_J=[]",
+    ] {
+        assert!(out.lines().any(|l| l == line), "{line}:\n{out}");
+    }
+    // A plain assignment replaces a value the environment set, as sourcing
+    // the file did; an empty `=` default keeps an empty one.
+    let (code, out) = read_test_os_env(
+        "TEST_OS_A=file\n: \"${TEST_OS_B=file}\"\n",
+        &[("TEST_OS_A", "env"), ("TEST_OS_B", "")],
+        &["TEST_OS_A", "TEST_OS_B"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("TEST_OS_A=[file]"), "{out}");
+    assert!(out.contains("TEST_OS_B=[]"), "{out}");
+
+    for (line, reason) in [
+        ("TEST_OS_A=$HOME", "it is in none of the accepted forms"),
+        ("TEST_OS_A=\"a$b\"", "it is in none of the accepted forms"),
+        (
+            "TEST_OS_A=`hostname`",
+            "it is in none of the accepted forms",
+        ),
+        ("TEST_OS_A=a\\ b", "it is in none of the accepted forms"),
+        (
+            "TEST_OS_A=\"unclosed",
+            "it is in none of the accepted forms",
+        ),
+        ("TEST_OS_A=two words", "it is in none of the accepted forms"),
+        (
+            "TEST_OS_A=a; touch x",
+            "it is in none of the accepted forms",
+        ),
+        (
+            ": \"${TEST_OS_A-x}\"",
+            "it is in none of the accepted forms",
+        ),
+        ("source other.env", "it is in none of the accepted forms"),
+        ("PATH=/x", "it sets PATH, which is not a TEST_OS_ setting"),
+        (
+            "export OTHER=1",
+            "it sets OTHER, which is not a TEST_OS_ setting",
+        ),
+    ] {
+        let (code, out) = read_test_os_env(&format!("# first\n{line}\n"), &[], &["TEST_OS_A"]);
+        assert_eq!(code, 2, "{line}:\n{out}");
+        assert!(
+            out.contains(&format!("line 2 cannot be read ({reason}): {line}")),
+            "{line}:\n{out}"
+        );
+        assert!(
+            out.contains("test-os: accepted lines are blank lines, # comments"),
+            "{line}:\n{out}"
+        );
+    }
+}
+
+/// A configured host that does not answer never ran its suite, so the gate
+/// reports the leg as not run and ends INCOMPLETE with exit 1, never PASS.
+/// The run uses a copy of the script in a scratch repository whose suite
+/// passes at once and an `ssh` that never connects; the hosts are set with
+/// the `export` and quoted spellings the env file reader once misread.
+#[test]
+fn the_test_os_gate_reports_an_unreachable_configured_host_as_not_run() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    let scripts = repo.join(".claude/scripts");
+    std::fs::create_dir_all(scripts.join("lib")).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/scripts");
+    for rel in ["test-os.sh", "lib/plural.sh", "lib/test-os-env.sh"] {
+        std::fs::copy(source.join(rel), scripts.join(rel)).unwrap();
+    }
+    std::fs::write(scripts.join("test-os-suite.sh"), "exit 0\n").unwrap();
+    std::fs::write(
+        repo.join(".claude/test-os.env"),
+        "export TEST_OS_WINDOWS_HOST=winbox\nTEST_OS_MACOS_HOST=\"macbox\" # the mac\n",
+    )
+    .unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"][..],
+        &["commit", "-q", "-m", "fixture"][..],
+    ] {
+        let out = anodizer_core::test_helpers::spawn::output_with_spawn_retry(
+            || {
+                let mut cmd = Command::new("git");
+                cmd.args(args).current_dir(&repo);
+                cmd
+            },
+            "git fixture",
+        );
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+    let stubs = tmp.path().join("stubs");
+    std::fs::create_dir_all(&stubs).unwrap();
+    for tool in ["ssh", "scp"] {
+        let stub = stubs.join(tool);
+        std::fs::write(&stub, "#!/bin/sh\nexit 255\n").unwrap();
+        std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut cmd = bash();
+    cmd.arg(scripts.join("test-os.sh"))
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                stubs.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+    for (key, _) in std::env::vars() {
+        if key.starts_with("TEST_OS_") {
+            cmd.env_remove(key);
+        }
+    }
+    let out = cmd.output().expect("running test-os.sh");
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    for needle in [
+        "NOT RUN windows (winbox unreachable)",
+        "NOT RUN macos (macbox unreachable)",
+        "local      PASS",
+        "windows    NOT-RUN(unreachable)",
+        "macos      NOT-RUN(unreachable)",
+        "macos is configured (macbox) but did not answer, so its suite did not run; leave TEST_OS_MACOS_HOST empty to run without it",
+        "GATE INCOMPLETE (1 leg passed, not run: windows macos)",
+    ] {
+        assert!(text.contains(needle), "{needle}:\n{text}");
+    }
+    assert!(!text.contains("GATE PASS"), "{text}");
+}
+
+/// Runs `audit-deps-ignores.sh` on a root holding `config` as
+/// `.cargo/audit.toml` (none when `None`), with a `cargo` stand-in that
+/// prints `report` and exits `rc`. The stand-in fails the run unless it is
+/// handed the root's lockfile and runs where no `.cargo/audit.toml` is read,
+/// so the report it stands for names the ignored advisories too.
+fn run_deps_ignores(config: Option<&str>, report: &str, rc: i32) -> (i32, String) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("root");
+    std::fs::create_dir_all(root.join(".cargo")).unwrap();
+    std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+    if let Some(config) = config {
+        std::fs::write(root.join(".cargo/audit.toml"), config).unwrap();
+    }
+    let stubs = tmp.path().join("stubs");
+    std::fs::create_dir_all(&stubs).unwrap();
+    std::fs::write(tmp.path().join("report.json"), report).unwrap();
+    let lock = root.join("Cargo.lock");
+    let cargo = format!(
+        "#!/bin/sh\n\
+         [ \"$1 $2 $3 $4\" = 'audit --json --file {lock}' ] || {{ echo \"unexpected args: $*\" >&2; exit 9; }}\n\
+         [ -e .cargo/audit.toml ] && {{ echo 'ran beside an audit.toml' >&2; exit 9; }}\n\
+         cat '{report}'\n\
+         exit {rc}\n",
+        lock = lock.display(),
+        report = tmp.path().join("report.json").display(),
+    );
+    for (tool, body) in [
+        ("cargo", cargo.as_str()),
+        ("cargo-audit", "#!/bin/sh\nexit 0\n"),
+    ] {
+        let stub = stubs.join(tool);
+        std::fs::write(&stub, body).unwrap();
+        std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+    run_audit_with_path("audit-deps-ignores.sh", &root, Some(&stubs))
+}
+
+/// An advisory ignore outlives its reason once the lockfile moves past the
+/// advisory: it hides nothing, and would hide the advisory again after an
+/// update that took the crate back into the affected range. The check runs
+/// cargo-audit away from the config and fails on an ignored id the report no
+/// longer names; a run that did not finish is exit 2, never a pass.
+#[test]
+fn a_stale_advisory_ignore_is_reported() {
+    if Command::new("yq").arg("--version").output().is_err()
+        || Command::new("jq").arg("--version").output().is_err()
+    {
+        assert!(
+            !anodizer_core::env_source::runs_under_ci(),
+            "yq and jq are required under CI"
+        );
+        eprintln!("yq or jq not on PATH; skipping");
+        return;
+    }
+    let report = |vulns: &[&str], unmaintained: &[&str]| {
+        let entry = |id: &&str| format!("{{\"advisory\":{{\"id\":\"{id}\"}}}}");
+        format!(
+            "{{\"vulnerabilities\":{{\"found\":{},\"list\":[{}]}},\"warnings\":{{\"unmaintained\":[{}]}}}}",
+            !vulns.is_empty(),
+            vulns.iter().map(entry).collect::<Vec<_>>().join(","),
+            unmaintained.iter().map(entry).collect::<Vec<_>>().join(","),
+        )
+    };
+    let config = "[advisories]\nignore = [\"RUSTSEC-2026-0194\", \"RUSTSEC-2026-0195\"]\n";
+
+    let (code, out) = run_deps_ignores(None, &report(&[], &[]), 0);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("ignores no advisory"), "{out}");
+
+    // Each ignored id named by the report, as a vulnerability (cargo-audit
+    // then exits 1 and still prints the report) or as a warning.
+    let (code, out) = run_deps_ignores(
+        Some(config),
+        &report(&["RUSTSEC-2026-0194"], &["RUSTSEC-2026-0195"]),
+        1,
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("every advisory .cargo/audit.toml ignores (2 advisories) still matches"),
+        "{out}"
+    );
+
+    let (code, out) = run_deps_ignores(
+        Some(config),
+        &report(&["RUSTSEC-2026-0194"], &["RUSTSEC-2024-0449"]),
+        1,
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("ignores 1 advisory that no crate version in Cargo.lock matches any more:\n  RUSTSEC-2026-0195\n"),
+        "{out}"
+    );
+    assert!(!out.contains("  RUSTSEC-2026-0194\n"), "{out}");
+
+    let (code, out) = run_deps_ignores(Some(config), &report(&[], &[]), 0);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("ignores 2 advisories that no crate version"),
+        "{out}"
+    );
+
+    let (code, out) = run_deps_ignores(Some(config), "error: advisory db unreadable\n", 1);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("cargo audit did not run on"), "{out}");
+
+    let (code, out) = run_deps_ignores(Some("[advisories\n"), &report(&[], &[]), 0);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("cannot read .cargo/audit.toml"), "{out}");
+}
+
+/// The stale-ignore check runs on the real tree after `cargo audit`, in CI's
+/// cargo-audit job and in `task audit:deps`, so a stale ignore fails both.
+#[test]
+fn the_cargo_audit_job_and_task_run_the_stale_ignore_check() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ci = std::fs::read_to_string(repo.join(".github/workflows/ci.yml")).unwrap();
+    let job = ci
+        .split("\n  cargo-audit:\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  test:\n").next())
+        .expect("ci.yml's cargo-audit job");
+    assert!(
+        job.contains("run: bash .claude/scripts/audit-deps-ignores.sh"),
+        "{job}"
+    );
+    let tasks = std::fs::read_to_string(repo.join("Taskfile.yml")).unwrap();
+    let task = tasks
+        .split("\n  audit:deps:\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("Taskfile's audit:deps task");
+    assert!(
+        task.contains("- cargo audit\n      - bash .claude/scripts/audit-deps-ignores.sh"),
+        "{task}"
+    );
 }

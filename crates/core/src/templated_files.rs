@@ -560,6 +560,12 @@ mod tests {
             DETERMINISM,
         ),
         (
+            "cli/src/determinism_harness/run.rs",
+            "",
+            "copy_toolchain_files",
+            DETERMINISM,
+        ),
+        (
             "cli/src/determinism_harness/mod.rs",
             "",
             "stage_docker_context",

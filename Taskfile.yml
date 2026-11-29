@@ -79,6 +79,11 @@ tasks:
       # subset (a Linux box cannot cross-build the darwin/windows partitions).
       # The CSV is derived from `anodizer targets` — the same source
       # resolve-targets.sh filters — so it never drifts from the release matrix.
+      # The built binary is run directly, as the CI shard runs the installed
+      # one: `cargo run` would hand it rustup's RUSTUP_TOOLCHAIN, which the
+      # harness forwards and which overrides the rebuild's toolchain files.
+      # It is copied to a fixed path so the command word is a literal the
+      # workflow lockstep audit can read.
       - |
         set -eu
         case "{{OS}}" in
@@ -87,11 +92,15 @@ tasks:
           windows) runner=windows-latest ;;
           *) echo "check:determinism: unsupported host OS '{{OS}}'" >&2; exit 1 ;;
         esac
-        csv=$(cargo run -q -p anodizer --release -- targets --json \
+        cargo build -q -p anodizer --release
+        bin="$(cargo metadata -q --format-version 1 --no-deps | jq -r .target_directory)/release/anodizer{{exeExt}}"
+        mkdir -p .det-bin
+        cp "$bin" .det-bin/
+        csv=$(./.det-bin/anodizer targets --json \
           | jq -r --arg os "$runner" '(if type=="object" then .include else . end)|[.[]|select(.os==$os)|.target]|join(",")')
         [ -n "$csv" ] || { echo "check:determinism: no targets for runner $runner" >&2; exit 1; }
         echo "check:determinism (CI-exact): runner=$runner targets=$csv"
-        cargo run -p anodizer --release -- check determinism \
+        ./.det-bin/anodizer check determinism \
           --require-tools --runs=2 --targets="$csv" --preserve-dist=./preserved-dist
 
   check:native-object-determinism:
@@ -248,8 +257,8 @@ tasks:
     # whatever origin holds. The local leg always runs; the Windows and macOS
     # legs run only when TEST_OS_WINDOWS_HOST / TEST_OS_MACOS_HOST name an ssh
     # target, so a contributor with neither still gets a useful local gate.
-    # Unconfigured and unreachable legs skip loudly; a reachable leg that fails
-    # fails the task.
+    # An unconfigured leg skips loudly; a configured host that does not answer
+    # is reported as not run and fails the task, as does a leg that fails.
     desc: "Run the suite locally plus on any configured Windows/macOS ssh hosts."
     # The local leg runs the workspace suite via test-os-suite.sh (nextest where
     # present, else cargo test); guard tmpfs headroom like every other cargo
@@ -364,9 +373,10 @@ tasks:
       - task: docs
 
   audit:deps:
-    desc: "Guard: dependency tree carries no unaddressed RUSTSEC advisory (mirrors the CI cargo-audit job; honors .cargo/audit.toml ignores)."
+    desc: "Guard: dependency tree carries no unaddressed RUSTSEC advisory and .cargo/audit.toml ignores none the lockfile no longer matches (mirrors the CI cargo-audit job)."
     cmds:
       - cargo audit
+      - bash .claude/scripts/audit-deps-ignores.sh
 
   audit:workflows:
     # Mirrors ci.yml's `actionlint` job, which runs actionlint plus four audit

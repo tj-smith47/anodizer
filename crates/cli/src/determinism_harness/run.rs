@@ -221,6 +221,12 @@ impl Harness {
         // quietly, rather than spamming a warn per run.
         let mut probe_gap_warned = false;
 
+        let toolchain_files = anodizer_core::git::worktree::untracked_toolchain_files(
+            &self.repo_root,
+            &self.crate_dirs,
+        )
+        .context("listing the rust-toolchain files git does not track")?;
+
         for run_idx in 0..self.runs {
             log.detail(&format!("run {} of {}", run_idx + 1, self.runs));
             // Probe free space BEFORE this run touches disk and apply the
@@ -247,6 +253,12 @@ impl Harness {
             let _ = std::fs::remove_dir_all(&worktree_path);
             let worktree = Worktree::add(&self.repo_root, &worktree_path, &self.commit)
                 .with_context(|| format!("creating worktree for determinism run {}", run_idx))?;
+            copy_toolchain_files(
+                &self.repo_root,
+                worktree.path(),
+                &toolchain_files,
+                (run_idx == 0).then_some(&log),
+            )?;
             if run_idx == 0 {
                 // Warm the shared registry cache ONCE — online, with retries
                 // — before any child build runs. Every rebuild below is
@@ -265,6 +277,12 @@ impl Harness {
             }
             let env =
                 self.build_isolated_env(&worktree, &shared_cargo_home, signing_keys.as_ref())?;
+            if run_idx == 0 {
+                log.verbose(&toolchain_line(
+                    env.get("RUSTUP_TOOLCHAIN").map(String::as_str),
+                    std::env::var("RUSTUP_TOOLCHAIN_SOURCE").ok().as_deref(),
+                ));
+            }
             // Sample free space throughout the build + produce stages so the
             // mid-dmg PEAK (the actual ENOSPC moment) is measured, not the
             // post-reclaim net residue. On an error path the sampler's
@@ -693,6 +711,71 @@ impl Harness {
         }
         Ok(())
     }
+}
+
+/// Copy each toolchain file git does not track (`files`, relative to
+/// `repo_root`) to the same place in `worktree`, so a rebuild selects the
+/// compiler the checkout selects. A file the worktree already holds (one the
+/// rebuilt commit tracks) is left as the commit has it. With `log`, each copy
+/// is named.
+pub(super) fn copy_toolchain_files(
+    repo_root: &Path,
+    worktree: &Path,
+    files: &[PathBuf],
+    log: Option<&StageLogger>,
+) -> Result<()> {
+    for rel in files {
+        let dest = worktree.join(rel);
+        if dest.exists() {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "creating {}",
+                    anodizer_core::path_util::display_path(parent)
+                )
+            })?;
+        }
+        std::fs::copy(repo_root.join(rel), &dest).with_context(|| {
+            format!(
+                "copying {} into the rebuild worktree",
+                anodizer_core::path_util::display_path(rel)
+            )
+        })?;
+        if let Some(log) = log {
+            log.status(&format!(
+                "copied {} into the rebuild worktree: git does not track it, and it selects the toolchain",
+                anodizer_core::path_util::display_path(rel)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The verbose line naming the toolchain every rebuild compiles with.
+/// `toolchain` is the `RUSTUP_TOOLCHAIN` the rebuild inherits; `source` is
+/// rustup's `RUSTUP_TOOLCHAIN_SOURCE`, which says where the launching rustup
+/// took it from.
+pub(super) fn toolchain_line(toolchain: Option<&str>, source: Option<&str>) -> String {
+    let Some(toolchain) = toolchain else {
+        return "rebuild toolchain: RUSTUP_TOOLCHAIN is not set, so rustup picks each build's \
+                toolchain from the rust-toolchain files in the worktree, else its default"
+            .to_string();
+    };
+    let from = match source {
+        Some("default") => " (rustup's default toolchain)".to_string(),
+        Some("toolchain-file") => " (from a rust-toolchain file)".to_string(),
+        Some("cli") => " (from cargo +toolchain)".to_string(),
+        Some("env") => " (set in the environment)".to_string(),
+        Some(other) => format!(" (rustup source: {other})"),
+        None => String::new(),
+    };
+    format!(
+        "rebuild toolchain: RUSTUP_TOOLCHAIN={toolchain}{from}, forwarded to every rebuild; it \
+         overrides every rust-toolchain file in the worktree, as it does for a release started \
+         the same way"
+    )
 }
 
 /// The distinct Cargo lock roots the prefetch warms inside `worktree`: the

@@ -5,6 +5,7 @@
 .worktrees/
 .det-worktrees/
 .det-tmp/
+.det-bin/
 .worktreeinclude
 .superpowers/
 .zig-cache/
@@ -29,6 +30,7 @@ CLAUDE.local.md
 !.claude/scripts/audit-gate-mirror.sh
 !.claude/scripts/audit-workflow-lockstep.sh
 !.claude/scripts/audit-doc-source-links.sh
+!.claude/scripts/audit-deps-ignores.sh
 # The awk lexer the audit scripts load with -f; they cannot run without it.
 !.claude/scripts/lib/
 !.claude/scripts/audit-god-files.sh

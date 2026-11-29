@@ -7183,3 +7183,30 @@ fn an_npm_registry_call_past_its_limit_is_ended_and_named() {
         "{text}"
     );
 }
+
+#[test]
+fn a_documentation_url_is_the_package_homepage_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::{SCOPE_MODES, scope_mode_config};
+    let tmp = tempfile::tempdir().unwrap();
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &tmp.path().join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n\
+         documentation = \"https://docs.example/demo\"\n\
+         repository = \"https://code.example/demo\"\n",
+    );
+    for mode in SCOPE_MODES {
+        let mut config = scope_mode_config(mode, |_| {});
+        config.populate_derived_metadata(tmp.path());
+        let names: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
+        let ctx = anodizer_core::context::Context::new(config, Default::default());
+        for name in &names {
+            let mut root = std::collections::BTreeMap::new();
+            super::manifest::insert_common_metadata(&mut root, &ctx, &NpmConfig::default(), name);
+            assert_eq!(
+                root.get("homepage").and_then(|v| v.as_str()),
+                Some("https://docs.example/demo"),
+                "{mode}/{name}"
+            );
+        }
+    }
+}

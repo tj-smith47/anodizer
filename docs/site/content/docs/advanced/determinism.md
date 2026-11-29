@@ -144,7 +144,7 @@ Each run executes inside a freshly-constructed environment:
 | `CARGO_HOME` | Per-run tmpdir under the worktree (`.det-tmp/cargo/`); never shared across runs. |
 | `CARGO_TARGET_DIR` | Per-run tmpdir under the worktree (`.det-tmp/target/`); never shared. |
 | `RUSTUP_HOME` | Inherited from host when set; otherwise synthesized as `<host HOME>/.rustup` so rustup can dispatch a toolchain in the sealed env. |
-| `RUSTUP_TOOLCHAIN` | Inherited from host when set, so a run started with `cargo +1.100.0` or `RUSTUP_TOOLCHAIN=1.100.0` rebuilds with that toolchain. Unset, rustup's default toolchain (or the checkout's `rust-toolchain.toml`) builds. |
+| `RUSTUP_TOOLCHAIN` | Forwarded whenever it is set where the harness starts. It then overrides every `rust-toolchain` / `rust-toolchain.toml` in the worktree, the root's and each crate's, as it does for the cargo build of a release started the same way. rustup sets it for every process it launches, so `cargo run -- check determinism` forwards rustup's choice even when nobody set it (its default toolchain, or the toolchain file of the directory cargo ran in); run the built or installed binary to let each crate's toolchain file decide, as the CI shard and `task check:determinism` do. Unset, rustup picks each build's toolchain from the worktree's toolchain files, else its default. `-v` names the toolchain: `rebuild toolchain: RUSTUP_TOOLCHAIN=1.100.0 (set in the environment), forwarded to every rebuild; it overrides every rust-toolchain file in the worktree, as it does for a release started the same way`. |
 | `SOURCE_DATE_EPOCH` | Computed once per harness invocation; exported into every run. |
 | `TMPDIR`, `HOME` | Per-run tmpdirs under the worktree to neutralize dot-file influence on build scripts. |
 | `PATH` | Inherited from host verbatim. Two harness runs from the same host process see identical PATH, so determinism is preserved without per-platform allow-list maintenance. |
@@ -156,6 +156,18 @@ Each run executes inside a freshly-constructed environment:
 The workspace under test is obtained via `git worktree add` rooted at the
 release commit, so gitignored files (notably `target/`, `dist/`,
 `node_modules/`) cannot leak between runs.
+
+A toolchain file is the exception. A `rust-toolchain` or
+`rust-toolchain.toml` that git does not track (ignored or untracked) at the
+repository root or in a configured crate's directory selects the compiler
+the release build uses, so before the first rebuild the harness copies each
+one into the worktree at the same path and names it:
+
+```text
+copied crates/a/rust-toolchain.toml into the rebuild worktree: git does not track it, and it selects the toolchain
+```
+
+A toolchain file the release commit tracks is left as the commit has it.
 
 For each emitted artifact, the harness computes SHA256 and diffs across
 runs. Artifacts whose `PublishEvidence.nondeterministic = Some(_)` are

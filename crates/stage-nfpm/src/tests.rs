@@ -8629,3 +8629,36 @@ fn every_crates_package_is_named_for_its_own_version_in_every_config_mode() {
         );
     }
 }
+
+#[test]
+fn a_documentation_url_is_the_package_homepage_in_every_config_mode() {
+    use anodizer_core::context::{Context, ContextOptions};
+    use anodizer_core::test_helpers::tag_families::{SCOPE_MODES, scope_mode_config};
+    let tmp = TempDir::new().unwrap();
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &tmp.path().join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n\
+         documentation = \"https://docs.example/demo\"\n\
+         repository = \"https://code.example/demo\"\n",
+    );
+    for mode in SCOPE_MODES {
+        let mut config = scope_mode_config(mode, |_| {});
+        config.populate_derived_metadata(tmp.path());
+        let names: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
+        let ctx = Context::new(config, ContextOptions::default());
+        for name in &names {
+            let rendered = render_nfpm_config_fields(
+                &NfpmConfig::default(),
+                &ctx.config,
+                ctx.template_vars(),
+                name,
+            )
+            .unwrap();
+            assert_eq!(
+                rendered.homepage.as_deref(),
+                Some("https://docs.example/demo"),
+                "{mode}/{name}"
+            );
+        }
+    }
+}

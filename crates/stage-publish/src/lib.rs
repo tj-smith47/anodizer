@@ -52,6 +52,8 @@ pub(crate) mod util;
 pub mod winget;
 
 #[cfg(test)]
+mod derived_homepage_tests;
+#[cfg(test)]
 mod enterprise_host_tests;
 #[cfg(test)]
 mod entry_gate_run_tests;

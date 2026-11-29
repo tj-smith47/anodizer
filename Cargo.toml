@@ -227,9 +227,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 # comment above) alongside `ring`, but runtime rustls `CryptoProvider`
 # selection is pinned to `ring` process-wide by
 # `crates/core/src/tls.rs::install_default_crypto_provider()`, so the second
-# provider never reaches auto-select ambiguity. `quick-xml` stays on the
-# 0.40.x line because 0.14 pins `^0.40.1`; the resulting advisory is a
-# tracked ignore in `.cargo/audit.toml`, not a blocker here.
+# provider never reaches auto-select ambiguity.
 object_store = { version = "0.14", features = ["aws", "gcp", "azure"] }
 object = { version = "0.41", default-features = false, features = ["read", "elf", "macho", "std"] }
 serial_test = "4"

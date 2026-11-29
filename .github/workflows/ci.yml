@@ -176,6 +176,9 @@ jobs:
       - name: Audit dependencies for RUSTSEC advisories
         run: cargo audit
 
+      - name: Check every ignored advisory still matches the lockfile
+        run: bash .claude/scripts/audit-deps-ignores.sh
+
   test:
     name: Tests (${{ matrix.os }})
     strategy:
