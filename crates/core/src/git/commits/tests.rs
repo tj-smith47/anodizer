@@ -1581,7 +1581,7 @@ fn push_branch_in_bails_without_origin_remote() {
     let dir = tmp.path();
     init_bare_repo(dir);
     commit_file(dir, "a", "0", "initial");
-    let err = push_branch_in(dir, "master").unwrap_err();
+    let err = push_branch_in(dir, "origin", "master").unwrap_err();
     assert!(
         err.to_string().contains("no 'origin' remote"),
         "missing-remote bail must be explicit: {err}"

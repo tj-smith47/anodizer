@@ -123,6 +123,17 @@ pub(super) fn check_changelog(config: &Config, warnings: &mut Vec<String>) {
     }
 }
 
+/// Warn when the top-level `release:` block is set and no crate is
+/// configured: the block reaches a release only through the crates it is
+/// folded into, so with none it makes no GitHub release.
+pub(super) fn check_root_release_without_crates(config: &Config, warnings: &mut Vec<String>) {
+    if config.release.is_some() && config.crate_universe().is_empty() {
+        warnings.push(
+            "release: is set but no crate is configured, so no GitHub release is made".to_string(),
+        );
+    }
+}
+
 /// Warn when a recipient-visible announce template references a secret-named
 /// `Env` variable (e.g. `{{ Env.GITHUB_TOKEN }}`).
 ///
@@ -750,9 +761,13 @@ pub(super) fn check_inherited_versions(
     ) {
         warnings.push(format!("{e:#}"));
     }
-    warnings.extend(crate::commands::tag::families_ahead_warnings(
-        config, base_dir,
-    ));
+    // The remote lines are also reported by the run's own listing; the one
+    // process-wide record keeps each to a single line.
+    warnings.extend(
+        crate::commands::tag::families_ahead_warnings(config, base_dir)
+            .into_iter()
+            .filter(|warning| anodizer_core::git::first_report_of(warning)),
+    );
     check_lockstep_latest_owner(config, base_dir, warnings);
     let RepoShape::PerCrate(groups) = detect_repo_shape(base_dir, Some(config), workspace.as_ref())
     else {
@@ -911,6 +926,7 @@ pub(super) fn check_shared_release_fields(
                         &b,
                         &release_name,
                         &differing,
+                        &|krate, field| config.release_taken_from_top_level(krate, field),
                     ),
                 );
             }

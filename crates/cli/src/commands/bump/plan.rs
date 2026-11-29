@@ -158,6 +158,7 @@ pub fn build_plan(
             workspace_root,
             tag_config,
             opts.default_bump.as_deref(),
+            opts.dry_run,
             log,
         )?),
         _ => None,

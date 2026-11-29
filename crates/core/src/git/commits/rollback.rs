@@ -202,20 +202,24 @@ pub fn reset_hard_in(cwd: &Path, sha: &str) -> Result<()> {
     Ok(())
 }
 
-/// Push a branch (`HEAD:refs/heads/<branch>`) to the `origin` remote.
+/// Push a branch (`HEAD:refs/heads/<branch>`) to `remote`.
 ///
-/// Errors when no `origin` remote is configured — callers driving local-only
+/// Errors when the repository has no such remote — callers driving local-only
 /// flows should pass `--no-push` to skip the call entirely.
-pub fn push_branch_in(cwd: &Path, branch: &str) -> Result<()> {
-    if !super::has_remote_in(cwd, "origin") {
-        bail!("no 'origin' remote configured, cannot push branch '{branch}'");
+pub fn push_branch_in(cwd: &Path, remote: &str, branch: &str) -> Result<()> {
+    if !super::has_remote_in(cwd, remote) {
+        bail!("no '{remote}' remote configured, cannot push branch '{branch}'");
     }
     let refspec = format!("HEAD:refs/heads/{}", branch);
-    let out = crate::git::git_capture_in(cwd, &["push", "origin", &refspec])
-        .with_context(|| format!("push_branch_in: git push origin {refspec}"))?;
+    let out = crate::git::git_capture_in(cwd, &["push", remote, &refspec])
+        .with_context(|| format!("push_branch_in: git push {remote} {refspec}"))?;
     if !out.status.success() {
         let stderr_raw = String::from_utf8_lossy(&out.stderr);
-        let raw = format!("git push origin {} failed: {}", refspec, stderr_raw.trim());
+        let raw = format!(
+            "git push {remote} {} failed: {}",
+            refspec,
+            stderr_raw.trim()
+        );
         bail!("{}", crate::redact::redact_process_env(&raw));
     }
     Ok(())

@@ -319,6 +319,12 @@ pub(super) fn run_with_logger(
         .as_ref()
         .map(|c| super::deletion::recorded_draft_listings(&cwd, c, &summaries, &log))
         .unwrap_or_default();
+    // The remote `tag` pushed the tag and the bump commit to; with no config
+    // (an unloadable one under --force) the remote the release reads is
+    // `origin`.
+    let remote = repo_config
+        .as_ref()
+        .map_or_else(|| "origin".to_string(), |c| git::release_remote_in(&cwd, c));
 
     // Local mutation runs FIRST so a failed revert / reset leaves the
     // remote tags intact. Operator can retry without staring down a
@@ -334,6 +340,7 @@ pub(super) fn run_with_logger(
         ));
         delete_tags(
             &cwd,
+            &remote,
             gh,
             &deletable,
             &attributed,
@@ -362,6 +369,7 @@ pub(super) fn run_with_logger(
         }
         delete_tags(
             &cwd,
+            &remote,
             gh,
             &deletable,
             &attributed,
@@ -369,10 +377,10 @@ pub(super) fn run_with_logger(
             &opts,
             &log,
         );
-        log.warn(
+        log.warn(&format!(
             "--mode=reset rewrote local history. Push with \
-             `git push --force-with-lease origin <branch>` when ready.",
-        );
+             `git push --force-with-lease {remote} <branch>` when ready.",
+        ));
         return Ok(());
     }
 
@@ -398,6 +406,7 @@ pub(super) fn run_with_logger(
     if opts.no_push {
         delete_tags(
             &cwd,
+            &remote,
             gh,
             &deletable,
             &attributed,
@@ -410,9 +419,10 @@ pub(super) fn run_with_logger(
     }
     let branch = resolve_push_branch(&cwd, &target_sha, opts.branch.as_deref())?;
     if opts.dry_run {
-        log.status(&format!("(dry-run) would run: git push origin {branch}"));
+        log.status(&format!("(dry-run) would run: git push {remote} {branch}"));
         delete_tags(
             &cwd,
+            &remote,
             gh,
             &deletable,
             &attributed,
@@ -423,10 +433,11 @@ pub(super) fn run_with_logger(
     } else {
         // Push BEFORE deleting remote tags: the destructive tag delete is the
         // last step, so a push failure aborts before any tag is dropped.
-        git::push_branch_in(&cwd, &branch)?;
-        log.status(&format!("pushed revert to origin/{branch}"));
+        git::push_branch_in(&cwd, &remote, &branch)?;
+        log.status(&format!("pushed revert to {remote}/{branch}"));
         delete_tags(
             &cwd,
+            &remote,
             gh,
             &deletable,
             &attributed,

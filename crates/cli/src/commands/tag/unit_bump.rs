@@ -212,6 +212,7 @@ impl UnitBumps {
         root: &Path,
         config: &Config,
         default_bump: Option<&str>,
+        dry_run: bool,
         log: &StageLogger,
     ) -> Result<Self> {
         let opts = TagOpts {
@@ -219,11 +220,10 @@ impl UnitBumps {
             ..Default::default()
         };
         let base = ResolvedConfig::from_config(config, &opts);
-        let remote =
-            git::RemoteTags::read(root, &super::push_remote(None, root, config, log, true));
-        if let Some(warning) = remote.unreadable_warning() {
-            log.verbose(&warning);
-        }
+        // A real bump writes the version `tag` then cuts at, so it reads the
+        // remote as a real `tag` does.
+        let remote_name = super::push_remote(None, root, config, log, false);
+        let remote = git::RemoteTags::read_for_a_tag_run(root, &remote_name, log, dry_run)?;
         let units = read_units(root, config, &base, &remote, log)?;
         Ok(UnitBumps {
             base,

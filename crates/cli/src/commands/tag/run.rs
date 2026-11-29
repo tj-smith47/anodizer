@@ -562,6 +562,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
             for tag in &names {
                 git::create_tag_via_github_api_in(
                     &cwd,
+                    &remote,
                     &gh,
                     &slug,
                     tag,

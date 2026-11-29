@@ -131,6 +131,7 @@ pub fn run_checks_in(
     check_copy_from(config, &mut errors);
     check_target_triples(config, &mut warnings);
     check_changelog(config, &mut warnings);
+    check_root_release_without_crates(config, &mut warnings);
     check_announce_secret_exposure(config, &mut warnings);
     check_checksum_skip_conflicts(config, &mut warnings);
     check_crate_paths(config, &mut errors);

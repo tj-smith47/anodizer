@@ -86,7 +86,7 @@ pub(super) fn check_no_published_releases<G: super::gh::TagGh + ?Sized>(
     log: &StageLogger,
     redact_env: &[(String, String)],
 ) -> Result<()> {
-    let (owner, repo) = match super::gh::origin_repository(gh_binary, cwd) {
+    let (owner, repo) = match super::gh::release_repository(gh_binary, cwd) {
         Ok(found) => found,
         Err(e) if git::has_remote_in(cwd, "origin") => {
             // The slug resolver already redacts URL credentials in its

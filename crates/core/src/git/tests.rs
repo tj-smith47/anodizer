@@ -2554,8 +2554,17 @@ fn create_and_push_tag_in_creates_tag_and_warns_without_origin() {
     let log = tags_quiet_log();
     // No origin, non-strict: the tag is created locally and the missing push
     // is a warning (not an error).
-    create_and_push_tag_in(tmp.path(), "v1.0.0", "rel", false, false, &log, false)
-        .expect("tag creation must succeed without an origin in non-strict mode");
+    create_and_push_tag_in(
+        tmp.path(),
+        "origin",
+        "v1.0.0",
+        "rel",
+        false,
+        false,
+        &log,
+        false,
+    )
+    .expect("tag creation must succeed without an origin in non-strict mode");
     let out = super::git_output_in(tmp.path(), &["tag", "--list"]).unwrap();
     assert!(
         out.lines().any(|l| l == "v1.0.0"),
@@ -2570,8 +2579,17 @@ fn create_and_push_tag_in_pushes_to_origin() {
     tags_init_commit_repo(tmp.path());
     let _bare = tags_add_bare_origin(tmp.path());
     let log = tags_quiet_log();
-    create_and_push_tag_in(tmp.path(), "v2.0.0", "rel", false, false, &log, true)
-        .expect("push to a present origin must succeed");
+    create_and_push_tag_in(
+        tmp.path(),
+        "origin",
+        "v2.0.0",
+        "rel",
+        false,
+        false,
+        &log,
+        true,
+    )
+    .expect("push to a present origin must succeed");
     let names = list_remote_tag_names_in(tmp.path(), "origin").unwrap();
     assert!(
         names.contains(&"v2.0.0".to_string()),
@@ -2585,8 +2603,17 @@ fn create_and_push_tag_in_strict_bails_without_origin() {
     let tmp = tempfile::tempdir().unwrap();
     tags_init_commit_repo(tmp.path());
     let log = tags_quiet_log();
-    let err = create_and_push_tag_in(tmp.path(), "v3.0.0", "rel", false, false, &log, true)
-        .expect_err("strict mode with no origin must error");
+    let err = create_and_push_tag_in(
+        tmp.path(),
+        "origin",
+        "v3.0.0",
+        "rel",
+        false,
+        false,
+        &log,
+        true,
+    )
+    .expect_err("strict mode with no origin must error");
     assert!(
         format!("{err:#}").contains("no 'origin' remote"),
         "strict-mode error must name the missing origin: {err:#}"
@@ -2623,7 +2650,8 @@ fn delete_remote_tag_in_removes_a_present_remote_tag() {
             .contains(&"v1.0.0".to_string()),
         "precondition: the tag is on origin"
     );
-    delete_remote_tag_in(tmp.path(), "v1.0.0").expect("deleting a present remote tag succeeds");
+    delete_remote_tag_in(tmp.path(), "origin", "v1.0.0")
+        .expect("deleting a present remote tag succeeds");
     assert!(
         !list_remote_tag_names_in(tmp.path(), "origin")
             .unwrap()
@@ -2639,7 +2667,7 @@ fn delete_remote_tag_in_bails_without_origin() {
     tags_init_commit_repo(tmp.path());
     // No origin at all: the push fails for a reason other than "already absent",
     // so it must bubble up as an error.
-    let err = delete_remote_tag_in(tmp.path(), "v1.0.0")
+    let err = delete_remote_tag_in(tmp.path(), "origin", "v1.0.0")
         .expect_err("a push with no origin remote must error");
     assert!(
         format!("{err:#}").contains("git push origin"),
@@ -9235,6 +9263,23 @@ fn the_release_remote_names_the_release_repository_on_its_forges_host() {
     );
     git(&["remote", "add", "upstream", "git@github.com:o/proj.git"]);
     assert_eq!(super::release_remote_in(dir, &github), "upstream");
+    let templated = config(
+        "project_name: proj\nvariables:\n  org: o\nrelease:\n  github: { owner: \"{{ .Var.org }}\", name: \"{{ .ProjectName }}\" }\n",
+    );
+    let choice = super::release_remote_choice_in(dir, &templated);
+    assert_eq!(
+        (choice.name.as_str(), choice.fallback_warning()),
+        ("upstream", None),
+        "a templated owner and name are matched as they render"
+    );
+    let unrenderable =
+        config("project_name: p\nrelease:\n  github: { owner: o, name: \"{{ .Tag }}\" }\n");
+    let choice = super::release_remote_choice_in(dir, &unrenderable);
+    assert_eq!(
+        (choice.name.as_str(), choice.fallback_warning()),
+        ("origin", None),
+        "a name that renders only in a run leaves origin standing in unremarked"
+    );
     let gitlab = config("project_name: p\nrelease:\n  gitlab: { owner: o, name: proj }\n");
     assert_eq!(super::release_remote_in(dir, &gitlab), "mirror");
     let enterprise = config(
@@ -9272,12 +9317,6 @@ fn the_release_remote_names_the_release_repository_on_its_forges_host() {
     );
 }
 
-/// Each spelling a remote of the release repository is written in is the
-/// release remote: an ssh config alias, a port, another case, GitHub's ssh
-/// host on port 443, a trailing slash, an Enterprise host named by its API
-/// alone and one served under a base path. A remote on a host the config
-/// does not name, and a mirror on another forge, leave `origin` standing in,
-/// with the warning naming the repository.
 /// An `origin` that `url.<base>.insteadOf` rewrites to a local mirror still
 /// names its repository by the URL written in the config.
 #[test]
@@ -9322,12 +9361,17 @@ fn an_origin_rewritten_to_a_local_mirror_is_read_by_its_written_url() {
     );
 }
 
+/// Each spelling a remote of the release repository is written in is the
+/// release remote: a port, another case, GitHub's ssh host on port 443, a
+/// trailing slash, an Enterprise host named by its API alone and one served
+/// under a base path. A remote on a host the config does not name, and a
+/// mirror on another forge, leave `origin` standing in, with the warning
+/// naming the repository.
 #[test]
 fn every_spelling_of_the_release_repository_names_the_release_remote() {
     use crate::config::Config;
     let github = "release:\n  github: { owner: Acme, name: Proj }\n";
     let cases: &[(&str, &str, &str, &str)] = &[
-        ("ssh-alias", "git@github-work:acme/proj.git", "", "up"),
         (
             "ssh-port22",
             "ssh://git@github.com:22/Acme/Proj.git",
@@ -9416,6 +9460,74 @@ fn every_spelling_of_the_release_repository_names_the_release_remote() {
     let choice = super::release_remote_choice_in(tmp.path(), &config);
     assert_eq!(choice.name, "origin");
     assert_eq!(choice.fallback_warning(), None, "no remote at all");
+}
+
+/// An ssh config alias (`git@github-work:acme/proj.git`) names the release
+/// remote only when `ssh -G` resolves it to the forge's host: an alias for
+/// another host, and an ssh that refuses the name, leave `origin` standing
+/// in with the warning.
+#[test]
+#[serial_test::serial(path_env)]
+fn an_ssh_alias_names_the_release_remote_only_when_ssh_resolves_it_to_the_forge() {
+    use crate::config::Config;
+    let config: Config = serde_yaml_ng::from_str(
+        "project_name: p\nrelease:\n  github: { owner: acme, name: proj }\n",
+    )
+    .unwrap();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path();
+    init_repo_with_tags(dir, &[]);
+    for (name, remote) in [
+        ("origin", "https://github.com/me/fork.git"),
+        ("up", "git@github-work:acme/proj.git"),
+    ] {
+        let out = crate::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = std::process::Command::new("git");
+                cmd.args(["remote", "add", name, remote]).current_dir(dir);
+                cmd
+            },
+            "git",
+        );
+        assert!(out.status.success(), "git remote add {name}");
+    }
+    for (label, stdout, exit, expected) in [
+        (
+            "resolves to github.com",
+            "user git\nhostname github.com\nport 22\n",
+            0,
+            "up",
+        ),
+        (
+            "resolves to ssh.github.com",
+            "hostname ssh.github.com\nport 443\n",
+            0,
+            "up",
+        ),
+        (
+            "resolves elsewhere",
+            "hostname git.example.org\n",
+            0,
+            "origin",
+        ),
+        ("ssh refuses the name", "", 255, "origin"),
+    ] {
+        let tools = crate::test_helpers::fake_tool::FakeToolDir::new();
+        tools.tool("ssh").stdout(stdout).exit(exit).install();
+        let _path = tools.activate();
+        let choice = super::release_remote_choice_in(dir, &config);
+        assert_eq!(choice.name, expected, "{label}");
+        assert_eq!(
+            choice.fallback_warning().is_some(),
+            expected == "origin",
+            "{label}"
+        );
+        let calls = tools.calls("ssh");
+        assert!(
+            !calls.is_empty() && calls.iter().all(|c| c == &["-G", "github-work"]),
+            "{label}: {calls:?}"
+        );
+    }
 }
 
 /// Every production function that lists a remote's tags to read a tag

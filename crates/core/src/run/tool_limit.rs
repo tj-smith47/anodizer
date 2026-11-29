@@ -493,6 +493,12 @@ mod tests {
                 "a probe that reports a version or a state and returns at once",
             ),
             (
+                "core/src/git/remote.rs",
+                "ssh_config_host",
+                1,
+                "ssh -G prints the config it resolves for a host and connects to nothing",
+            ),
+            (
                 "core/src/git/mailmap.rs",
                 "canonical_author_email_in",
                 1,

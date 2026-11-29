@@ -37,6 +37,48 @@ fn load_derived_config() -> (Config, PathBuf) {
     (config, root)
 }
 
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = anodizer_core::test_helpers::output_with_spawn_retry(
+        || {
+            let mut cmd = std::process::Command::new("git");
+            cmd.current_dir(dir).args(args);
+            cmd
+        },
+        "git",
+    );
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// anodizer's own release block names `origin` in both spellings its clones
+/// use, so a run over this repository prints no fallback line and, with the
+/// remote listable, no unlistable-remote line.
+#[test]
+fn own_config_names_origin_as_the_release_remote_with_no_warning() {
+    let (config, _root) = load_derived_config();
+    for url in [
+        "https://github.com/tj-smith47/anodizer",
+        "git@github.com:tj-smith47/anodizer.git",
+    ] {
+        let work = tempfile::TempDir::new().unwrap();
+        let bare = tempfile::TempDir::new().unwrap();
+        git(bare.path(), &["init", "--bare", "-q"]);
+        let dir = work.path();
+        git(dir, &["init", "-q"]);
+        git(dir, &["remote", "add", "origin", url]);
+        let key = format!("url.{}.insteadOf", bare.path().display());
+        git(dir, &["config", &key, url]);
+        let choice = anodizer_core::git::release_remote_choice_in(dir, &config);
+        assert_eq!(choice.name, "origin", "{url}");
+        assert_eq!(choice.fallback_warning(), None, "{url}");
+        let listing = anodizer_core::git::RemoteTags::read(dir, &choice.name);
+        assert_eq!(listing.unreadable_warning(), None, "{url}");
+    }
+}
+
 #[test]
 fn own_config_lists_no_explicit_depends_on() {
     let root = repo_root();

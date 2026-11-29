@@ -35,9 +35,12 @@ pub(crate) fn tag_is_signed(cwd: &Path, tag: &str) -> Result<bool> {
         || body.contains("-----BEGIN SSH SIGNATURE-----"))
 }
 
-/// Create an annotated tag in `cwd` and push it if an `origin` remote exists.
+/// Create an annotated tag in `cwd` and push it to `remote` (the release
+/// remote, `git::release_remote_in`) when the repository has that remote.
+#[allow(clippy::too_many_arguments)]
 pub fn create_and_push_tag_in(
     cwd: &Path,
+    remote: &str,
     tag: &str,
     message: &str,
     dry_run: bool,
@@ -56,13 +59,13 @@ pub fn create_and_push_tag_in(
     }
     git_output_in(cwd, &["tag", tag_create_flag(sign), tag, "-m", message])?;
 
-    if super::has_remote_in(cwd, "origin") {
+    if super::has_remote_in(cwd, remote) {
         super::RemoteTags::forget(cwd);
-        git_output_in(cwd, &["push", "origin", tag])?;
+        git_output_in(cwd, &["push", remote, tag])?;
     } else if strict {
-        anyhow::bail!("no 'origin' remote found, cannot push tag (strict mode)");
+        anyhow::bail!("no '{remote}' remote found, cannot push tag (strict mode)");
     } else {
-        log.warn("skipped push — no 'origin' remote found");
+        log.warn(&format!("skipped push — no '{remote}' remote found"));
     }
     Ok(())
 }
@@ -173,7 +176,8 @@ pub fn fetch_tag_in(cwd: &Path, remote: &str, tag: &str) -> Result<()> {
     Ok(())
 }
 
-/// Delete a tag on the `origin` remote (`git push origin :refs/tags/<tag>`).
+/// Delete a tag on `remote` (`git push <remote> :refs/tags/<tag>`), the
+/// release remote `git::release_remote_in` names.
 ///
 /// Idempotent: when the remote tag is already absent, git exits non-zero
 /// with `"remote ref does not exist"` on stderr — that case is treated as
@@ -184,11 +188,11 @@ pub fn fetch_tag_in(cwd: &Path, remote: &str, tag: &str) -> Result<()> {
 ///
 /// `LC_ALL=C` is set on the spawn so the substring match is
 /// locale-stable.
-pub fn delete_remote_tag_in(cwd: &Path, tag: &str) -> Result<()> {
+pub fn delete_remote_tag_in(cwd: &Path, remote: &str, tag: &str) -> Result<()> {
     let refspec = format!(":refs/tags/{}", tag);
     super::RemoteTags::forget(cwd);
-    let out = crate::git::git_capture_in(cwd, &["push", "origin", &refspec])
-        .map_err(|e| anyhow::anyhow!("failed to invoke git push origin {refspec}: {e:#}"))?;
+    let out = crate::git::git_capture_in(cwd, &["push", remote, &refspec])
+        .map_err(|e| anyhow::anyhow!("failed to invoke git push {remote} {refspec}: {e:#}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         // Already-absent on the remote → treat as success. Covers both
@@ -197,11 +201,11 @@ pub fn delete_remote_tag_in(cwd: &Path, tag: &str) -> Result<()> {
         // wording — substring match catches both.
         if stderr.contains("remote ref does not exist") {
             tracing::warn!(
-                "remote tag {tag} already absent on origin — treating as deleted (idempotent)"
+                "remote tag {tag} already absent on {remote} — treating as deleted (idempotent)"
             );
             return Ok(());
         }
-        let raw = format!("git push origin {} failed: {}", refspec, stderr.trim());
+        let raw = format!("git push {remote} {} failed: {}", refspec, stderr.trim());
         anyhow::bail!("{}", crate::redact::redact_process_env(&raw));
     }
     Ok(())

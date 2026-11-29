@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 /// Per-tag delete pass: warn-and-continue per tag so a single
 /// remote-delete glitch doesn't abandon the surrounding mutation.
 /// `dry_run` short-circuits to a status line per tag; `no_push`
-/// skips the remote leg.
+/// skips the remote leg, which deletes each tag on `remote`.
 ///
 /// The remote leg also deletes the GitHub release AT each tag in
 /// `attributed` — the tags a run summary (or `--force`) ties to the attempt
@@ -20,8 +20,13 @@ use anyhow::{Result, bail};
 /// rather than orphaning the release under a deleted tag. `drafts_listed`
 /// holds, per repository and tag, what the release run recorded about its
 /// token's listing of the draft ([`recorded_draft_listings`]).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the checkout, its release remote, the gh handle and the attempt's records are each read per tag"
+)]
 pub(super) fn delete_tags<G: super::gh::TagGh + ?Sized>(
     cwd: &std::path::Path,
+    remote: &str,
     gh_binary: &G,
     deletable: &[String],
     attributed: &std::collections::HashSet<String>,
@@ -79,7 +84,7 @@ pub(super) fn delete_tags<G: super::gh::TagGh + ?Sized>(
                     continue;
                 }
             }
-            match git::delete_remote_tag_in(cwd, tag) {
+            match git::delete_remote_tag_in(cwd, remote, tag) {
                 Ok(()) => log.status(&format!("deleted remote tag {tag}")),
                 Err(e) => log.warn(&format!(
                     "remote tag delete failed for {tag}: {e:#} (continuing)"
@@ -221,7 +226,7 @@ pub(super) fn delete_release_at_tag<G: super::gh::TagGh + ?Sized>(
     drafts_listed: &DraftListings,
     log: &StageLogger,
 ) -> ReleaseCleanup {
-    let (owner, repo) = match super::gh::origin_repository(gh_binary, cwd) {
+    let (owner, repo) = match super::gh::release_repository(gh_binary, cwd) {
         Ok(found) => found,
         Err(_) => {
             log.verbose(&format!(

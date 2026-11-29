@@ -170,8 +170,68 @@ pub fn apply_root_release(config: &mut Config) {
             .flatten()
             .flat_map(|w| w.crates.iter_mut()),
     );
+    let root_fields = release_fields_set(&root);
+    let mut taken: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
     for crate_cfg in crates {
+        let before = crate_cfg
+            .release
+            .as_ref()
+            .map(release_fields_set)
+            .unwrap_or_default();
         deep_merge_option(&mut crate_cfg.release, Some(&root));
+        if let Some(release) = crate_cfg.release.as_mut().filter(|r| !is_skipped(r)) {
+            fill_empty_repo_fields(release, &root);
+            let fields: std::collections::BTreeSet<String> =
+                root_fields.difference(&before).cloned().collect();
+            // Two crates of one name (a top-level crate and a workspace's)
+            // keep only the fields both took, so neither is misnamed.
+            taken
+                .entry(crate_cfg.name.clone())
+                .and_modify(|held| *held = held.intersection(&fields).cloned().collect())
+                .or_insert(fields);
+        }
+    }
+    config.release_from_top_level = taken;
+}
+
+/// The fields a release block sets: those that serialize to a value.
+fn release_fields_set(
+    release: &crate::config::ReleaseConfig,
+) -> std::collections::BTreeSet<String> {
+    match serde_json::to_value(release) {
+        Ok(Json::Object(map)) => map
+            .into_iter()
+            .filter(|(_, v)| !v.is_null())
+            .map(|(k, _)| k)
+            .collect(),
+        _ => Default::default(),
+    }
+}
+
+/// An omitted `owner` or `name` deserializes as `""`, which the null-only
+/// merge reads as set, so a crate block naming only a `token` would keep
+/// both empty and infer them from `origin` instead of the top-level block.
+fn fill_empty_repo_fields(
+    release: &mut crate::config::ReleaseConfig,
+    root: &crate::config::ReleaseConfig,
+) {
+    for (repo, root_repo) in [
+        (&mut release.github, &root.github),
+        (&mut release.gitlab, &root.gitlab),
+        (&mut release.gitea, &root.gitea),
+    ] {
+        let (Some(repo), Some(root_repo)) = (repo.as_mut(), root_repo.as_ref()) else {
+            continue;
+        };
+        for (field, root_field) in [
+            (&mut repo.owner, &root_repo.owner),
+            (&mut repo.name, &root_repo.name),
+        ] {
+            if field.is_empty() {
+                field.clone_from(root_field);
+            }
+        }
     }
 }
 
@@ -2001,7 +2061,19 @@ crates:
             }),
             ..Default::default()
         };
-        config.crates = vec![plain, own, skipped];
+        let token_only = CrateConfig {
+            name: "token-only".to_string(),
+            release: Some(ReleaseConfig {
+                github: Some(ScmRepoConfig {
+                    owner: String::new(),
+                    name: String::new(),
+                    token: Some("t".to_string()),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        config.crates = vec![plain, own, skipped, token_only];
         config.workspaces = Some(vec![WorkspaceConfig {
             name: "ws".to_string(),
             crates: vec![CrateConfig {
@@ -2036,6 +2108,116 @@ crates:
         );
         let member = release("member").expect("a workspace crate takes the root block");
         assert_eq!(member.draft, Some(true));
+        let token_only = release("token-only").expect("token-only block");
+        let github = token_only.github.expect("github block");
+        assert_eq!(
+            (
+                github.owner.as_str(),
+                github.name.as_str(),
+                github.token.as_deref()
+            ),
+            ("acme", "proj", Some("t")),
+            "a block naming only a token takes owner and name from the root block"
+        );
+        assert!(skipped.github.is_none(), "a skipped block takes nothing");
+        let taken = |name: &str| {
+            config
+                .release_from_top_level
+                .get(name)
+                .map(|fields| fields.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            taken("plain"),
+            Some(vec!["draft", "github", "name_template"])
+        );
+        assert_eq!(
+            taken("member"),
+            Some(vec!["draft", "github", "name_template"])
+        );
+        assert_eq!(taken("own"), Some(vec!["draft", "name_template"]));
+        assert_eq!(taken("token-only"), Some(vec!["draft", "name_template"]));
+        assert_eq!(taken("skipped"), None, "a skipped block takes nothing");
+        assert!(config.release_taken_from_top_level("own", "draft"));
+        assert!(!config.release_taken_from_top_level("own", "github"));
+    }
+
+    /// Every scalar of `ReleaseConfig` that an omitted key leaves as a value
+    /// other than null, which the null-only merge cannot tell from a set one,
+    /// reached through objects (an array is replaced whole, so its items are
+    /// never merged).
+    #[test]
+    fn every_release_field_the_null_merge_cannot_fill_is_filled_by_the_root_fold() {
+        fn walk(
+            node: &serde_json::Value,
+            defs: &serde_json::Map<String, serde_json::Value>,
+            owner: &str,
+            seen: &mut Vec<String>,
+            out: &mut std::collections::BTreeSet<String>,
+        ) {
+            if let Some(r) = node.get("$ref").and_then(|r| r.as_str()) {
+                let name = r.rsplit('/').next().unwrap_or(r).to_string();
+                if seen.contains(&name) {
+                    return;
+                }
+                seen.push(name.clone());
+                if let Some(def) = defs.get(&name) {
+                    walk(def, defs, &name, seen, out);
+                }
+                seen.pop();
+                return;
+            }
+            // A nullable `Option<T>` reads as `anyOf: [T, null]`; an untagged
+            // enum's variants are alternatives the merge replaces whole.
+            if let Some(any) = node.get("anyOf").and_then(|a| a.as_array()) {
+                let non_null: Vec<_> = any
+                    .iter()
+                    .filter(|v| v.get("type").and_then(|t| t.as_str()) != Some("null"))
+                    .collect();
+                if non_null.len() == 1 {
+                    walk(non_null[0], defs, owner, seen, out);
+                }
+                return;
+            }
+            let Some(props) = node.get("properties").and_then(|p| p.as_object()) else {
+                return;
+            };
+            for (key, prop) in props {
+                let types: Vec<&str> = match prop.get("type") {
+                    Some(serde_json::Value::String(t)) => vec![t.as_str()],
+                    Some(serde_json::Value::Array(ts)) => {
+                        ts.iter().filter_map(|t| t.as_str()).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let scalar = types
+                    .iter()
+                    .any(|t| matches!(*t, "string" | "boolean" | "integer" | "number"));
+                if scalar && !types.contains(&"null") {
+                    out.insert(format!("{owner}.{key}"));
+                } else if !types.contains(&"array") {
+                    walk(prop, defs, owner, seen, out);
+                }
+            }
+        }
+        let schema = serde_json::to_value(schemars::schema_for!(crate::config::ReleaseConfig))
+            .expect("schema");
+        let defs = schema
+            .get("$defs")
+            .and_then(|d| d.as_object())
+            .cloned()
+            .unwrap_or_default();
+        let mut found = std::collections::BTreeSet::new();
+        walk(&schema, &defs, "ReleaseConfig", &mut Vec::new(), &mut found);
+        let filled: std::collections::BTreeSet<String> =
+            ["ScmRepoConfig.name", "ScmRepoConfig.owner"]
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+        assert_eq!(
+            found, filled,
+            "a release field an omitted key leaves non-null is read as set by the merge; \
+             fill it in fill_empty_repo_fields and list it here"
+        );
     }
 
     #[test]

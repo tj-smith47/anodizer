@@ -89,6 +89,7 @@ pub(crate) fn plan_releases(
                             &values,
                             &release,
                             &differing,
+                            &|krate, field| ctx.config.release_taken_from_top_level(krate, field),
                         )
                     );
                 }

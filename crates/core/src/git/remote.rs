@@ -405,8 +405,10 @@ impl ReleaseRemote {
 ///    `https://corp.example/git/`), is the repository;
 /// 2. else an ssh remote written without a port whose host is no known
 ///    forge host, which is how an ssh config `Host` alias
-///    (`git@github-work:acme/proj.git`) reads; a mirror on another forge
-///    (gitlab.com, a configured GitLab or Gitea host) is never it.
+///    (`git@github-work:acme/proj.git`) reads, when `ssh -G` resolves the
+///    alias to one of the forge's hosts; a mirror on another forge
+///    (gitlab.com, a configured GitLab or Gitea host) is never it, and
+///    without ssh on `PATH` no alias is.
 ///
 /// `origin` when the config names no repository (the release then infers it
 /// from `origin`), and `origin` with [`ReleaseRemote::unmatched`] set when no
@@ -426,12 +428,20 @@ pub fn release_remote_choice_in(cwd: &Path, config: &crate::config::Config) -> R
             .find_map(|(repo, forge)| repo.as_ref().map(|repo| (repo, forge)))
         })
         .filter(|(repo, _)| !repo.owner.is_empty() && !repo.name.is_empty());
-    let Some((repo, forge)) = named else {
-        return ReleaseRemote {
-            name: ORIGIN.to_string(),
-            unmatched: None,
-        };
+    let origin = || ReleaseRemote {
+        name: ORIGIN.to_string(),
+        unmatched: None,
     };
+    let Some((repo, forge)) = named else {
+        return origin();
+    };
+    // A templated owner or name is matched as the release renders it; one
+    // that cannot render here (it reads a variable only a run sets) names
+    // no repository this reader can match, so `origin` stands in unremarked.
+    let Some(repo) = rendered_repository(repo, config) else {
+        return origin();
+    };
+    let repo = &repo;
     let hosts = release_forge_hosts(config, forge);
     let base_path = forge_base_path(&crate::download_url::forge_download_base(config, forge));
     let names_repo = |url: &str| {
@@ -471,7 +481,11 @@ pub fn release_remote_choice_in(cwd: &Path, config: &crate::config::Config) -> R
         remote_host(url).is_some_and(|host| hosts.contains(&host)) && names_repo(url)
     };
     let through_alias = |url: &String| {
-        ssh_alias_host(url).is_some_and(|host| !other_forges.contains(&host)) && names_repo(url)
+        names_repo(url)
+            && ssh_alias_host(url).is_some_and(|host| {
+                !other_forges.contains(&host)
+                    && ssh_config_host(&host).is_some_and(|real| hosts.contains(&real))
+            })
     };
     let found = urls
         .iter()
@@ -501,6 +515,38 @@ pub fn release_remote_choice_in(cwd: &Path, config: &crate::config::Config) -> R
     }
 }
 
+/// `repo` with its owner and name rendered against the environment, the
+/// config's `env:` and its `variables:` (each rendered in key order, as a
+/// run renders them) and `ProjectName`; `None` when either does not render
+/// or renders empty.
+fn rendered_repository(
+    repo: &crate::config::ScmRepoConfig,
+    config: &crate::config::Config,
+) -> Option<crate::config::ScmRepoConfig> {
+    use crate::template::{TemplateVars, render};
+    if !repo.owner.contains("{{") && !repo.name.contains("{{") {
+        return Some(repo.clone());
+    }
+    let mut vars = TemplateVars::new();
+    vars.set("ProjectName", &config.project_name);
+    for entry in config.env.iter().flatten() {
+        if let Some((key, value)) = entry.split_once('=') {
+            vars.set_env(key, &render(value, &vars).ok()?);
+        }
+    }
+    for (key, value) in config.variables.iter().flatten() {
+        let rendered = render(value, &vars).ok()?;
+        vars.set_custom_var(key, &rendered);
+    }
+    let owner = render(&repo.owner, &vars).ok()?;
+    let name = render(&repo.name, &vars).ok()?;
+    (!owner.trim().is_empty() && !name.trim().is_empty()).then_some(crate::config::ScmRepoConfig {
+        owner,
+        name,
+        token: None,
+    })
+}
+
 /// The path of a forge's web base (`git` for `https://corp.example/git/`),
 /// `None` when it sits at the host's root.
 fn forge_base_path(base: &str) -> Option<String> {
@@ -527,6 +573,26 @@ fn ssh_alias_host(url: &str) -> Option<String> {
         None => scp_parts(url)?.0,
     };
     (!host.is_empty()).then(|| ssh_web_host(&host.to_ascii_lowercase()).to_string())
+}
+
+/// The host an ssh config `Host` alias connects to, as `ssh -G <alias>`
+/// prints its `hostname` (lower-cased, GitHub's ssh host read as
+/// github.com); `None` when ssh is not on `PATH`, refuses the name, or
+/// prints no `hostname`. `-G` prints the resolved config and connects to
+/// nothing.
+fn ssh_config_host(alias: &str) -> Option<String> {
+    if alias.starts_with('-') {
+        return None;
+    }
+    let out = crate::tool_detect::command("ssh")
+        .args(["-G", alias])
+        .recorded_output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("hostname "))
+        .map(|host| ssh_web_host(&host.trim().to_ascii_lowercase()).to_string())
 }
 
 /// Every host a forge is known to serve from: github.com, gitlab.com and the

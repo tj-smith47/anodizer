@@ -446,6 +446,14 @@ pub struct Config {
     #[serde(skip)]
     #[schemars(skip)]
     pub filled_from_defaults: BTreeSet<&'static str>,
+    /// For each crate, by name, the release fields it took from the
+    /// top-level `release:` block when
+    /// [`crate::defaults_merge::apply_root_release`] folded it in, so a
+    /// diagnostic names the block the value came from. NOT a user-facing
+    /// YAML field.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub release_from_top_level: BTreeMap<String, BTreeSet<String>>,
     /// Where each hook list was written, recorded when the config loads, so
     /// a hook killed at its limit names the key the config check names.
     /// NOT a user-facing YAML field.
@@ -575,6 +583,7 @@ impl Default for Config {
             derived_metadata: BTreeMap::new(),
             derived_tag_template: None,
             filled_from_defaults: BTreeSet::new(),
+            release_from_top_level: BTreeMap::new(),
             hook_keys: HookKeyRecord::default(),
             repository_crates: None,
             repository_workspaces: None,

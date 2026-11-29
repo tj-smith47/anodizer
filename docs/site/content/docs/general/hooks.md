@@ -424,8 +424,7 @@ The root `after` lane fires once per tag. Crates under one tag (a lockstep
 workspace, a `workspaces:` group) released in separate `--crate` or
 `--workspace` runs are one release, and so is the `--publish-only` run of a
 dist one of those runs wrote. The crate that owns the tag is the first crate
-under it with a GitHub release, else the release owner (the first crate with a `release:` block),
-else the first crate under the tag. The run that carries the owner fires the
+under it with a GitHub release. The run that carries the owner fires the
 root lane: the run that selected it, or one whose GitHub release of the owner
 is published by this run, even when the owner builds nothing into the dist.
 Every other run of the split fires its own crates' lanes and names that run.
@@ -436,7 +435,7 @@ lane and `release --crate b` fires `b`'s lane and the root's:
 skipped root after hooks — the run that carries crate 'b' fires them
 ```
 
-A lockstep workspace with no `release:` block, split into `--crate a` and `--crate b` runs, fires the root lane once, on the run that carries `a`, the first crate.
+A tag with no GitHub release among its crates has no owner, so each `--crate` or `--workspace` run of it fires the root lane; to fire it once, pass `--skip=after` to every run but one.
 
 Crates on their own tag families are separate releases, so each
 crate's run fires the root lane. `release --all` selects every crate under the

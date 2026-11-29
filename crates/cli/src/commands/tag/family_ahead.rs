@@ -285,8 +285,10 @@ fn where_held(newest: &git::FamilyTag) -> &'static str {
 /// together, [`TagReads`]): each family of a lockstep repository, and each
 /// family of a release group that merges crates taking the one
 /// `[workspace.package].version`, against the version the shared bump starts
-/// from (the higher of that field and the first family's bump base). When the
-/// remote cannot be listed, one warning says so. Empty outside a git checkout.
+/// from (the higher of that field and the first family's bump base). In every
+/// repository shape, one warning says so when no remote names the release
+/// repository and one when the remote cannot be listed. Empty outside a git
+/// checkout.
 pub(crate) fn families_ahead_warnings(config: &Config, root: &Path) -> Vec<String> {
     if !git::is_git_repo_in(root) {
         return Vec::new();
@@ -321,22 +323,22 @@ pub(crate) fn families_ahead_warnings(config: &Config, root: &Path) -> Vec<Strin
             ),
             RepoShape::Single | RepoShape::FlatAggregate(_) => (Vec::new(), VersionFlag::Unset),
         };
-    let families: Vec<&Vec<String>> = families.iter().filter(|p| p.len() > 1).collect();
-    if families.is_empty() {
-        return Vec::new();
-    }
     let choice = git::release_remote_choice_in(root, config);
     let remote = git::RemoteTags::read(root, &choice.name);
-    let reads = TagReads {
-        root,
-        git_config: config.git.as_ref(),
-        remote: &remote,
-    };
     let mut warnings: Vec<String> = choice
         .fallback_warning()
         .into_iter()
         .chain(remote.unreadable_warning())
         .collect();
+    let families: Vec<&Vec<String>> = families.iter().filter(|p| p.len() > 1).collect();
+    if families.is_empty() {
+        return warnings;
+    }
+    let reads = TagReads {
+        root,
+        git_config: config.git.as_ref(),
+        remote: &remote,
+    };
     for prefixes in families {
         let first = ResolvedConfig {
             tag_prefix: prefixes[0].clone(),

@@ -526,6 +526,14 @@ impl Config {
         self.meta_maintainers().first().map(|s| s.as_str())
     }
 
+    /// Whether `crate_name` took release `field` from the top-level
+    /// `release:` block rather than its own.
+    pub fn release_taken_from_top_level(&self, crate_name: &str, field: &str) -> bool {
+        self.release_from_top_level
+            .get(crate_name)
+            .is_some_and(|fields| fields.contains(field))
+    }
+
     /// Homepage for `crate_name`: top-level `metadata.homepage` wins, else the
     /// value derived from the crate's `Cargo.toml [package]`.
     pub fn meta_homepage_for(&self, crate_name: &str) -> Option<&str> {

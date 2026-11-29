@@ -243,12 +243,11 @@ pub fn root_after_lane_held_line(owner: &str) -> String {
 /// part of a shared tag. For each tag family among the crates this run
 /// carries (the selection, narrowed to `only`) that more than one crate
 /// shares, the owner is the first crate of the repository with a GitHub
-/// release its config keeps, else the release owner
-/// ([`crate::config::Config::release_owner_crate_name`]) when it shares
-/// the tag, else the first crate under the tag. The run carries the owner
-/// when it selected it, or the owner's GitHub release reaches this run; a
-/// run that does not carry the owner holds the root lane. Crates on tags of
-/// their own each fire it on their own run.
+/// release its config keeps. The run carries the owner when it selected
+/// it, or the owner's GitHub release reaches this run; a run that does not
+/// carry the owner holds the root lane. A tag no member keeps a release of
+/// has no owner, so each run of it fires the lane, as crates on tags of
+/// their own each do on their own run.
 pub fn root_after_lane_held(ctx: &Context, only: Option<&[String]>) -> Option<String> {
     if !ctx.options.split_selection {
         return None;
@@ -263,7 +262,6 @@ pub fn root_after_lane_held(ctx: &Context, only: Option<&[String]>) -> Option<St
         c.release.is_some() && !matches!(release_turned_off_by_config(ctx, &c.name), Ok(Some(_)))
     };
     let universe = ctx.config.repository_universe();
-    let release_owner = ctx.config.release_owner_crate_name();
     let mut families: Vec<String> = Vec::new();
     for family in carried.iter().map(|c| c.tag_family_template()) {
         if !families.contains(&family) {
@@ -279,17 +277,11 @@ pub fn root_after_lane_held(ctx: &Context, only: Option<&[String]>) -> Option<St
         if members.len() < 2 {
             continue;
         }
-        let Some(owner) = members
-            .iter()
-            .find(|c| keeps_release(c))
-            .or_else(|| members.iter().find(|c| c.name == release_owner))
-            .or_else(|| members.first())
-        else {
+        let Some(owner) = members.iter().find(|c| keeps_release(c)) else {
             continue;
         };
         let carries_owner = carried.iter().any(|c| c.name == owner.name)
             || (selected.iter().any(|c| c.name == owner.name)
-                && keeps_release(owner)
                 && !ctx.publisher_deselected("github-release"));
         if !carries_owner {
             return Some(owner.name.clone());

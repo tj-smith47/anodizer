@@ -606,12 +606,14 @@ fn gh_is_available<G: GhProgram + ?Sized>(gh_binary: &G) -> bool {
 ///
 /// `cwd` is the repository the tag should be created against (used for the
 /// `git rev-parse HEAD` lookup and the local `git tag -a` fallback when
-/// `gh_binary` is missing). `slug` is the resolved owner/repo. `gh_binary` is
+/// `gh_binary` is missing), and `remote` the remote that fallback pushes to.
+/// `slug` is the resolved owner/repo. `gh_binary` is
 /// the path to the `gh` CLI; pass `Path::new("gh")` to keep the production
 /// PATH-lookup behavior.
 #[allow(clippy::too_many_arguments)]
 pub fn create_tag_via_github_api_in<G: GhProgram + ?Sized>(
     cwd: &Path,
+    remote: &str,
     gh_binary: &G,
     slug: &RepoSlug,
     tag: &str,
@@ -638,7 +640,7 @@ pub fn create_tag_via_github_api_in<G: GhProgram + ?Sized>(
                 anyhow::bail!("gh CLI not found, cannot create tag via GitHub API (strict mode)");
             }
             log.warn("gh CLI not found, falling back to local git tag + push");
-            return create_and_push_tag_in(cwd, tag, message, dry_run, sign, log, strict);
+            return create_and_push_tag_in(cwd, remote, tag, message, dry_run, sign, log, strict);
         }
         log.status(&format!(
             "(dry-run) would create tag {} via GitHub API (\"{}\")",
@@ -683,7 +685,9 @@ pub fn create_tag_via_github_api_in<G: GhProgram + ?Sized>(
                 // below, before the `gh api` POST); only THIS local fallback can
                 // honor signing, because the API-created tag object is issued
                 // server-side and cannot carry a local GPG/SSH signature.
-                return create_and_push_tag_in(cwd, tag, message, dry_run, sign, log, strict);
+                return create_and_push_tag_in(
+                    cwd, remote, tag, message, dry_run, sign, log, strict,
+                );
             }
             return Err(e);
         }
@@ -920,6 +924,7 @@ mod tests {
         let slug = RepoSlug::for_test("owner", "repo");
         let err = create_tag_via_github_api_in(
             tmp.path(),
+            "origin",
             Path::new("gh"),
             &slug,
             "v1.0.0",
@@ -947,6 +952,7 @@ mod tests {
         let slug = RepoSlug::for_test("owner", "repo");
         let result = create_tag_via_github_api_in(
             tmp.path(),
+            "origin",
             Path::new("gh"),
             &slug,
             "v1.0.0",
@@ -977,6 +983,7 @@ mod tests {
         let slug = RepoSlug::for_test("owner", "repo");
         let err = create_tag_via_github_api_in(
             tmp.path(),
+            "origin",
             &gh,
             &slug,
             "v1.0.0",
@@ -1005,6 +1012,7 @@ mod tests {
         let slug = RepoSlug::for_test("owner", "repo");
         let result = create_tag_via_github_api_in(
             tmp.path(),
+            "origin",
             &missing,
             &slug,
             "v1.0.0",

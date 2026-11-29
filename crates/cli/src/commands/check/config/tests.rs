@@ -4969,6 +4969,45 @@ fn crates_sharing_a_release_that_set_a_release_level_field_differently_are_refus
     );
 }
 
+#[test]
+fn a_shared_release_value_taken_from_the_top_level_block_is_named_as_such() {
+    use anodizer_core::config::{ReleaseConfig, ScmRepoConfig};
+    let mut config = make_config(vec![
+        make_crate("core", "v{{ Version }}", None),
+        CrateConfig {
+            release: Some(ReleaseConfig {
+                draft: Some(false),
+                ..Default::default()
+            }),
+            ..make_crate("app", "v{{ Version }}", None)
+        },
+    ]);
+    config.release = Some(ReleaseConfig {
+        github: Some(ScmRepoConfig {
+            owner: "acme".to_string(),
+            name: "widget".to_string(),
+            token: None,
+        }),
+        draft: Some(true),
+        ..Default::default()
+    });
+    anodizer_core::defaults_merge::apply_root_release(&mut config);
+    let mut errors = Vec::new();
+    check_shared_release_fields(&config, Path::new("."), &mut errors);
+    assert_eq!(
+        errors,
+        vec![
+            "crates 'core' and 'app' share the release of tag 'v{{ Version }}', but their \
+             release blocks set release.draft differently (release.draft: core renders 'true' \
+             (core takes release.draft from the top-level release: block), app renders \
+             'false'); one release takes one value for each, so write the same in both (each \
+             crate keeps its own ids, exclude, extra_files, templated_extra_files, \
+             include_meta, skip_upload, skip)"
+                .to_string()
+        ]
+    );
+}
+
 /// Crates sharing one release whose checksum algorithms differ (one crate's
 /// own `checksum.algorithm` against another's default) are an error naming
 /// both crates and both algorithms; the same algorithm reached through
@@ -5029,4 +5068,25 @@ fn crates_sharing_a_release_with_different_checksum_algorithms_are_refused() {
     );
     assert!(errors("v{{ Version }}", true).is_empty());
     assert!(errors("app-v{{ Version }}", false).is_empty());
+}
+
+#[test]
+fn a_top_level_release_with_no_crate_warns_that_no_release_is_made() {
+    use anodizer_core::config::ReleaseConfig;
+    let warned = |config: &Config| {
+        let mut warnings = Vec::new();
+        check_root_release_without_crates(config, &mut warnings);
+        warnings
+    };
+    let mut config = make_config(vec![]);
+    assert!(warned(&config).is_empty(), "no release: block, no warning");
+    config.release = Some(ReleaseConfig::default());
+    assert_eq!(
+        warned(&config),
+        vec![
+            "release: is set but no crate is configured, so no GitHub release is made".to_string()
+        ]
+    );
+    config.crates = vec![make_crate("app", "v{{ Version }}", None)];
+    assert!(warned(&config).is_empty(), "a crate takes the block");
 }

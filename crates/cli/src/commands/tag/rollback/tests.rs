@@ -1491,6 +1491,7 @@ fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing
                         ["v1.0.0".to_string()].into();
                     delete_tags(
                         tmp.path(),
+                        "origin",
                         &gh,
                         &["v1.0.0".to_string()],
                         &attributed,
@@ -4145,6 +4146,7 @@ fn an_unproven_release_keeps_its_tag_until_forced() {
 
         delete_tags(
             &repo,
+            "origin",
             &gh,
             &["v1.0.0".to_string()],
             &attributed,

@@ -19,6 +19,11 @@ pub(super) trait TagGh {
     fn enterprise(&self) -> bool {
         false
     }
+    /// The `owner` / `name` the release owner's `release.github` names, when
+    /// it names both without a template.
+    fn release_github(&self) -> Option<(&str, &str)> {
+        None
+    }
 }
 
 impl TagGh for Path {
@@ -88,18 +93,31 @@ impl TagGh for RollbackGh<'_> {
             GhCli::for_urls(self.program, self.config.github_urls.as_ref()).host_name(),
         )
     }
+
+    fn release_github(&self) -> Option<(&str, &str)> {
+        let github = self.config.owner_release()?.github.as_ref()?;
+        // A templated value is left to origin: rendering it here would need
+        // the release's template scope, and an unrendered one is no slug.
+        let plain = |v: &str| !v.contains("{{") && !v.is_empty();
+        (plain(&github.owner) && plain(&github.name))
+            .then_some((github.owner.as_str(), github.name.as_str()))
+    }
 }
 
-/// The `origin` repository of `cwd` as `(owner, repo)`: a github.com remote,
-/// or, for releases on an Enterprise Server, a remote on any host.
-pub(super) fn origin_repository<G: TagGh + ?Sized>(
+/// The repository the tag's releases live on, as `(owner, repo)`: the one
+/// the config's `release.github` names, else the `origin` remote's (a
+/// github.com remote, or, for releases on an Enterprise Server, a remote on
+/// any host). The tags are deleted on the remote naming that repository, so
+/// the release probed and removed is the one on the same repository.
+pub(super) fn release_repository<G: TagGh + ?Sized>(
     gh: &G,
     cwd: &Path,
 ) -> anyhow::Result<(String, String)> {
+    let (owner, name) = gh.release_github().unzip();
     let slug = if gh.enterprise() {
-        anodizer_core::git::resolve_repo_slug_in(None, None, cwd)?
+        anodizer_core::git::resolve_repo_slug_in(owner, name, cwd)?
     } else {
-        anodizer_core::git::resolve_github_slug_in(None, None, cwd)?
+        anodizer_core::git::resolve_github_slug_in(owner, name, cwd)?
     };
     Ok((slug.owner().to_string(), slug.name().to_string()))
 }

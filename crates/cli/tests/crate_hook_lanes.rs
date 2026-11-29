@@ -92,12 +92,15 @@ enum Layout {
     /// One `workspaces:` group `w` holding both crates, only `b` with a
     /// `release:` block.
     GroupReleaseOnB,
+    /// One `workspaces:` group `w` holding both crates, neither with a
+    /// `release:` block.
+    GroupNoRelease,
 }
 
 impl Layout {
     fn releases(self, name: &str) -> bool {
         match self {
-            Layout::NoRelease => false,
+            Layout::NoRelease | Layout::GroupNoRelease => false,
             Layout::Release | Layout::WorkspaceSkipsRelease => true,
             Layout::ReleaseOnB | Layout::GroupReleaseOnB => name == "b",
         }
@@ -154,7 +157,9 @@ fn repo_laid_out(
         lane_hook("root-after", log),
         match layout {
             Layout::WorkspaceSkipsRelease => "workspaces:\n",
-            Layout::GroupReleaseOnB => "workspaces:\n  - name: w\n    crates:\n",
+            Layout::GroupReleaseOnB | Layout::GroupNoRelease => {
+                "workspaces:\n  - name: w\n    crates:\n"
+            }
             _ => "crates:\n",
         }
     );
@@ -192,7 +197,7 @@ fn repo_laid_out(
                 yaml.push_str(&format!("  - name: w{name}\n{skip}    crates:\n"));
                 "      "
             }
-            Layout::GroupReleaseOnB => "      ",
+            Layout::GroupReleaseOnB | Layout::GroupNoRelease => "      ",
             _ => "  ",
         };
         for line in entry.lines() {
@@ -740,22 +745,20 @@ fn crate_legs_of_one_release_fire_each_after_lane_once_in_every_config_mode() {
 }
 
 /// The root after lane fires once per tag, on the run that carries the
-/// tag's owner (the crate with the GitHub release, else the release owner),
-/// in a lockstep pair and a `workspaces:` group sharing one tag; crates on
-/// tags of their own each fire it on their own run:
+/// tag's owner (the crate with the GitHub release), in a lockstep pair and
+/// a `workspaces:` group sharing one tag; crates on tags of their own each
+/// fire it on their own run:
 ///
 /// - `release --snapshot --crate a` fires `a`'s after lane and leaves the
 ///   root lane to the run that carries `b`;
 /// - `release --all` selects every crate under a changed crate's tag, so a
 ///   change under `a` alone fires `b`'s after lane and the root lane too;
-/// - with no `release:` block anywhere, `--crate a` fires the root lane and
-///   `--crate b` leaves it to the run that carries `a`;
 /// - the publish run of a `release --crate a --prepare` dist selects every
 ///   crate, so it publishes `b`'s release, though `b` built nothing into
 ///   the dist, and fires the root lane;
-/// - with no `release:` block, the publish run of a `--crate b --prepare`
-///   dist, which the dist marks as split, leaves the root lane to the run
-///   that carries `a`.
+/// - with no `release:` block the tag has no owner, so `--crate b` (run
+///   first, as a project releasing only `b` does), `--crate a` and the
+///   publish run of a `--crate b --prepare` dist each fire the root lane.
 #[test]
 fn the_root_after_lane_fires_once_per_tag_on_the_run_that_carries_its_owner_in_every_config_mode() {
     if !tools_present() {
@@ -832,14 +835,19 @@ fn the_root_after_lane_fires_once_per_tag_on_the_run_that_carries_its_owner_in_e
         }
     }
 
-    for mode in [Mode::Lockstep, Mode::PerCrate] {
-        let shared = mode == Mode::Lockstep;
+    for (mode, layout) in [
+        (Mode::Lockstep, Layout::NoRelease),
+        (Mode::PerCrate, Layout::NoRelease),
+        (Mode::Lockstep, Layout::GroupNoRelease),
+    ] {
         let tmp = tempfile::TempDir::new().unwrap();
         let dir = tmp.path().join("repo");
         let log = tmp.path().join("lanes.log");
-        repo(mode, &dir, &log, None, "");
+        repo_laid_out(mode, &dir, &log, None, "", layout);
         let mut seen = 0;
-        for (name, fires_root) in [("a", true), ("b", !shared)] {
+        // `b` first: a project that only ever runs `--crate b` still fires
+        // the root lane.
+        for name in ["b", "a"] {
             let _ = std::fs::remove_dir_all(dir.join("dist"));
             let out = anodizer_ok(&dir, &["release", "--crate", name, skip]);
             let fired = lane_lines(&log, seen);
@@ -848,21 +856,25 @@ fn the_root_after_lane_fires_once_per_tag_on_the_run_that_carries_its_owner_in_e
                 .filter(|l| l.contains("after"))
                 .collect();
             let own = format!("crate-after [{name}]");
-            let mut expected = vec![own.as_str()];
-            if fires_root {
-                expected.push("root-after [-]");
-            }
             assert_eq!(
-                after, expected,
-                "{mode:?} no release, --crate {name}:\n{out}"
+                after,
+                [own.as_str(), "root-after [-]"],
+                "{layout:?} {mode:?} no release, --crate {name}:\n{out}"
             );
-            assert_eq!(
-                out.matches(&root_line("a")).count(),
-                usize::from(!fires_root),
-                "{mode:?} no release, --crate {name}:\n{out}"
+            assert!(
+                !out.contains("skipped root after hooks"),
+                "{layout:?} {mode:?} no release, --crate {name}:\n{out}"
             );
             seen += fired.len();
         }
+        let _ = std::fs::remove_dir_all(dir.join("dist"));
+        let quiet = format!("{skip},after");
+        let out = anodizer_ok(&dir, &["release", "--crate", "a", &quiet]);
+        let fired = lane_lines(&log, seen);
+        assert!(
+            lanes(&fired).iter().all(|l| !l.contains("after")),
+            "{layout:?} {mode:?} the remedy hooks.md names, --skip=after: {fired:?}\n{out}"
+        );
 
         let _ = std::fs::remove_dir_all(dir.join("dist"));
         anodizer_ok(&dir, &["release", "--crate", "b", "--prepare", skip]);
@@ -876,19 +888,14 @@ fn the_root_after_lane_fires_once_per_tag_on_the_run_that_carries_its_owner_in_e
             ],
         );
         let fired = lane_lines(&log, seen);
-        let mut expected = vec!["crate-after [b]"];
-        if !shared {
-            expected.push("root-after [-]");
-        }
         assert_eq!(
             lanes(&fired),
-            expected,
-            "{mode:?} no release, the publish run of the --crate b dist:\n{out}"
+            ["crate-after [b]", "root-after [-]"],
+            "{layout:?} {mode:?} no release, the publish run of the --crate b dist:\n{out}"
         );
-        assert_eq!(
-            out.matches(&root_line("a")).count(),
-            usize::from(shared),
-            "{mode:?} no release, the publish run of the --crate b dist:\n{out}"
+        assert!(
+            !out.contains("skipped root after hooks"),
+            "{layout:?} {mode:?} no release, the publish run of the --crate b dist:\n{out}"
         );
     }
 }
@@ -1243,7 +1250,7 @@ fn the_after_lane_skip_line_quoted_on_the_hooks_page_is_what_a_run_prints() {
 /// block split into `--crate` runs, which the no-release half of
 /// `the_root_after_lane_fires_once_per_tag_on_the_run_that_carries_its_owner_in_every_config_mode`
 /// runs.
-const RELEASELESS_SPLIT_SENTENCE: &str = "A lockstep workspace with no `release:` block, split into `--crate a` and `--crate b` runs, fires the root lane once, on the run that carries `a`, the first crate.";
+const RELEASELESS_SPLIT_SENTENCE: &str = "A tag with no GitHub release among its crates has no owner, so each `--crate` or `--workspace` run of it fires the root lane; to fire it once, pass `--skip=after` to every run but one.";
 
 /// The hooks page's sentence on a project whose every leg is a
 /// `--publishers` run; the `--publishers` leg and the `--skip` main leg of

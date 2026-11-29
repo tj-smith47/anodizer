@@ -438,7 +438,9 @@ fn list_remote_tags_limited(
 
 /// The ssh command git would run, with `-o BatchMode=yes` added:
 /// `GIT_SSH_COMMAND`, else `core.sshCommand`, else `ssh`. `None` when
-/// `GIT_SSH` names a program of its own, which takes no such option.
+/// `GIT_SSH` names a program of its own, or the command's program is not
+/// named `ssh` (git reads a `plink` or any other name as another variant,
+/// which takes no such option).
 fn batch_mode_ssh_command(cwd: &Path) -> Option<String> {
     let set = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
     batch_mode_ssh_command_from(cwd, set("GIT_SSH_COMMAND"), set("GIT_SSH"))
@@ -459,7 +461,24 @@ pub(super) fn batch_mode_ssh_command_from(
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "ssh".to_string()),
     };
-    Some(format!("{base} -o BatchMode=yes"))
+    is_openssh_program(&base).then(|| format!("{base} -o BatchMode=yes"))
+}
+
+/// Whether the first word of an ssh command names `ssh` (any directory,
+/// `.exe` on Windows, quotes removed), the name git reads as OpenSSH when
+/// it picks the ssh variant.
+fn is_openssh_program(command: &str) -> bool {
+    let program = command
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_matches(|c| c == '"' || c == '\'');
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name
+        .get(name.len().saturating_sub(4)..)
+        .filter(|ext| ext.eq_ignore_ascii_case(".exe"))
+        .map_or(name, |_| &name[..name.len() - 4]);
+    name == "ssh"
 }
 
 /// Every listing this process made, keyed by the repository's canonical
@@ -475,18 +494,24 @@ fn listing_memo() -> std::sync::MutexGuard<'static, ListingMemo> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Whether this process has not reported `text` yet, marking it reported:
+/// a caller that prints the line itself takes it here, so
+/// [`report_once`] does not print it a second time.
+pub fn first_report_of(text: &str) -> bool {
+    static PRINTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    PRINTED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(text.to_string())
+}
+
 /// Print `text` once per process: a verbose line on a rehearsal (a
 /// snapshot, a dry run, a nightly), a warning otherwise. A later call with
 /// the same text prints nothing.
 pub(crate) fn report_once(log: &crate::log::StageLogger, rehearsal: bool, text: &str) {
-    static PRINTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    let first = PRINTED
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(text.to_string());
-    if first {
+    if first_report_of(text) {
         if rehearsal {
             log.verbose(text);
         } else {
@@ -592,9 +617,10 @@ impl RemoteTags {
         }
     }
 
-    /// The listing `anodizer tag` reads: a remote that cannot be listed is
-    /// asked again under the preflight retry policy, and when it still does
-    /// not answer the run stops before any write. A dry run reads this
+    /// The listing a run that writes a version reads (`anodizer tag`, a real
+    /// `anodizer bump`): a remote that cannot be listed is asked again under
+    /// [`crate::retry::RetryPolicy::REMOTE_TAG_LISTING`], and when it still
+    /// does not answer the run stops before any write. A dry run reads this
     /// clone's tags instead and warns once.
     pub fn read_for_a_tag_run(
         cwd: &Path,
@@ -614,12 +640,12 @@ impl RemoteTags {
         let desc = format!("list tags on remote '{remote}'");
         let listed = crate::retry::retry_sync(
             crate::retry::RetryLog::new(&desc, log),
-            &crate::retry::RetryPolicy::PREFLIGHT,
+            &crate::retry::RetryPolicy::REMOTE_TAG_LISTING,
             |attempt| {
                 let listed = if attempt == 1 {
                     first.clone()
                 } else {
-                    Self::list(cwd, remote, crate::git::GIT_REMOTE_READ_TIMEOUT)
+                    Self::list(cwd, remote, crate::git::GIT_REHEARSAL_READ_TIMEOUT)
                 };
                 match &listed {
                     Self::Unreadable { error, .. } => {

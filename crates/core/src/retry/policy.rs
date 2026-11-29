@@ -145,6 +145,19 @@ impl RetryPolicy {
         max_delay: Duration::from_secs(30),
     };
 
+    /// The remote tag listing a run that writes a version (`tag`, `bump`)
+    /// reads before it stops: 4 attempts, 4s base, 16s cap, so 28s of waits.
+    ///
+    /// The run stops when the remote never answers, so the ladder spans a
+    /// forge hiccup of tens of seconds; each attempt after the first runs
+    /// under `GIT_REHEARSAL_READ_TIMEOUT`, so a hung remote adds minutes,
+    /// not three times the first read's limit.
+    pub const REMOTE_TAG_LISTING: RetryPolicy = RetryPolicy {
+        max_attempts: 4,
+        base_delay: Duration::from_secs(4),
+        max_delay: Duration::from_secs(16),
+    };
+
     pub fn delay_for(&self, next_attempt: u32) -> Duration {
         // `next_attempt` is the attempt about to run (≥2). The wait
         // before attempt 2 uses base_delay; before attempt 3 uses base_delay*2;

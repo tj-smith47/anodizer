@@ -2777,6 +2777,57 @@ fn an_unlistable_remote_stops_tag_before_any_write_in_every_config_mode() {
             1,
             "{shape}: listed once, said once:\n{out}"
         );
+
+        let (_, out) = run_anodizer(root, &["check", "config"]);
+        assert_eq!(
+            out.matches(UNREADABLE).count(),
+            1,
+            "{shape}: check config says it once:\n{out}"
+        );
+    }
+}
+
+/// A real `anodizer bump` reads the remote as a real `tag` does: a remote
+/// that cannot be listed is asked again and then stops the run before any
+/// write, with a transient exit; `bump --dry-run` reads the clone's tags and
+/// warns once at the default level, in a single crate, a lockstep pair,
+/// per-crate tags and a `workspaces:` group.
+#[test]
+fn an_unlistable_remote_stops_bump_before_any_write_in_every_config_mode() {
+    const UNREADABLE: &str = "could not list tags on remote 'origin' (";
+    for (shape, config, members, released, _) in unpushed_tag_cases("") {
+        let tmp = version_source_repo(&members, &config, &released, "feat: core thing");
+        let root = tmp.path();
+        let parent = TempDir::new().unwrap();
+        let gone = parent.path().join("gone.git");
+        run_git(root, &["remote", "add", "origin", gone.to_str().unwrap()]);
+        let head = git_head(root);
+        let manifests: Vec<String> = std::iter::once("Cargo.toml".to_string())
+            .chain(members.iter().map(|(m, _)| format!("{m}/Cargo.toml")))
+            .collect();
+        let manifests: Vec<&str> = manifests.iter().map(String::as_str).collect();
+        let tree = tag_tree_of(root, &manifests);
+
+        let (ok, out) = run_anodizer(root, &["bump", "--workspace", "--dry-run"]);
+        assert!(ok, "{shape}: the dry run reads the clone's tags:\n{out}");
+        assert_eq!(
+            out.matches(UNREADABLE).count(),
+            1,
+            "{shape}: warned once:\n{out}"
+        );
+
+        let (code, out) = run_anodizer_code(root, &["bump", "--workspace"]);
+        assert_eq!(code, Some(1), "{shape}: a transient stop:\n{out}");
+        assert!(
+            out.contains(UNREADABLE) && out.contains("nothing was written"),
+            "{shape}:\n{out}"
+        );
+        assert_eq!(git_head(root), head, "{shape}: no commit");
+        assert_eq!(
+            tag_tree_of(root, &manifests),
+            tree,
+            "{shape}: no manifest written"
+        );
     }
 }
 
@@ -2823,6 +2874,13 @@ fn a_release_repository_no_remote_names_is_named_once_in_every_config_mode() {
         let (ok, out) = run_anodizer(root, &["release", "--dry-run", "--all", "-v"]);
         assert!(ok, "{shape}: release --all -v:\n{out}");
         assert_eq!(out.matches(FALLBACK).count(), 1, "{shape}: once:\n{out}");
+
+        let (_, out) = run_anodizer(root, &["check", "config"]);
+        assert_eq!(
+            out.matches(FALLBACK).count(),
+            1,
+            "{shape}: check config says it once:\n{out}"
+        );
     }
 }
 
@@ -3193,5 +3251,77 @@ fn a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release() {
                 "{shape}: {args:?} warns at setup and in the Summary:\n{text}"
             );
         }
+    }
+}
+
+/// A crate whose `release.github` names only a token takes owner and name
+/// from the top-level `release:` block, so the remote naming that repository
+/// is the release remote: a fork `origin` beside an `upstream` naming
+/// `acme/proj` reads `upstream` with no fallback line, in a single crate,
+/// lockstep, per-crate tags and a `workspaces:` group.
+#[test]
+fn a_token_only_crate_block_names_the_top_level_repository_in_every_config_mode() {
+    const FALLBACK: &str = "no remote names the release repository";
+    let extra = "release:\n  github: { owner: acme, name: proj }\n";
+    for (shape, config, members, released, _) in unpushed_tag_cases(extra) {
+        let config: String = config
+            .lines()
+            .flat_map(|line| {
+                let mut out = vec![line.to_string()];
+                if line.trim_start().starts_with("tag_template:") {
+                    let indent = &line[..line.len() - line.trim_start().len()];
+                    out.push(format!("{indent}release:"));
+                    out.push(format!("{indent}  github: {{ token: t }}"));
+                }
+                out
+            })
+            .map(|l| l + "\n")
+            .collect();
+        assert!(config.contains("github: { token: t }"), "{shape}: {config}");
+        let tmp = version_source_repo(&members, &config, &released, "feat: core thing");
+        let root = tmp.path();
+        let parent = TempDir::new().unwrap();
+        for bare in ["fork.git", "upstream.git"] {
+            run_git(
+                parent.path(),
+                &["init", "-q", "--bare", "-b", "master", bare],
+            );
+        }
+        let fork = parent.path().join("fork.git");
+        let upstream = parent.path().join("upstream.git");
+        run_git(root, &["remote", "add", "origin", fork.to_str().unwrap()]);
+        run_git(
+            root,
+            &[
+                "remote",
+                "add",
+                "upstream",
+                "https://github.com/acme/proj.git",
+            ],
+        );
+        run_git(
+            root,
+            &[
+                "config",
+                &format!("url.{}.insteadOf", upstream.display()),
+                "https://github.com/acme/proj.git",
+            ],
+        );
+        for remote in ["origin", "upstream"] {
+            run_git(root, &["push", "-q", remote, "master", "--tags"]);
+        }
+
+        let (ok, out) = run_anodizer(root, &["tag", "--dry-run"]);
+        assert!(ok, "{shape}: tag --dry-run:\n{out}");
+        assert!(!out.contains(FALLBACK), "{shape}: upstream matched:\n{out}");
+        let (ok, out) = run_anodizer(root, &["release", "--dry-run", "--all", "-v"]);
+        assert!(ok, "{shape}: release --dry-run --all -v:\n{out}");
+        assert!(!out.contains(FALLBACK), "{shape}: upstream matched:\n{out}");
+        assert!(
+            out.contains("acme/proj"),
+            "{shape}: the release names the top-level repository:\n{out}"
+        );
+        let (_, out) = run_anodizer(root, &["check", "config"]);
+        assert!(!out.contains(FALLBACK), "{shape}: check config:\n{out}");
     }
 }

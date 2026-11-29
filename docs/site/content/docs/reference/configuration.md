@@ -2884,8 +2884,8 @@ Transport descriptor for upstream `model.Transport`.
 ## `milestones[].repo` {#milestones-repo}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `name` | string | — | Repository name. Omitted or empty: inferred from the `origin` git remote together with `owner`. |
-| `owner` | string | — | Repository owner (user or organization). Omitted or empty: inferred from the `origin` git remote, so a block may name only `token`. |
+| `name` | string | — | Repository name. Omitted or empty on a crate's block: the top-level `release:` block's, else inferred from the `origin` git remote together with `owner`. |
+| `owner` | string | — | Repository owner (user or organization). Omitted or empty on a crate's block: the top-level `release:` block's, else inferred from the `origin` git remote, so a block may name only `token`. |
 | `token` | string | — | Auth token override for this repository, used in place of the default one. Useful when the release repository requires a different token than the one used to build from — for instance, when publishing to a repository in another organization. Supports templates (environment variables). Unset falls back to the pipeline token.<br><br><code>release:</code><br><code>  github:</code><br><code>    owner: my-org</code><br><code>    name: my-repo</code><br><code>    token: "{{ .Env.RELEASE_GITHUB_TOKEN }}"</code><br><br>The token alone is enough when the release repository is the one `origin` points at:<br><br><code>release:</code><br><code>  github:</code><br><code>    token: "{{ .Env.RELEASE_GITHUB_TOKEN }}"</code> |
 
 ## `nightly.retention` {#nightly-retention}

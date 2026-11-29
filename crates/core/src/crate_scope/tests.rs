@@ -3612,11 +3612,11 @@ fn the_after_lanes_are_held_for_the_one_reason_that_applies() {
 /// crate (`split_selection`) that does not carry the crate owning a shared
 /// tag leaves it to the run that does, naming that crate. `a` and `b` share
 /// `v{{ Version }}` (lockstep, and a `workspaces:` group before and after
-/// its overlay); the owner is `b`, the crate with a GitHub release, or the
-/// release owner when no crate's release is kept, or the first crate when
-/// none has a `release:` block. A run that is not split, crates on their
-/// own tag families, a run carrying the owner, a run whose owner's release
-/// reaches it, and a single crate fire it.
+/// its overlay); the owner is `b`, the crate with a GitHub release. A tag
+/// no crate keeps a release of has no owner, so every run of it fires the
+/// lane. A run that is not split, crates on their own tag families, a run
+/// carrying the owner, a run whose owner's release reaches it, and a single
+/// crate fire it.
 #[test]
 fn the_root_after_lane_is_left_to_the_run_that_carries_the_tags_owner() {
     let config = |yaml: &str| -> crate::config::Config {
@@ -3660,8 +3660,8 @@ fn the_root_after_lane_is_left_to_the_run_that_carries_the_tags_owner() {
     );
     assert_eq!(
         held(&no_release, &[], Some(&["b".to_string()])),
-        Some("a".to_string()),
-        "a split dist of b alone, with no release anywhere, leaves it to a's run"
+        None,
+        "a split dist of b alone, with no release anywhere, fires it: the tag has no owner"
     );
     assert_eq!(
         held_in(&lockstep, &[], Some(&["a".to_string()]), false),
@@ -3696,16 +3696,16 @@ fn the_root_after_lane_is_left_to_the_run_that_carries_the_tags_owner() {
     ));
     assert_eq!(
         held(&off, &["a"], None),
-        b,
-        "with no release kept, the release owner b fires it"
+        None,
+        "with no release kept the tag has no owner, so a's run fires it"
     );
-    assert_eq!(held(&off, &["b"], None), None, "on b's run");
+    assert_eq!(held(&off, &["b"], None), None, "and so does b's");
 
-    assert_eq!(held(&no_release, &["a"], None), None, "a owns it");
+    assert_eq!(held(&no_release, &["a"], None), None, "no owner: a's run");
     assert_eq!(
         held(&no_release, &["b"], None),
-        Some("a".to_string()),
-        "b's run leaves it to a's"
+        None,
+        "no owner: b's run, though a never runs"
     );
 
     let single = config("crates:\n  - name: a\n    path: .\n");

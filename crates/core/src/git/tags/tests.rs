@@ -59,7 +59,7 @@ mod delete_tag_tests {
     fn delete_remote_tag_in_is_idempotent_when_remote_tag_missing() {
         let (_bare, work) = init_clone_pair();
         // Tag was never created on the remote — first delete must succeed.
-        delete_remote_tag_in(work.path(), "v0.0.0-never-existed")
+        delete_remote_tag_in(work.path(), "origin", "v0.0.0-never-existed")
             .expect("missing remote tag must be treated as already-deleted");
     }
 
@@ -86,8 +86,9 @@ mod delete_tag_tests {
         };
         run(&["tag", "v1.2.3"]);
         run(&["push", "origin", "v1.2.3"]);
-        delete_remote_tag_in(work.path(), "v1.2.3").expect("first remote delete must succeed");
-        delete_remote_tag_in(work.path(), "v1.2.3")
+        delete_remote_tag_in(work.path(), "origin", "v1.2.3")
+            .expect("first remote delete must succeed");
+        delete_remote_tag_in(work.path(), "origin", "v1.2.3")
             .expect("second remote delete must be a no-op (idempotent)");
     }
 }
@@ -1458,10 +1459,19 @@ mod remote_listing {
         };
         assert!(!held("v1.0.0"));
         let (log, _capture) = StageLogger::with_capture("tag", Verbosity::Normal);
-        crate::git::create_and_push_tag_in(work.path(), "v1.0.0", "m", false, false, &log, true)
-            .unwrap();
+        crate::git::create_and_push_tag_in(
+            work.path(),
+            "origin",
+            "v1.0.0",
+            "m",
+            false,
+            false,
+            &log,
+            true,
+        )
+        .unwrap();
         assert!(held("v1.0.0"), "a tag this process pushed is listed");
-        crate::git::delete_remote_tag_in(work.path(), "v1.0.0").unwrap();
+        crate::git::delete_remote_tag_in(work.path(), "origin", "v1.0.0").unwrap();
         assert!(!held("v1.0.0"), "a tag this process deleted is gone");
         git(work.path(), &["tag", "v1.1.0"]);
         crate::git::push_branch_and_tags_atomic_in(
@@ -1546,10 +1556,30 @@ mod remote_listing {
             None,
             "GIT_SSH names a program that takes no -o option"
         );
-        git(work.path(), &["config", "core.sshCommand", "myssh -p 2"]);
+        git(
+            work.path(),
+            &["config", "core.sshCommand", "/usr/local/bin/ssh -p 2"],
+        );
         assert_eq!(
             batch_mode_ssh_command_from(work.path(), None, None).as_deref(),
-            Some("myssh -p 2 -o BatchMode=yes")
+            Some("/usr/local/bin/ssh -p 2 -o BatchMode=yes")
+        );
+        for other in [
+            "myssh -p 2",
+            "plink -batch",
+            "C:\\PuTTY\\plink.exe",
+            "tortoiseplink",
+        ] {
+            assert_eq!(
+                batch_mode_ssh_command_from(work.path(), Some(other.into()), None),
+                None,
+                "{other}: git reads it as another ssh variant"
+            );
+        }
+        assert_eq!(
+            batch_mode_ssh_command_from(work.path(), Some("C:\\OpenSSH\\ssh.EXE".into()), None)
+                .as_deref(),
+            Some("C:\\OpenSSH\\ssh.EXE -o BatchMode=yes")
         );
     }
 
@@ -1561,31 +1591,35 @@ mod remote_listing {
         if std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some() {
             return;
         }
-        let tools = tempfile::tempdir().unwrap();
-        let record = tools.path().join("args");
-        let ssh = tools.path().join("fake-ssh");
-        crate::test_helpers::fake_tool::write_executable_script(
-            &ssh,
-            &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 1\n",
-                record.display()
-            ),
-        );
-        let work = clone_with_origin("ssh://git@example.invalid/acme/proj.git");
-        git(
-            work.path(),
-            &["config", "core.sshCommand", ssh.to_str().unwrap()],
-        );
-        let listed = RemoteTags::read(work.path(), "origin");
-        assert!(
-            matches!(listed, RemoteTags::Unreadable { .. }),
-            "{listed:?}"
-        );
-        let args = std::fs::read_to_string(&record).expect("git started the ssh program");
-        let args: Vec<&str> = args.lines().collect();
-        assert!(
-            args.windows(2).any(|w| w == ["-o", "BatchMode=yes"]),
-            "{args:?}"
-        );
+        // A program named `plink` is git's PuTTY variant, which has no `-o`.
+        for (name, batch_mode) in [("ssh", true), ("plink", false)] {
+            let tools = tempfile::tempdir().unwrap();
+            let record = tools.path().join("args");
+            let ssh = tools.path().join(name);
+            crate::test_helpers::fake_tool::write_executable_script(
+                &ssh,
+                &format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 1\n",
+                    record.display()
+                ),
+            );
+            let work = clone_with_origin(&format!("ssh://git@{name}.invalid/acme/proj.git"));
+            git(
+                work.path(),
+                &["config", "core.sshCommand", ssh.to_str().unwrap()],
+            );
+            let listed = RemoteTags::read(work.path(), "origin");
+            assert!(
+                matches!(listed, RemoteTags::Unreadable { .. }),
+                "{name}: {listed:?}"
+            );
+            let args = std::fs::read_to_string(&record).expect("git started the ssh program");
+            let args: Vec<&str> = args.lines().collect();
+            assert_eq!(
+                args.windows(2).any(|w| w == ["-o", "BatchMode=yes"]),
+                batch_mode,
+                "{name}: {args:?}"
+            );
+        }
     }
 }

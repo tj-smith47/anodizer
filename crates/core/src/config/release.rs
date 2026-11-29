@@ -389,22 +389,28 @@ impl ReleaseConfig {
         b: &serde_json::Map<String, serde_json::Value>,
         release: &str,
         fields: &[String],
+        from_top_level: &dyn Fn(&str, &str) -> bool,
     ) -> String {
-        fn shown(v: Option<&serde_json::Value>) -> String {
-            match v {
+        let shown = |krate: &str, f: &str, v: Option<&serde_json::Value>| -> String {
+            let value = match v {
                 None | Some(serde_json::Value::Null) => "leaves it unset".to_string(),
                 Some(serde_json::Value::String(s)) => format!("renders '{s}'"),
                 Some(other) => format!("renders '{other}'"),
+            };
+            if from_top_level(krate, f) {
+                format!("{value} ({krate} takes release.{f} from the top-level release: block)")
+            } else {
+                value
             }
-        }
+        };
         let named: Vec<String> = fields.iter().map(|f| format!("release.{f}")).collect();
         let values: Vec<String> = fields
             .iter()
             .map(|f| {
                 format!(
                     "release.{f}: {first} {}, {second} {}",
-                    shown(a.get(f)),
-                    shown(b.get(f))
+                    shown(first, f, a.get(f)),
+                    shown(second, f, b.get(f))
                 )
             })
             .collect();
@@ -608,12 +614,14 @@ fn auto_bool_or_template_schema() -> schemars::Schema {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScmRepoConfig {
-    /// Repository owner (user or organization). Omitted or empty: inferred
-    /// from the `origin` git remote, so a block may name only `token`.
+    /// Repository owner (user or organization). Omitted or empty on a
+    /// crate's block: the top-level `release:` block's, else inferred from
+    /// the `origin` git remote, so a block may name only `token`.
     #[serde(default)]
     pub owner: String,
-    /// Repository name. Omitted or empty: inferred from the `origin` git
-    /// remote together with `owner`.
+    /// Repository name. Omitted or empty on a crate's block: the top-level
+    /// `release:` block's, else inferred from the `origin` git remote
+    /// together with `owner`.
     #[serde(default)]
     pub name: String,
     /// Auth token override for this repository, used in place of the default one.

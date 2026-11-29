@@ -134,18 +134,21 @@ no remote names the release repository acme/widget (github.com), so tags are rea
 
 Each run lists a remote once, however many readers ask. A listing that does
 not answer within 30 seconds on a `--dry-run`, `--snapshot` or `--nightly`
-run, or 5 minutes otherwise, counts as unlistable, and an ssh listing never
-waits on a password or host-key prompt (`BatchMode=yes`) unless anodizer
-holds the terminal.
+run off a terminal, or 5 minutes otherwise, counts as unlistable, and an ssh
+listing never waits on a password or host-key prompt (`BatchMode=yes`)
+unless anodizer holds the terminal.
 
-When the remote cannot be listed, a real `anodizer tag` stops before it
-writes anything, with exit 1, after retrying the listing:
+When the remote cannot be listed, a real `anodizer tag` or `anodizer bump`
+retries the listing three more times, 4, 8 and 16 seconds apart, each retry
+limited to 30 seconds, and then stops before it writes anything, with exit
+1. Off a terminal that takes at most 5 minutes for the first listing plus
+28 seconds of waits and 3 × 30 seconds, about 7 minutes:
 
 ```text
 could not list tags on remote 'origin' (…); nothing was written, since a tag only the remote holds would not be counted and a tag deleted there would be; run again once the remote answers, or preview with --dry-run
 ```
 
-`tag --dry-run`, `bump`, preflight and every release run read the clone's
+`tag --dry-run`, `bump --dry-run`, preflight and every release run read the clone's
 own tags instead and say so once. A release run with `--snapshot`,
 `--dry-run` or `--nightly` prints the line only under `-v`, so an offline
 machine does not change its output:

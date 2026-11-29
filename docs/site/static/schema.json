@@ -14560,12 +14560,12 @@
       "type": "object",
       "properties": {
         "name": {
-          "description": "Repository name. Omitted or empty: inferred from the `origin` git remote together with `owner`.",
+          "description": "Repository name. Omitted or empty on a crate's block: the top-level `release:` block's, else inferred from the `origin` git remote together with `owner`.",
           "default": "",
           "type": "string"
         },
         "owner": {
-          "description": "Repository owner (user or organization). Omitted or empty: inferred from the `origin` git remote, so a block may name only `token`.",
+          "description": "Repository owner (user or organization). Omitted or empty on a crate's block: the top-level `release:` block's, else inferred from the `origin` git remote, so a block may name only `token`.",
           "default": "",
           "type": "string"
         },
