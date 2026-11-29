@@ -256,6 +256,7 @@ pub(crate) fn build_krew_reconcile_target(
         package: plugin_name,
         version,
         token,
+        merged_means_published: true,
     }))
 }
 

@@ -2057,6 +2057,14 @@ mod live_pr {
             payload["base"], "main",
             "base branch must be the fork default"
         );
+        // The reconcile searches for this same title (merged_only_routes
+        // answers with it), so a pull request opened under another title
+        // would never be found as already submitted.
+        assert_eq!(
+            payload["title"],
+            crate::winget::render::pr_title("AcmeCo.widget", "1.0.0"),
+            "the pull request must be opened under the title the reconcile searches for"
+        );
         drop(entries);
         drop(bare);
     }
@@ -2518,9 +2526,18 @@ mod live_pr {
             route("open", search_200(r#"{"total_count":0,"items":[]}"#)),
             route(
                 "merged",
-                search_200(
-                    r#"{"total_count":1,"items":[{"title":"New version: AcmeCo.widget 1.0.0","html_url":"https://github.com/microsoft/winget-pkgs/pull/7","state":"closed"}]}"#,
-                ),
+                search_200(Box::leak(
+                    serde_json::json!({
+                        "total_count": 1,
+                        "items": [{
+                            "title": crate::winget::render::pr_title("AcmeCo.widget", "1.0.0"),
+                            "html_url": "https://github.com/microsoft/winget-pkgs/pull/7",
+                            "state": "closed",
+                        }],
+                    })
+                    .to_string()
+                    .into_boxed_str(),
+                )),
             ),
         ]
     }

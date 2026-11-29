@@ -388,6 +388,7 @@ pub(crate) fn build_homebrew_crate_reconcile_target(
         package,
         version,
         token,
+        merged_means_published: false,
     }))
 }
 
@@ -469,6 +470,7 @@ fn cask_reconcile_target(
         package,
         version,
         token: crate::util::resolve_pr_token(ctx, repository, Some("HOMEBREW_TAP_TOKEN"))?,
+        merged_means_published: false,
     }))
 }
 

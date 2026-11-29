@@ -1,5 +1,6 @@
 //! The reconcile probe of a PR-mode publisher: whether every entry already
-//! has an open or merged pull request for its exact version.
+//! has an open pull request for its exact version, or, on a public index, a
+//! merged one.
 
 use anodizer_core::log::StageLogger;
 
@@ -20,12 +21,17 @@ pub(crate) struct PrReconcileTarget {
     pub package: String,
     pub version: String,
     pub token: Option<String>,
+    /// Whether a merged pull request for the version means the upstream
+    /// holds it. True for a public index (krew-index, homebrew-core), whose
+    /// maintainers alone change a merged manifest. False for a tap, bucket
+    /// or nix repository of the user's own, where the merged file may have
+    /// been edited or reverted since, so the run submits again.
+    pub merged_means_published: bool,
 }
 
 /// Reconcile a PR-mode publisher against its upstream index: `Complete` only
-/// when EVERY target already has an open or merged PR for its exact
-/// package+version. A merged one means the upstream already holds the
-/// version, so a re-run whose bytes differ must not open a second PR.
+/// when EVERY target already has an open PR for its exact package+version,
+/// or, for a target whose `merged_means_published` is set, a merged one.
 ///
 /// All-or-nothing by design — a publisher that skipped its `run()` on mixed
 /// state would never submit the missing entries. On mixed state the caller
@@ -60,6 +66,9 @@ pub(crate) fn reconcile_open_prs(
         match query_open_version_pr(&query, t.token.as_deref(), policy, deadline, log) {
             Ok(OpenPrLookup::Found(url)) => {
                 notes.push(format!("open PR for {} {}: {url}", t.package, t.version));
+            }
+            Ok(OpenPrLookup::NotFound) if !t.merged_means_published => {
+                return ReconcileState::Absent;
             }
             Ok(OpenPrLookup::NotFound) => {
                 match query_merged_version_pr(&query, t.token.as_deref(), policy, deadline, log) {

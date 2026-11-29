@@ -1138,8 +1138,9 @@ fn reconcile_visits_the_same_tap_cask_of_a_gated_off_formula() {
         matches!(state, anodizer_core::ReconcileState::Absent),
         "{state:?}"
     );
-    // The open search, then the merged one.
-    assert_eq!(searches, 2);
+    // A tap's merged pull request counts for nothing, so only the open
+    // search runs.
+    assert_eq!(searches, 1);
 
     let (state, searches) = reconcile_against(
         gated_formula_with_same_tap_cask(&bare_url, false),

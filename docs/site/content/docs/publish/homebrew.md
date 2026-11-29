@@ -299,7 +299,7 @@ crates:
 
 Formula files are updated in-place on each release; re-cutting the same version overwrites the formula in the tap (prior commit stays in git history). The Manager group rollback reverts via `git revert HEAD --no-edit` + push.
 
-With `pull_request.enabled`, a version whose pull request the tap already merged counts as published: when no pull request for the version is open, the reconcile searches the tap for a merged pull request carrying the title anodizer would open, and a match reports the version published, so a re-run opens no second pull request. A pull request closed without being merged does not count.
+With `pull_request.enabled`, an open pull request for the version counts as published, so a re-run opens no second one. A merged pull request does not count: the tap is yours, and the merged formula may have been edited or reverted since, so a re-run with no open pull request submits again.
 
 Casks open a PR per version. Set `update_existing_pr: true` on the cask config to force-push to an existing open PR, so no duplicate is opened — full detail in the next section.
 

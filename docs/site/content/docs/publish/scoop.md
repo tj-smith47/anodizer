@@ -120,7 +120,7 @@ crates:
 - Only Windows archive artifacts are included in the manifest. Non-Windows targets are ignored.
 - The `checkver` and `autoupdate` fields in the generated manifest reference the GitHub releases API, so the bucket can detect new versions automatically via `scoop update`.
 - If the bucket repo requires a pull request (e.g., community buckets), use a fork + PR workflow — the direct-push model only works for self-hosted buckets.
-- With `pull_request.enabled`, a version whose pull request the bucket already merged counts as published: when no pull request for the version is open, the reconcile searches the bucket for a merged pull request carrying the title anodizer would open, and a match reports the version published, so a re-run opens no second pull request. A pull request closed without being merged does not count.
+- With `pull_request.enabled`, an open pull request for the version counts as published, so a re-run opens no second one. A merged pull request does not count: the bucket is yours, and the merged manifest may have been edited or reverted since, so a re-run with no open pull request submits again.
 
 ## Auto-update: `checkver`, `autoupdate`, per-arch `extract_dir`
 

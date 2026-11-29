@@ -185,6 +185,7 @@ pub(crate) fn build_nix_reconcile_target(
         package: name,
         version,
         token,
+        merged_means_published: false,
     }))
 }
 

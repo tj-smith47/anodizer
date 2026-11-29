@@ -346,11 +346,78 @@ pub(super) fn query_open_version_pr_at(
     deadline: Option<std::time::Instant>,
     log: &StageLogger,
 ) -> Result<OpenPrLookup> {
+    // The search API serves at most this many results across all pages.
+    const SEARCH_RESULT_CAP: u64 = 1000;
+    let client = blocking_client(Duration::from_secs(15))?;
+    let mut seen: u64 = 0;
+    let mut page: u32 = 0;
+    loop {
+        page += 1;
+        let page_url = if page == 1 {
+            url.to_string()
+        } else {
+            let sep = if url.contains('?') { '&' } else { '?' };
+            format!("{url}{sep}page={page}")
+        };
+        let v = search_page(&client, publisher, &page_url, token, policy, deadline, log)?;
+        let total = v.get("total_count").and_then(|n| n.as_u64()).unwrap_or(0);
+        let items = v
+            .get("items")
+            .and_then(|i| i.as_array())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let row = match expect_title {
+            // No exact title to hold the row to: the caller only warns on a
+            // hit, so the first row the word-level query matched is enough.
+            None => items.first(),
+            Some(want) => items
+                .iter()
+                .find(|row| row.get("title").and_then(|t| t.as_str()) == Some(want)),
+        };
+        if let Some(row) = row {
+            // A row without html_url is its own outcome so the caller flags
+            // it as Unknown rather than inventing a listing-page URL.
+            return Ok(match row.get("html_url").and_then(|u| u.as_str()) {
+                Some(u) => OpenPrLookup::Found(u.to_string()),
+                None => OpenPrLookup::ItemWithoutUrl,
+            });
+        }
+        // GitHub sets incomplete_results when the search timed out before
+        // reading every match, so a miss on such a page proves nothing.
+        if v.get("incomplete_results").and_then(|b| b.as_bool()) == Some(true) {
+            anyhow::bail!(
+                "{publisher} PR search returned incomplete results; cannot tell whether the pull request exists"
+            );
+        }
+        seen += items.len() as u64;
+        if expect_title.is_none() || items.is_empty() || seen >= total {
+            return Ok(OpenPrLookup::NotFound);
+        }
+        if seen >= SEARCH_RESULT_CAP {
+            anyhow::bail!(
+                // not-a-credential: the search API's match count, a number
+                "{publisher} PR search matched {total} pull requests, more than the {SEARCH_RESULT_CAP} the search API returns; cannot tell whether the pull request exists"
+            );
+        }
+    }
+}
+
+/// One page of a GitHub issue search, parsed. A refused query (422) is an
+/// error like any other failure: the caller cannot read it as "no pull
+/// request", since a search that did not run proves nothing.
+fn search_page(
+    client: &reqwest::blocking::Client,
+    publisher: &str,
+    url: &str,
+    token: Option<&str>,
+    policy: &RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    log: &StageLogger,
+) -> Result<serde_json::Value> {
+    let client = client.clone();
     let token_clone = token.map(str::to_string);
     let url_clone = url.to_string();
     let label = format!("preflight: {publisher} PR search ({url})");
-
-    let client = blocking_client(Duration::from_secs(15))?;
     let result = retry_http_blocking_deadline(
         RetryLog::new(&label, log),
         policy,
@@ -378,51 +445,11 @@ pub(super) fn query_open_version_pr_at(
         },
     );
 
-    let body = match result {
-        Ok((_status, body)) => body,
-        Err(err) => {
-            let status_code = anodizer_core::retry::http_status(&err);
-            // 422 = query validation error — treat as no-PR rather than
-            // bubbling as Unknown (a malformed query is not a network blip).
-            if status_code == 422 {
-                return Ok(OpenPrLookup::NotFound);
-            }
-            return Err(err);
-        }
-    };
-
-    // Report malformed JSON as a typed error so the caller maps it to
-    // Unknown — silently coalescing to `Null` makes a corrupted response
-    // indistinguishable from "no PR" (Clean).
-    let v: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|e| anyhow::anyhow!("malformed {} PR search response: {}", publisher, e))?;
-    let total = v.get("total_count").and_then(|n| n.as_u64()).unwrap_or(0);
-
-    if total == 0 {
-        return Ok(OpenPrLookup::NotFound);
-    }
-
-    let items = v.get("items").and_then(|i| i.as_array());
-    let row = match expect_title {
-        // No exact title to hold the row to: the caller only warns on a hit,
-        // so the first row the word-level query matched is good enough.
-        None => items.and_then(|rows| rows.first()),
-        Some(want) => items.and_then(|rows| {
-            rows.iter()
-                .find(|row| row.get("title").and_then(|t| t.as_str()) == Some(want))
-        }),
-    };
-    let Some(row) = row else {
-        return Ok(OpenPrLookup::NotFound);
-    };
-
-    // Report "row returned but no html_url" as a distinct outcome so the
-    // caller can flag it as Unknown rather than synthesizing a misleading
-    // listing-page URL.
-    match row.get("html_url").and_then(|u| u.as_str()) {
-        Some(u) => Ok(OpenPrLookup::Found(u.to_string())),
-        None => Ok(OpenPrLookup::ItemWithoutUrl),
-    }
+    let (_status, body) = result?;
+    // Malformed JSON is an error so the caller maps it to Unknown: read as
+    // `Null` it would be indistinguishable from "no PR".
+    serde_json::from_str(&body)
+        .map_err(|e| anyhow::anyhow!("malformed {} PR search response: {}", publisher, e))
 }
 
 // AUR checker

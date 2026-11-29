@@ -412,20 +412,13 @@ fn version_pr_for_target(
         cfg.and_then(|w| w.repository.as_ref()),
         Some("WINGET_PKGS_TOKEN"),
     )?;
-    let expect_title = crate::winget::identifier::render_winget_commit_msg(
-        cfg.and_then(|w| w.commit_msg_template.as_deref()),
-        &target.package_id,
-        &target.version,
-        log,
-        false,
-    )
-    .ok();
+    let expect_title = crate::winget::render::pr_title(&target.package_id, &target.version);
     let deadline = ctx.retry_deadline();
     query(
         &crate::preflight::OpenPrQuery {
             publisher: "winget",
             api_base: &anodizer_core::github_host::public_index_api_base(ctx.env_source()),
-            expect_title: expect_title.as_deref(),
+            expect_title: Some(&expect_title),
             upstream_owner: &target.upstream_owner,
             upstream_repo: &target.upstream_repo,
             package: &target.package_id,

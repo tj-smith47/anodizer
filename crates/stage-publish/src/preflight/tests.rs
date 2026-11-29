@@ -433,30 +433,96 @@ fn aur_rpc_malformed_json_is_error() {
     );
 }
 
-// Winget: 422 query-validation → NotFound (not Unknown)
+// A refused search proves nothing about the pull request
 
 #[test]
-fn winget_pr_422_maps_to_not_found() {
-    // GitHub returns 422 for a malformed search query; that is a "no PR"
-    // signal, so the checker must report Clean.
+fn a_refused_pr_search_is_an_error_and_never_absent() {
     let (addr, _calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 0\r\n\r\n",
     ]);
     let url = format!("http://{}/search/issues", addr);
     let result = query_open_version_pr_at(
         "winget",
+        Some("New version: mypkg version 1.0.0"),
+        &url,
         None,
+        &fast_retry(),
+        None,
+        anodizer_core::test_helpers::test_logger(),
+    );
+    assert!(result.is_err(), "a 422 must be an error, got {result:?}");
+}
+
+fn search_response(body: String) -> &'static str {
+    Box::leak(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .into_boxed_str(),
+    )
+}
+
+fn unrelated_rows(n: usize) -> String {
+    (0..n)
+        .map(|i| {
+            format!(r#"{{"html_url":"https://github.com/o/r/pull/{i}","title":"Update other{i} to 1.2.3"}}"#)
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The exact title on the second page is found: a search that read only
+/// the first page would report the pull request absent and open another.
+#[test]
+fn an_exact_title_on_a_later_page_is_found() {
+    let page1 = format!(
+        r#"{{"total_count":31,"incomplete_results":false,"items":[{}]}}"#,
+        unrelated_rows(30)
+    );
+    let page2 = r#"{"total_count":31,"incomplete_results":false,"items":[{"html_url":"https://github.com/o/r/pull/99","title":"Update foo to 1.2.3"}]}"#.to_string();
+    let (addr, calls) =
+        spawn_oneshot_http_responder(vec![search_response(page1), search_response(page2)]);
+    let url = format!("http://{}/search/issues?q=foo&per_page=30", addr);
+    let result = query_open_version_pr_at(
+        "scoop",
+        Some("Update foo to 1.2.3"),
         &url,
         None,
         &fast_retry(),
         None,
         anodizer_core::test_helpers::test_logger(),
     )
-    .expect("422 must be Ok(NotFound)");
-    assert!(
-        matches!(result, OpenPrLookup::NotFound),
-        "422 must map to NotFound, got {result:?}"
+    .expect("ok");
+    match result {
+        OpenPrLookup::Found(u) => assert!(u.ends_with("/pull/99"), "{u}"),
+        other => panic!("expected the page-2 row, got {other:?}"),
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+/// A page GitHub marks incomplete that holds no match is an error: the
+/// search stopped before reading every match.
+#[test]
+fn an_incomplete_search_without_a_match_is_an_error() {
+    let body = format!(
+        r#"{{"total_count":2,"incomplete_results":true,"items":[{}]}}"#,
+        unrelated_rows(1)
     );
+    let (addr, _calls) = spawn_oneshot_http_responder(vec![search_response(body)]);
+    let url = format!("http://{}/search/issues", addr);
+    let err = query_open_version_pr_at(
+        "scoop",
+        Some("Update foo to 1.2.3"),
+        &url,
+        None,
+        &fast_retry(),
+        None,
+        anodizer_core::test_helpers::test_logger(),
+    )
+    .expect_err("an incomplete miss must be an error");
+    assert!(err.to_string().contains("incomplete results"), "{err}");
 }
 
 // Winget / AUR: persistent 5xx exhausts retries → Err

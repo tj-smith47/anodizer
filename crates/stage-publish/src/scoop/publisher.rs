@@ -144,6 +144,7 @@ pub(crate) fn build_scoop_reconcile_target(
         package,
         version,
         token,
+        merged_means_published: false,
     }))
 }
 

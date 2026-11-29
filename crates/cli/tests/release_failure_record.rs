@@ -1375,6 +1375,20 @@ fn a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_
             .expect("an archive");
         let entry = github.bytes.get_mut(&key).unwrap();
         entry.1 = format!("sha256:{}", "0".repeat(64));
+        // A second asset the release lacks: the check of every asset comes
+        // before any upload, so it is not uploaded ahead of the stop.
+        let id = key.0;
+        let missing = github.attached[&id]
+            .iter()
+            .find(|n| **n != key.1)
+            .cloned()
+            .expect("a second asset");
+        github
+            .attached
+            .get_mut(&id)
+            .unwrap()
+            .retain(|n| *n != missing);
+        github.bytes.remove(&(id, missing));
         key.1
     };
     let before = github.lock().unwrap().requests.len();

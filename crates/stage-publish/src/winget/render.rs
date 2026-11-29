@@ -219,6 +219,12 @@ pub(crate) fn write_winget_manifests_to_disk(
     Ok(manifest_dir)
 }
 
+/// The title of the winget-pkgs pull request for `package_id` at `version`:
+/// the one the PR is opened with and the one the reconcile searches for.
+pub(crate) fn pr_title(package_id: &str, version: &str) -> String {
+    format!("New version: {package_id} version {version}")
+}
+
 /// Submit (or update) the PR against either a configured `pull_request`
 /// upstream or the canonical `microsoft/winget-pkgs` fallback. Returns
 /// the optional outcome that must be forwarded to
@@ -243,7 +249,7 @@ pub(crate) fn submit_winget_pr(
         .and_then(|pr| pr.enabled)
         .unwrap_or(false);
 
-    let title = format!("New version: {} version {}", package_id, version);
+    let title = pr_title(package_id, version);
     let body = format!(
         "## Package\n- **Package**: {}\n- **Version**: {}\n\n{}",
         package_id,

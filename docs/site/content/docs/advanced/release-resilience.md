@@ -1415,7 +1415,12 @@ PR-based publishers that open a pull request (homebrew, scoop, nix, krew,
 homebrew-core, winget) converge through the same reconcile pass: each looks
 for an already-open PR titled for this package and version at the upstream
 index repo and skips when it finds one, so a re-run cannot stack duplicate
-pull requests against the same tag.
+pull requests against the same tag. On a public index (homebrew-core,
+krew-index, winget-pkgs) a merged pull request for the version counts too,
+since only that index's maintainers change a merged manifest. On a tap,
+bucket or nix repository of your own a merged pull request does not count:
+the file may have been edited or reverted since, so a re-run with no open
+pull request submits again.
 
 ## CLI command summary
 

@@ -349,6 +349,7 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
                 package: formula,
                 version: version.clone(),
                 token,
+                merged_means_published: true,
             });
         }
         Ok(crate::util::reconcile_open_prs(

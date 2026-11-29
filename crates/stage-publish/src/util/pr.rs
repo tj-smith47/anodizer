@@ -2638,7 +2638,7 @@ mod tests {
 
     fn probe_target(package: &str, title: &str) -> super::PrReconcileTarget {
         super::PrReconcileTarget {
-            publisher: "scoop".to_string(),
+            publisher: "krew".to_string(),
             api_base: anodizer_core::github_host::GITHUB_API.to_string(),
             title: title.to_string(),
             upstream_owner: "upstream-org".to_string(),
@@ -2646,6 +2646,7 @@ mod tests {
             package: package.to_string(),
             version: "1.2.3".to_string(),
             token: None,
+            merged_means_published: true,
         }
     }
 
@@ -2666,6 +2667,7 @@ mod tests {
                 package: t.package.clone(),
                 version: t.version.clone(),
                 token: t.token.clone(),
+                merged_means_published: t.merged_means_published,
             })
             .collect();
         let log = StageLogger::new("publish", Verbosity::Quiet);
@@ -2776,6 +2778,40 @@ mod tests {
             }
             other => panic!("expected Complete, got {other:?}"),
         }
+    }
+
+    /// A tap, bucket or nix repository of the user's own may have changed
+    /// the merged file since, so with no open PR the run submits again: the
+    /// merged search is never asked, and a merged PR it would find counts
+    /// for nothing.
+    #[test]
+    fn a_merged_pr_in_the_users_own_repository_is_submitted_again() {
+        let mut t = probe_target("mytool", "Update mytool manifest to 1.2.3");
+        t.publisher = "scoop".to_string();
+        t.merged_means_published = false;
+        let (addr, hits) = spawn_oneshot_http_responder(vec![
+            json_200(r#"{"total_count":0,"items":[]}"#),
+            json_200(
+                r#"{"total_count":1,"items":[{"title":"Update mytool manifest to 1.2.3","html_url":"https://github.com/upstream-org/bucket/pull/9"}]}"#,
+            ),
+        ]);
+        t.api_base = format!("http://{addr}");
+        let log = StageLogger::new("publish", Verbosity::Quiet);
+        let state = super::reconcile_open_prs(
+            std::slice::from_ref(&t),
+            &anodizer_core::retry::RetryPolicy::PREFLIGHT,
+            None,
+            &log,
+        );
+        assert!(
+            matches!(state, anodizer_core::ReconcileState::Absent),
+            "a merged PR in the user's own repository must not skip the run: {state:?}"
+        );
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "only the open search runs"
+        );
     }
 
     /// The merged search asks GitHub for merged PRs only, so a closed PR that

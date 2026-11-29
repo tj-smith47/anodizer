@@ -137,7 +137,7 @@ crates:
 ## Common gotchas
 
 - **Linux/macOS only**: only Linux and Darwin artifacts are included. Windows artifacts are ignored.
-- **A merged pull request counts as published**: with `pull_request.enabled`, when no pull request for the version is open, the reconcile searches the repository for a merged pull request carrying the title anodizer would open, and a match reports the version published, so a re-run opens no second pull request. A pull request closed without being merged does not count.
+- **Only an open pull request counts as published**: with `pull_request.enabled`, an open pull request for the version stops a re-run from opening a second one. A merged pull request does not count: the repository is yours, and the merged expression may have been edited or reverted since, so a re-run with no open pull request submits again.
 - **License identifier**: `license` accepts either a `lib.licenses` attribute (`mit`, `asl20`) or an SPDX id (`MIT`, `Apache-2.0`) — anodizer maps the SPDX form to the nix attribute. Omit it and it derives from your `Cargo.toml` SPDX `license`. A compound SPDX expression (`MIT OR Apache-2.0`) has no single nix attribute, so it must be set explicitly to one `lib.licenses` attribute. Run `anodizer check config` to validate before releasing.
 - **SHA256 format**: checksums are automatically converted from hex to Nix SRI format (`sha256-<base64>`). Do not manually convert.
 - **`formatter`**: if `alejandra` or `nixfmt` is set but not on `PATH`, the derivation is written without formatting (no error). Ensure the formatter is available in CI.
