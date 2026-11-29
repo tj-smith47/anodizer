@@ -239,23 +239,29 @@ pub(crate) struct RepoLevelBump<'a> {
     pub files: &'a [anodizer_core::config::VersionFileEntry],
     pub old_tag: &'a str,
     pub new_version: &'a str,
+    pub new_tag: &'a str,
     pub project_name: &'a str,
+    pub config: &'a Config,
+    pub changelog_enabled: bool,
     pub dry_run: bool,
     pub skip_ci_suffix: &'a str,
 }
 
 /// The repo-level (no `--crate`, no lockstep workspace) bump: write
-/// `new_version` into the manifest, rewrite the enrolled `version_files`, and
-/// go into one commit before the tag is created — the shape every other
-/// tag path produces.
+/// `new_version` into the manifest, rewrite the enrolled `version_files`,
+/// render the changelog when `--changelog` asks for it, and go into one
+/// commit before the tag is created — the shape every other tag path
+/// produces.
 ///
-/// Refuses a manifest that declares no version rather than inventing a
-/// `[package]` table: a repo whose root manifest carries no version has none
-/// for `check version-files` to compare against either, so the enrollment is
-/// the thing to fix. A manifest that is missing, one that cannot be read or
-/// parsed, and one that simply declares no version are three different repair
-/// jobs, so each gets its own message. Absent a previous tag there is no old version to rewrite
-/// the enrolled files from, and only the manifest moves.
+/// With `version_files` enrolled, refuses a manifest that declares no
+/// version rather than inventing a `[package]` table: a repo whose root
+/// manifest carries no version has none for `check version-files` to compare
+/// against either, so the enrollment is the thing to fix. A manifest that is
+/// missing, one that cannot be read or parsed, and one that simply declares
+/// no version are three different repair jobs, so each gets its own message.
+/// A changelog-only bump over such a manifest writes the changelog alone.
+/// Absent a previous tag there is no old version to rewrite the enrolled
+/// files from, and only the manifest moves.
 pub(crate) fn bump_repo_level(
     root: &Path,
     bump: &RepoLevelBump<'_>,
@@ -267,7 +273,13 @@ pub(crate) fn bump_repo_level(
         format!("{}/Cargo.toml", bump.manifest_dir)
     };
     let manifest_abs = root.join(bump.manifest_dir).join("Cargo.toml");
-    if !manifest_abs.is_file() {
+    let declared =
+        anodizer_stage_build::version_sync::read_cargo_version_opt(root, bump.manifest_dir);
+    let writes_manifest = matches!(declared, Ok(Some(_)));
+    // A bump only the changelog asked for leaves a manifest it cannot move
+    // as it is.
+    if bump.files.is_empty() {
+    } else if !manifest_abs.is_file() {
         refuse!(
             "version_files: the repo-level bump must write {} into {}, but that manifest does \
              not exist; create it, declare the crate under `crates:`, or drop the version_files \
@@ -275,60 +287,96 @@ pub(crate) fn bump_repo_level(
             bump.new_version,
             manifest_rel,
         );
-    }
-    match anodizer_stage_build::version_sync::read_cargo_version_opt(root, bump.manifest_dir) {
-        Err(e) => refuse!(
-            "version_files: the repo-level bump must write {} into {}, but that manifest cannot \
+    } else {
+        match declared {
+            Err(e) => refuse!(
+                "version_files: the repo-level bump must write {} into {}, but that manifest cannot \
              be read: {e:#}; fix the manifest, declare the crate under `crates:`, or drop the \
              version_files enrollment",
-            bump.new_version,
-            manifest_rel,
-        ),
-        Ok(None) => refuse!(
-            "version_files: the repo-level bump must write {} into a manifest, but {} declares \
+                bump.new_version,
+                manifest_rel,
+            ),
+            Ok(None) => refuse!(
+                "version_files: the repo-level bump must write {} into a manifest, but {} declares \
              no [package].version; give the manifest a version, declare the crate under \
              `crates:`, or drop the version_files enrollment",
-            bump.new_version,
-            manifest_rel,
-        ),
-        Ok(Some(_)) => {}
+                bump.new_version,
+                manifest_rel,
+            ),
+            Ok(Some(_)) => {}
+        }
     }
 
+    let package = crate::commands::bump::cargo_edit::parse_member_manifest(&manifest_abs)
+        .ok()
+        .flatten()
+        .map(|m| m.name);
     let body = |dry_run: bool, log: &StageLogger| -> Result<()> {
-        anodizer_stage_build::version_sync::sync_version(
-            root,
-            bump.manifest_dir,
-            bump.new_version,
-            dry_run,
-            log,
-        )?;
+        if writes_manifest {
+            anodizer_stage_build::version_sync::sync_version(
+                root,
+                bump.manifest_dir,
+                bump.new_version,
+                dry_run,
+                log,
+            )?;
+        }
 
         let mut changed: Vec<String> = Vec::new();
         if let Some(old) = git::version_from_tag(bump.old_tag) {
             let plan = version_files_plan(bump.files, &old, bump.new_version, bump.project_name)?;
             changed = rewrite_and_stage_version_files(root, &plan, dry_run, log)?;
         }
+        let (cl_changed, cl_markers) = if bump.changelog_enabled {
+            render_one_crate_changelog(
+                &OneCrateChangelog {
+                    root,
+                    config: bump.config,
+                    crate_name: Some(package.as_deref().unwrap_or(bump.project_name)),
+                    crate_dir: &root.join(bump.manifest_dir),
+                    old_tag: bump.old_tag,
+                    new_version: bump.new_version,
+                    new_tag: bump.new_tag,
+                },
+                dry_run,
+                log,
+            )?
+        } else {
+            (Vec::new(), Vec::new())
+        };
         if dry_run {
             return Ok(());
         }
 
-        // A bumped Cargo.toml beside a stale Cargo.lock dirties the tree the moment
-        // anything cargo-shaped runs against the tagged commit.
-        let lockfile = super::refresh_cargo_lock(root, &root.join(bump.manifest_dir), log)?;
-
-        let mut staged: Vec<&str> = vec![&manifest_rel];
-        if let Some(lockfile) = lockfile.as_deref() {
-            staged.push(lockfile);
+        // A bumped Cargo.toml beside a stale Cargo.lock dirties the tree the
+        // moment anything cargo-shaped runs against the tagged commit.
+        let lockfile = if writes_manifest {
+            super::refresh_cargo_lock(root, &root.join(bump.manifest_dir), log)?
+        } else {
+            None
+        };
+        let mut staged: Vec<&str> = Vec::new();
+        if writes_manifest {
+            staged.push(&manifest_rel);
         }
-        for f in &changed {
-            staged.push(f);
+        staged.extend(lockfile.as_deref());
+        for f in changed.iter().chain(&cl_changed) {
+            if !staged.contains(&f.as_str()) {
+                staged.push(f);
+            }
         }
         git::stage_and_commit_in(
             root,
             &staged,
-            &git::release_bump_subject(
-                &git::release_bump_summary([(bump.project_name, bump.new_version)]),
-                bump.skip_ci_suffix,
+            &crate::commands::changelog_sync::commit_message_with_markers(
+                git::release_bump_subject(
+                    &git::release_bump_summary([(
+                        package.as_deref().unwrap_or(bump.project_name),
+                        bump.new_version,
+                    )]),
+                    bump.skip_ci_suffix,
+                ),
+                &cl_markers,
             ),
             false,
             log,

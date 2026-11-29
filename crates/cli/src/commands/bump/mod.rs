@@ -138,6 +138,13 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
 
     plan::render_text_table(&rows);
 
+    let changelog_enabled = opts.commit
+        && crate::commands::changelog_sync::resolve_changelog_enabled(
+            bump_config.as_ref(),
+            opts.changelog,
+            &log,
+        );
+
     // The plan pass runs the same writes: while `git::planning()` holds,
     // every write records its file and writes nothing.
     let write = |log: &StageLogger| -> Result<()> {
@@ -151,6 +158,7 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
                 &lockfiles,
                 &opts,
                 bump_config.as_ref(),
+                changelog_enabled,
                 bump_workspace.as_ref(),
                 log,
             )?;
@@ -237,6 +245,7 @@ fn commit_plan(
     lockfiles: &[String],
     opts: &BumpOpts,
     changelog_config: Option<&anodizer_core::config::Config>,
+    changelog_enabled: bool,
     workspace: Option<&cargo_edit::WorkspaceInfo>,
     log: &StageLogger,
 ) -> Result<()> {
@@ -261,17 +270,12 @@ fn commit_plan(
     // for its new version so the files end up in the same `git add` + `git commit`
     // as the Cargo.toml edits. The previous tag bounds each crate's commit range.
     //
-    // Gated by the shared opt-in + `changelog:`-presence + `skip:` resolution so
-    // `bump` and `tag` honor `--changelog` and `changelog: { skip: true }`
-    // identically. The refresh runs only under `--changelog` (opt-in).
+    // `changelog_enabled` is the shared opt-in + `changelog:`-presence +
+    // `skip:` resolution, read once in `run` so its warning prints once.
     //
     // `changelog_config` / `workspace` are threaded in from `run` (loaded once
     // there for the coherence guard) so a single `bump` parses the config and
     // Cargo workspace exactly once.
-    let changelog_enabled = crate::commands::changelog_sync::resolve_changelog_enabled(
-        changelog_config,
-        opts.changelog,
-    );
     let mut changelog_targets: Vec<crate::commands::changelog_sync::ChangelogTarget> = Vec::new();
     for row in rows {
         if !changelog_enabled || row.level == plan::BumpLevel::Skip {

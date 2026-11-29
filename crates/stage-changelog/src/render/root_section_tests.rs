@@ -103,6 +103,7 @@ fn single_subsection_promote_curated_regrouped_date() {
 - feat: broaden spec.env\n\
 \n\
 ## [v0.7.0] - {date}\n\
+\n\
 ### Features\n\
 - feat: add `cfgd man`\n\
 ### Bug Fixes\n\
@@ -549,7 +550,7 @@ fn no_groups_emits_curated_bullets_flat() {
     // No group headings — bullets stay flat under the version heading.
     assert!(
         out.contains(&format!(
-            "## [v0.7.0] - {date}\n- feat: a feature\n- fix: a fix\n"
+            "## [v0.7.0] - {date}\n\n- feat: a feature\n- fix: a fix\n"
         )),
         "no groups → flat bullets, no ### headings: {out}"
     );

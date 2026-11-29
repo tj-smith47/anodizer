@@ -72,12 +72,13 @@ pub struct Cli {
         help = "Path to config file (overrides auto-detection); the command moves into that file's directory before it runs, so the run reads and writes as if started there"
     )]
     pub config: Option<PathBuf>,
-    #[arg(long, short = 'v', global = true, help = "Enable verbose output")]
-    pub verbose: bool,
+    // Counted so `-vv` and `--verbose -v` parse; any count turns it on.
+    #[arg(long, short = 'v', global = true, action = clap::ArgAction::Count, help = "Enable verbose output")]
+    pub verbose: u8,
     #[arg(long, global = true, help = "Enable debug output")]
     pub debug: bool,
-    #[arg(long, short = 'q', global = true, help = "Suppress non-error output")]
-    pub quiet: bool,
+    #[arg(long, short = 'q', global = true, action = clap::ArgAction::Count, help = "Suppress non-error output")]
+    pub quiet: u8,
     #[arg(
         long,
         global = true,
@@ -91,6 +92,18 @@ pub struct Cli {
     // args.
     #[command(subcommand)]
     pub command: Option<Commands>,
+}
+
+impl Cli {
+    /// `-v` / `--verbose` given at least once.
+    pub fn is_verbose(&self) -> bool {
+        self.verbose > 0
+    }
+
+    /// `-q` / `--quiet` given at least once.
+    pub fn is_quiet(&self) -> bool {
+        self.quiet > 0
+    }
 }
 
 /// Every `anodizer` subcommand, each variant carrying that command's own
@@ -274,7 +287,7 @@ pub enum Commands {
         #[arg(
             long = "publish-only",
             conflicts_with_all = ["split", "merge", "prepare", "announce_only", "snapshot", "clean"],
-            help = "Load artifacts from dist/ (preserved by `anodizer check determinism --preserve-dist`) and run only the sign + publish pipeline. Skips build/archive/nfpm/sbom/checksum — those stages' outputs must already be present in dist/."
+            help = "Load artifacts from dist/ (preserved by `anodizer check determinism --preserve-dist <path>`) and run only the sign + publish pipeline. Skips build/archive/nfpm/sbom/checksum — those stages' outputs must already be present in dist/."
         )]
         publish_only: bool,
         #[arg(

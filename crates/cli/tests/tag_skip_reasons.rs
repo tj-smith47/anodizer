@@ -47,12 +47,13 @@ fn git(dir: &Path, args: &[&str]) {
     git_out(dir, args);
 }
 
-const MODES: [&str; 4] = ["single", "lockstep", "per-crate", "workspaces"];
+const MODES: [&str; 5] = ["single", "lockstep", "per-crate", "workspaces", "no-crates"];
 
 fn crates_of(mode: &str) -> &'static [(&'static str, &'static str)] {
     match mode {
         "single" => &[("app", "v")],
         "lockstep" => &[("core", "v"), ("app", "v")],
+        "no-crates" => &[],
         _ => &[("core", "core-v"), ("app", "app-v")],
     }
 }
@@ -73,10 +74,10 @@ fn repo(mode: &str, tag_section: &str) -> TempDir {
     let lockstep = mode == "lockstep";
     let mut yaml = String::from("version: 2\nproject_name: proj\n");
     let indent = if mode == "workspaces" { "      " } else { "  " };
-    yaml.push_str(if mode == "workspaces" {
-        "workspaces:\n"
-    } else {
-        "crates:\n"
+    yaml.push_str(match mode {
+        "workspaces" => "workspaces:\n",
+        "no-crates" => "",
+        _ => "crates:\n",
     });
     for (name, prefix) in crates {
         std::fs::create_dir_all(dir.join(format!("{name}/src"))).unwrap();
@@ -105,14 +106,18 @@ fn repo(mode: &str, tag_section: &str) -> TempDir {
     } else {
         ""
     };
-    std::fs::write(
-        dir.join("Cargo.toml"),
+    let manifest = if mode == "no-crates" {
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        "[package]\nname = \"proj\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"
+            .to_string()
+    } else {
         format!(
             "[workspace]\nmembers = [{}]\nresolver = \"2\"\n{package}",
             members.join(", ")
-        ),
-    )
-    .unwrap();
+        )
+    };
+    std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
     std::fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
     // sha1 and a fixed abbreviation keep the quoted short hash its length.
     git(
@@ -124,6 +129,9 @@ fn repo(mode: &str, tag_section: &str) -> TempDir {
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-q", "-m", "initial"]);
     let mut tags: Vec<String> = crates.iter().map(|(_, p)| format!("{p}0.1.0")).collect();
+    if crates.is_empty() {
+        tags.push("v0.1.0".to_string());
+    }
     tags.dedup();
     for tag in &tags {
         git(&dir, &["tag", tag]);
@@ -136,9 +144,14 @@ fn checkout(tmp: &TempDir) -> std::path::PathBuf {
     tmp.path().join("repo")
 }
 
-/// A commit touching every crate, so each crate's window holds it.
+/// A commit touching every crate, so each crate's window holds it; with no
+/// `crates:` block, the root package.
 fn commit(dir: &Path, mode: &str, subject: &str) {
-    for (name, _) in crates_of(mode) {
+    let mut dirs: Vec<&str> = crates_of(mode).iter().map(|(name, _)| *name).collect();
+    if dirs.is_empty() {
+        dirs.push(".");
+    }
+    for name in dirs {
         let file = dir.join(format!("{name}/src/main.rs"));
         let mut text = std::fs::read_to_string(&file).unwrap();
         text.push_str(&format!("// {subject}\n"));
@@ -200,7 +213,7 @@ fn tag(dir: &Path, args: &[&str]) -> Run {
 /// the per-crate loop.
 fn shapes(mode: &str) -> Vec<(Vec<&'static str>, bool)> {
     match mode {
-        "single" | "lockstep" => vec![(vec![], false)],
+        "single" | "lockstep" | "no-crates" => vec![(vec![], false)],
         _ => vec![(vec![], true), (vec!["--crate", "core"], false)],
     }
 }
@@ -227,7 +240,7 @@ fn veto_reason(sha: &str, since: &str, flag: &str) -> String {
 /// family, or `core`'s own under `--crate core`.
 fn single_prev(mode: &str) -> &'static str {
     match mode {
-        "single" | "lockstep" => "v0.1.0",
+        "single" | "lockstep" | "no-crates" => "v0.1.0",
         _ => "core-v0.1.0",
     }
 }

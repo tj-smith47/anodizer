@@ -92,7 +92,7 @@ the caller needing to know the harness CLI. See
 | Input | Default | Description |
 |-------|---------|-------------|
 | `determinism` | `false` | Run the determinism harness on this shard. When true, the action installs Rust (if missing), builds anodizer from source, installs cross-build deps (zig, cargo-zigbuild, upx on Linux), derives the configured-target CSV for the current `RUNNER_OS`, `rustup target add`s those triples, and invokes `anodizer check determinism`. Intended as the entire body of a per-OS harness shard. **Mutually exclusive with `args`.** |
-| `determinism-runs` | `2` | N for `anodizer check determinism --runs=N`. |
+| `determinism-runs` | `2` | N for `anodizer check determinism --runs=<n>`. |
 | `determinism-stages` | `""` | Stages to validate (CSV). Default: Linux gets `build,source,upx,archive,nfpm,makeself,snapcraft,sbom,sign,checksum`; macOS/Windows get `build,source,upx,archive,sbom,sign,checksum` (no Linux-only formats). Explicit values override. |
 | `determinism-targets` | | Explicit target CSV override. Default: filter `anodizer targets --json` to entries matching the current `RUNNER_OS`. Set when your shard runs on a non-standard runner label. The release matrix uses this to limit each shard to one MSVC triple on Windows. |
 | `preserve-dist` | `false` | Have the harness preserve its hermetic dist tree to `./preserved-dist/` so a downstream `release --publish-only` job can publish from the byte-stable artifacts (no recompile). Manifests get a `-<shard-label>` suffix (`context-<label>.json`, etc.) so sharded uploads don't collide under `merge-multiple: true`. **Requires `determinism: true` and `shard-label`.** |
@@ -121,7 +121,7 @@ the caller needing to know the harness CLI. See
 | `versions` | JSON object mapping crate name to its new version string (e.g. `{"core":"1.2.0","bin-a":"0.5.1"}`). Set when `args: tag` is used on a per-crate workspace. |
 | `new-tag` | New tag `anodizer tag` created (e.g. `v1.2.3`), for **single-crate and lockstep-workspace** repos. Empty when no tag was cut. |
 | `old-tag` | Previous tag `anodizer tag` bumped from. Empty on a first release. |
-| `part` | Semver part bumped: `major` / `minor` / `patch` / `none` / `custom`. |
+| `part` | Semver part bumped: `major` / `minor` / `patch` / `none` / `custom` (a `tag.custom_tag`) / `initial` (the first tag of a family that had none). |
 | `tagged` | `'true'` when this run cut a new tag (`new-tag` non-empty and differs from `old-tag`), `'false'` on a no-op. Gate downstream release jobs on `if: needs.<job>.outputs.tagged == 'true'` for single-crate / lockstep repos (the lockstep counterpart to the per-crate `crates != '[]'` gate). |
 | `head-sha` | Commit at HEAD after `anodizer tag --push` (the tag target — the version-sync bump commit, or the original HEAD when no bump was needed). Check this out in downstream jobs so the tree matches the tag. |
 | `irreversibly_published` | `'true'` when the run summary records a one-way-door publisher (crates.io, chocolatey, winget, snapcraft, ...) whose publish succeeded — the version is burned. anodizer never rolls anything back automatically (`on_failure: hold` is the only behavior), so most workflows never need this; it exists for **custom** destructive recovery steps you wire yourself. Gate any such step on `steps.<id>.outputs.irreversibly_published != 'true'`. |

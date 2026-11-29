@@ -32,18 +32,21 @@ pub(crate) fn forced_without_changes(cfg: &ResolvedConfig) -> bool {
     }
 }
 
-/// The paths a unit's window is read over: none, meaning every commit, when
-/// one of them is the top of the repository. A pathspec of `.` there would
+/// The paths a unit's window is read over. A unit spanning the config's
+/// directory (no paths, or one naming it) reads every commit when that
+/// directory is the top of the repository: a pathspec of `.` there would
 /// drop a commit that changes no file, and an empty commit is a common way
 /// to ask for a release (`git commit --allow-empty -m "chore: release #minor"`).
-/// A `.` in a directory below the repository's top keeps its scope.
-fn window_paths<'a, 'p>(root: &Path, paths: &'p [&'a str]) -> &'p [&'a str] {
-    let at_top =
-        |path: &str| matches!(path.trim_end_matches('/'), "" | ".") && root.join(".git").exists();
-    if paths.iter().any(|p| at_top(p)) {
-        &[]
+/// Below the top it reads the commits touching that directory, as a
+/// project in a subdirectory of a larger repository needs.
+fn window_paths<'a>(root: &Path, paths: &[&'a str]) -> Vec<&'a str> {
+    let names_root = |path: &str| matches!(path.trim_end_matches('/'), "" | ".");
+    if !paths.is_empty() && !paths.iter().any(|p| names_root(p)) {
+        paths.to_vec()
+    } else if git::is_repository_top_in(root) {
+        Vec::new()
     } else {
-        paths
+        vec!["."]
     }
 }
 
@@ -78,8 +81,15 @@ pub(crate) fn window_decision(
     if paths.is_empty() {
         messages = get_messages_for_bump(root, cfg, prev_tag, None)?;
     }
+    // A commit touching two of the unit's paths is listed once per path;
+    // the window counts each commit once.
+    let mut seen = HashSet::new();
     for path in paths {
-        messages.extend(get_messages_for_bump(root, cfg, prev_tag, Some(path))?);
+        for message in get_messages_for_bump(root, cfg, prev_tag, Some(path))? {
+            if seen.insert((message.short_sha.clone(), message.text.clone())) {
+                messages.push(message);
+            }
+        }
     }
     Ok(decide_bump(
         &messages,
@@ -313,7 +323,14 @@ fn read_units(
                         UnitScope::Crates(vec![only.name.clone()]),
                     )?
                 }
-                _ => repo_unit(root, base.clone(), reads, &[], None, UnitScope::SoleCrate)?,
+                _ => repo_unit(
+                    root,
+                    base.clone(),
+                    reads,
+                    &[],
+                    repo_level_manifest_version(root, config),
+                    UnitScope::SoleCrate,
+                )?,
             }]);
         }
     };
@@ -337,6 +354,26 @@ fn read_units(
 /// crate's first tag starts from.
 pub(crate) fn crate_manifest_version(root: &Path, path: &str) -> Option<String> {
     anodizer_stage_build::version_sync::read_cargo_version(root, path).ok()
+}
+
+/// The manifest version of a repository whose config declares no crate:
+/// the root package's `[package].version`, else the Cargo workspace's
+/// `[workspace.package].version`. `None` once the config declares a crate,
+/// whose own manifest is read instead.
+pub(crate) fn repo_level_manifest_version(root: &Path, config: &Config) -> Option<String> {
+    if !config.crate_universe().is_empty() {
+        return None;
+    }
+    let dir = repo_level_manifest_dir(config)?;
+    anodizer_stage_build::version_sync::read_cargo_version_opt(root, &dir)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            load_workspace(root)
+                .ok()
+                .flatten()?
+                .workspace_package_version
+        })
 }
 
 /// A unit read through the single-crate and lockstep paths of `tag`: the

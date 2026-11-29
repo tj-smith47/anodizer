@@ -25,7 +25,7 @@ Anodizer's release pipeline is one ordered list of stages. Most operators run it
 
 `anodizer tag rollback` is the deliberate-withdrawal command for the post-failure recovery flow; see [Release Resilience](@/docs/advanced/release-resilience.md#poisoned-tag-recovery-with-tag-rollback) for the full flag matrix and [recovery flags](@/docs/advanced/recovery-flags.md) for the surrounding context.
 
-For composition with the `--skip=` flag (used to drop individual stages from any invocation above), see the inline help on `anodizer release --skip --help`.
+For composition with the `--skip=` flag (used to drop individual stages from any invocation above), see the inline help on `anodizer release --help`.
 
 ## The tag at HEAD
 

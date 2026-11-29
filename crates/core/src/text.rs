@@ -58,6 +58,24 @@ pub fn bracketed<S: AsRef<str>>(items: &[S]) -> String {
     format!("[{}]", joined.join(", "))
 }
 
+/// The items of a list as a sentence names them: `a`, `a and b`,
+/// `a, b and c`.
+///
+/// ```
+/// use anodizer_core::text::and_joined;
+/// assert_eq!(and_joined(&["a", "b", "c"]), "a, b and c");
+/// assert_eq!(and_joined(&["a"]), "a");
+/// assert_eq!(and_joined::<&str>(&[]), "");
+/// ```
+pub fn and_joined<S: AsRef<str>>(items: &[S]) -> String {
+    let items: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
+    match items.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_string(),
+        Some((last, head)) => format!("{} and {last}", head.join(", ")),
+    }
+}
+
 /// How a process ended, for a message: `exit 1`, or `ended by a signal`
 /// when it has no exit code. On Windows a code with the high bit set is an
 /// NTSTATUS and prints in hex, the way Windows documents it

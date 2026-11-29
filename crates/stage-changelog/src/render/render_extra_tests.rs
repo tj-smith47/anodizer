@@ -211,13 +211,14 @@ fn demote_group_headings_relevels_only_exact_h3() {
 }
 
 #[test]
-fn build_promoted_section_shapes_dated_heading_and_trailing_blank() {
+fn build_promoted_section_puts_a_blank_line_after_the_heading_and_at_the_end() {
     let date = today_yyyy_mm_dd().unwrap();
     let promoted = build_promoted_section("v0.7.0", "### Features\n- feat: x").unwrap();
     assert_eq!(
         promoted,
         vec![
             format!("## [v0.7.0] - {date}"),
+            String::new(),
             "### Features".to_string(),
             "- feat: x".to_string(),
             String::new(),

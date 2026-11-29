@@ -30,18 +30,35 @@ use std::path::{Path, PathBuf};
 /// command has a release context to render the template against — the
 /// per-pipeline changelog stage evaluates such templates at release time, so
 /// suppressing here on an unrenderable template would be a false negative.
-pub(crate) fn resolve_changelog_enabled(config: Option<&Config>, opt_in: bool) -> bool {
+///
+/// `--changelog` that renders nothing warns once, saying why
+/// ([`CHANGELOG_WITHOUT_BLOCK`], [`CHANGELOG_SKIPPED`]).
+pub(crate) fn resolve_changelog_enabled(
+    config: Option<&Config>,
+    opt_in: bool,
+    log: &anodizer_core::log::StageLogger,
+) -> bool {
     if !opt_in {
         return false;
     }
     let Some(cl) = config.and_then(|c| c.changelog.as_ref()) else {
+        log.warn(CHANGELOG_WITHOUT_BLOCK);
         return false;
     };
     match cl.skip.as_ref() {
-        Some(skip) if !skip.is_template() => !skip.as_bool(),
+        Some(skip) if !skip.is_template() && skip.as_bool() => {
+            log.warn(CHANGELOG_SKIPPED);
+            false
+        }
         _ => true,
     }
 }
+
+/// The warning of `--changelog` over a config with no `changelog:` block.
+pub(crate) const CHANGELOG_WITHOUT_BLOCK: &str = "--changelog renders no changelog: the config has no changelog: block; add one to write CHANGELOG.md in the bump commit";
+
+/// The warning of `--changelog` over a `changelog:` block with `skip: true`.
+pub(crate) const CHANGELOG_SKIPPED: &str = "--changelog renders no changelog: changelog.skip is true; remove it to write CHANGELOG.md in the bump commit";
 
 /// One crate whose `CHANGELOG.md` should be rendered for `to_version`.
 #[derive(Clone)]

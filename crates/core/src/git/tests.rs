@@ -8917,6 +8917,12 @@ mod git_reads_take_the_root {
              generated config, and a manifest read relative to the root it was handed",
         ),
         (
+            "crates/cli/src/commands/tag/unit_bump.rs",
+            1,
+            "a pathspec handed to git -C <unit root>, so it names the unit's own directory \
+             and never the process directory",
+        ),
+        (
             "crates/cli/src/commands/tag/version_plan.rs",
             1,
             "the repository-level manifest directory, written relative to the project root \

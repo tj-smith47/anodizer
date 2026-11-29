@@ -83,8 +83,8 @@ pub use slug::{RepoSlug, resolve_github_slug_in, resolve_repo_slug_in};
 pub use snapshot_sde::{resolve_snapshot_sde, resolve_snapshot_sde_with_env};
 pub use status::{
     check_git_available, git_status_porcelain_in, git_status_porcelain_result_in, is_git_dirty_in,
-    is_git_repo_in, is_shallow_clone_in, list_tracked_files_in, local_git_user_email_in,
-    local_git_user_name_in, missing_commit_identity_in,
+    is_git_repo_in, is_repository_top_in, is_shallow_clone_in, list_tracked_files_in,
+    local_git_user_email_in, local_git_user_name_in, missing_commit_identity_in,
 };
 pub(crate) use tags::per_crate_tag_family_template;
 pub use tags::{

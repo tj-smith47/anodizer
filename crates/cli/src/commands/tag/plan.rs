@@ -68,22 +68,11 @@ pub(crate) fn planned_version(
         let (maj, min, pat) = apply_bump(base.major, base.minor, base.patch, &bump);
         (maj, min, pat, prev)
     } else {
-        let base = git::parse_semver_tag(&format!("{}{}", cfg.tag_prefix, cfg.initial_version))
-            .unwrap_or(git::SemVer {
-                major: 0,
-                minor: 1,
-                patch: 0,
-                prerelease: None,
-                build_metadata: None,
-                text: None,
-            });
+        let base = initial_base(cfg);
         (base.major, base.minor, base.patch, "")
     };
 
-    let mut new_version = format!("{}.{}.{}", new_major, new_minor, new_patch);
-    if cfg.prerelease {
-        new_version = format!("{}-{}", new_version, cfg.prerelease_suffix);
-    }
+    let mut new_version = suffixed(cfg, new_major, new_minor, new_patch);
 
     // A manifest version already higher than the tag-derived one wins, so
     // autotag never downgrades a manual bump. Computed even under `--version`
@@ -116,6 +105,43 @@ pub(crate) fn planned_version(
         old_tag: old_tag_str.to_string(),
         crate_versions: HashMap::new(),
     }))
+}
+
+/// `initial_version`, the first tag of a family with no tag yet.
+fn initial_base(cfg: &ResolvedConfig) -> git::SemVer {
+    git::parse_semver_tag(&format!("{}{}", cfg.tag_prefix, cfg.initial_version)).unwrap_or(
+        git::SemVer {
+            major: 0,
+            minor: 1,
+            patch: 0,
+            prerelease: None,
+            build_metadata: None,
+            text: None,
+        },
+    )
+}
+
+/// `major.minor.patch`, with the prerelease suffix when `prerelease` is on.
+fn suffixed(cfg: &ResolvedConfig, major: u64, minor: u64, patch: u64) -> String {
+    let version = format!("{major}.{minor}.{patch}");
+    if cfg.prerelease {
+        format!("{version}-{}", cfg.prerelease_suffix)
+    } else {
+        version
+    }
+}
+
+/// The version `tag` cuts as a family's first tag: `initial_version`, or the
+/// manifest's version when it is ahead of it (the `bool`). The caller decides
+/// whether a release is asked for at all.
+pub(crate) fn first_tag_version(cfg: &ResolvedConfig, manifest: Option<&str>) -> (String, bool) {
+    let base = initial_base(cfg);
+    match manifest {
+        Some(m) if manifest_version_ahead(Some(m), Some((base.major, base.minor, base.patch))) => {
+            (m.to_string(), true)
+        }
+        _ => (suffixed(cfg, base.major, base.minor, base.patch), false),
+    }
 }
 
 /// The version a bare `anodizer tag` run from this tree would cut, derived
@@ -269,7 +295,10 @@ pub(crate) fn plan_next_version(
         .and_then(|ws| ws.workspace_package_version.clone());
     let (paths, manifest): (Vec<&str>, Option<String>) = match sole_crate.as_deref() {
         Some(path) => (vec![path], crate_manifest_version(&root, path).or(shared)),
-        None => (Vec::new(), shared),
+        None => (
+            Vec::new(),
+            repo_level_manifest_version(&root, &config).or(shared),
+        ),
     };
     let reads = TagReads {
         root: &root,

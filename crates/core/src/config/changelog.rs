@@ -407,11 +407,11 @@ pub struct ContentFromFile {
 
 /// Regex-based commit filters for the changelog stage.
 ///
-/// Patterns are NOT compile-validated at config-load — a malformed regex
-/// only fails when the changelog stage runs, which on a release pipeline
-/// is well past the point of cheap failure. Test patterns locally
-/// (`anodizer changelog --check` or any external regex tool) before
-/// committing config changes.
+/// Patterns are not compiled when the config loads. The changelog stage
+/// compiles them, warns about each malformed regex and leaves that pattern
+/// out, so a release goes on with a filter that matches less than intended.
+/// Run `anodizer changelog` before committing a filter change: it prints
+/// the same warning and the notes the filter produces.
 ///
 /// Every pattern is matched against the **raw commit subject**, with no
 /// conventional-commit parsing first. Filtering by type therefore has to

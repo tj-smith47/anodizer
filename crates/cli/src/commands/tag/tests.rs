@@ -3090,14 +3090,20 @@ fn repo_level_bump_refuses_each_unusable_manifest_on_one_line() {
         if let Some(body) = manifest {
             std::fs::write(tmp.path().join("Cargo.toml"), body).unwrap();
         }
+        let config = Config::default();
         let err = bump_repo_level(
             tmp.path(),
             &RepoLevelBump {
                 manifest_dir: ".",
-                files: &[],
+                files: &[anodizer_core::config::VersionFileEntry::Path(
+                    "docs/install.md".to_string(),
+                )],
                 old_tag: "v1.2.3",
                 new_version: "1.2.4",
+                new_tag: "v1.2.4",
                 project_name: "app",
+                config: &config,
+                changelog_enabled: false,
                 dry_run: true,
                 skip_ci_suffix: "",
             },

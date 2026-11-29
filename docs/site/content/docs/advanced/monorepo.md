@@ -541,7 +541,12 @@ for how this fits alongside `check config`'s other static lints.
 
 ### version_sync
 
-When `version_sync.enabled: true` is set per-crate, the tag command also updates that crate's `Cargo.toml` version, any intra-workspace `path + version` dependency specs that reference it, and `Cargo.lock`. The update is committed with `[skip ci]` and the tag points at that commit.
+The tag command updates a crate's `Cargo.toml` version, any intra-workspace `path + version` dependency specs that reference it, and `Cargo.lock`, commits the update and points the tag at that commit. The commit carries `[skip ci]` only under `tag.skip_ci_on_bump: true`.
+
+`version_sync` decides whether a bump commit is made only for a single
+crate. A lockstep workspace, and a repository whose crates tag separately
+(per-crate tags or `workspaces:`), make the bump commit whatever
+`version_sync` says, a bare `tag` and `tag --crate <name>` alike.
 
 The same commit also heals **every** internal `path + version` requirement
 (the dependency minimum, the lowest version the requirement accepts) in the

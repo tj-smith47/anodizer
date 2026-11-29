@@ -54,11 +54,14 @@ are tagged together and never drift from the manifest. See
 [Version Files](@/docs/general/version-files.md) for enrollment and the
 `anodizer check version-files` CI guard.
 
-A crate tagged on its own (a single crate, or `tag --crate`) makes the bump
-commit only under `version_sync.enabled: true`. Without it the tag leaves
-the enrolled files and the changelog as they are and says so, in the dry
-run too:
-`version_sync is off for 'app', so the tag leaves docs/install.md, the changelog as they are and makes no bump commit; set version_sync.enabled: true on the crate to rewrite them in the bump commit`.
+`version_sync` decides whether a bump commit is made only for a single
+crate. A lockstep workspace, and a repository whose crates tag separately
+(per-crate tags or `workspaces:`), make the bump commit whatever
+`version_sync` says, a bare `tag` and `tag --crate <name>` alike.
+A single crate makes it only under `version_sync.enabled: true`. Without it
+the tag leaves the enrolled files and the changelog as they are and says so,
+in the dry run too:
+`version_sync is off for 'app', so the tag leaves docs/install.md and the changelog as they are and makes no bump commit; set version_sync.enabled: true on the crate to rewrite them in the bump commit`.
 
 ### Uncommitted edits in a file the bump writes
 
@@ -298,7 +301,7 @@ is read, the way `anodizer bump` reads it.
 | Input | Read as `tag` reads it |
 |---|---|
 | the previous tag | the unit's tag family, the release remote's tags deciding |
-| the commit window | the commits since that tag touching the unit's crates; every commit when a crate sits at the top of the repository, so an empty `git commit --allow-empty -m "chore: release #minor"` counts |
+| the commit window | the commits since that tag touching the unit's crates; a lockstep workspace, a config with no `crates:` block and a crate at `path: .` read the config's directory, which is every commit when that directory is the top of the repository (so an empty `git commit --allow-empty -m "chore: release #minor"` counts), and the commits touching it when the config sits in a subdirectory |
 | `branch_history` | the same setting |
 | the layers above | tokens, the `#none` veto, Conventional Commits, `default_bump` (or `--default-bump`, on both commands) |
 | the [pre-1.0 demotion](#pre-1-0-demotion) | from the higher major of the previous tag and the manifest |
@@ -421,12 +424,17 @@ not `version_sync` is enabled, in three places:
 | the first tag of a family that has none | the manifest version is the first tag when it is above `initial_version`, so an untagged crate at `1.2.0` is first tagged `v1.2.0` |
 | the [pre-1.0 demotion](#pre-1-0-demotion) | it reads the higher major of the previous tag and the manifest, so an untagged crate at `1.2.0` is not demoted |
 
-For a crate tagged on its own (a single crate, or `tag --crate`),
-`version_sync` decides whether a bump commit is made at all: with it, the
-commit writes the new version into the manifest, the enrolled
-`version_files` and, under `--changelog`, the changelog. A lockstep
-workspace and a bare `tag` of per-crate tags make the bump commit whatever
-`version_sync` says.
+A first tag has no previous tag to bump from, so `tag` prints `old_tag=`
+and `part=initial` on stdout, and `bump --dry-run` previews the same version
+at the level `initial`, with a Reason that starts `no tag yet, so the first
+tag is 1.2.0 (the Cargo.toml version, ahead of initial_version)`.
+
+The bump commit writes the new version into the manifest, the enrolled
+`version_files` and, under `--changelog`, the changelog.
+`version_sync` decides whether a bump commit is made only for a single
+crate. A lockstep workspace, and a repository whose crates tag separately
+(per-crate tags or `workspaces:`), make the bump commit whatever
+`version_sync` says, a bare `tag` and `tag --crate <name>` alike.
 
 ### Which tags count as versions
 
@@ -476,10 +484,10 @@ members must agree on `[package].version` first; a divergence
 errors before any tag is created (see the
 [coherence rule](@/docs/more/changelog.md#package-version-agreement-across-members)).
 
-When `version_sync.enabled: true` is set per-crate, the tag command also
-updates that crate's `Cargo.toml` version (and any intra-workspace `path +
-version` dependency specs that reference it), commits the change, and tags
-that commit so `cargo publish` reads the right version.
+The bump commit of a per-crate tag updates that crate's `Cargo.toml`
+version (and any intra-workspace `path + version` dependency specs that
+reference it), and the tag points at that commit so `cargo publish` reads
+the right version.
 
 That commit also heals every other internal `path + version` minimum in the
 workspace against the path crate's post-bump version, so a crate this run does

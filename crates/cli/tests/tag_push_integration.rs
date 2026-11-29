@@ -1503,9 +1503,10 @@ fn tag_sign_with_git_api_tagging_pushed_is_rejected() {
     );
 }
 
-/// A repository in one config mode with `version_sync` on and a `feat:`
-/// commit after its first tag, and the name `tag --crate` takes there.
-fn version_sync_repo(mode: &str) -> (TempDir, &'static str) {
+/// A repository in one config mode with `version_sync` on or off, a
+/// `changelog:` block and a `feat:` commit after its first tag, and the name
+/// `tag --crate` takes there.
+fn version_sync_repo(mode: &str, sync: bool) -> (TempDir, &'static str) {
     let work = TempDir::new().unwrap();
     let dir = work.path();
     let package = |path: &str, name: &str, version: &str| {
@@ -1550,9 +1551,36 @@ fn version_sync_repo(mode: &str) -> (TempDir, &'static str) {
                 &["app-v0.1.0", "core-v0.1.0"],
             )
         }
+        "workspaces" => {
+            fs::write(
+                dir.join("Cargo.toml"),
+                "[workspace]\nmembers = [\"app\", \"core\"]\nresolver = \"2\"\n",
+            )
+            .unwrap();
+            package("app", "app", "version = \"0.1.0\"");
+            package("core", "core", "version = \"0.1.0\"");
+            (
+                "workspaces:\n  - name: wa\n    crates:\n      - name: app\n        path: app\n        tag_template: \"app-v{{ .Version }}\"\n        version_sync:\n          enabled: true\n  - name: wb\n    crates:\n      - name: core\n        path: core\n        tag_template: \"core-v{{ .Version }}\"\n        version_sync:\n          enabled: true\n",
+                &["app-v0.1.0", "core-v0.1.0"],
+            )
+        }
         other => panic!("no config mode {other}"),
     };
-    fs::write(dir.join(".anodizer.yaml"), config).unwrap();
+    let config = if sync {
+        config.to_string()
+    } else {
+        config
+            .lines()
+            .filter(|l| !l.contains("version_sync:") && !l.contains("enabled: true"))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    };
+    fs::write(
+        dir.join(".anodizer.yaml"),
+        format!("{config}changelog: {{}}\n"),
+    )
+    .unwrap();
+    fs::write(dir.join("CHANGELOG.md"), "# Changelog\n").unwrap();
     fs::write(dir.join(".gitignore"), "target/\ndist/\n").unwrap();
     git_init(dir);
     git_add_commit(dir, "feat: first");
@@ -1584,48 +1612,61 @@ fn tag_run_result(dir: &Path) -> (String, String, String, Vec<String>) {
     )
 }
 
-/// `tag` and `tag --crate app` take one path for a crate with `version_sync`:
-/// the same manifest written, the same bump commit, the same tag, in every
-/// config mode.
+/// `tag --changelog` and `tag --crate app --changelog` take one path for a
+/// crate: the same manifest written, the same bump commit (its changelog
+/// included), the same tag, in every config mode, with `version_sync` on and
+/// off. Where crates tag separately (per-crate, `workspaces:`) the crate is
+/// rewritten whatever `version_sync` says, as the bare per-crate loop
+/// rewrites it; a single crate with it off makes no bump commit either way.
 #[test]
 fn a_plain_tag_and_a_crate_tag_cut_the_same_commit_and_tag_in_every_config_mode() {
-    for mode in ["single crate", "lockstep", "per-crate"] {
-        let (plain, name) = version_sync_repo(mode);
-        let (named, _) = version_sync_repo(mode);
-        for (work, args) in [
-            (&plain, vec!["tag"]),
-            (&named, vec!["tag", "--crate", name]),
-        ] {
-            let out = anodizer()
-                .current_dir(work.path())
-                .args(&args)
-                .env_remove("CI")
-                .env_remove("GITHUB_ACTIONS")
-                .output()
-                .unwrap();
+    for sync in [true, false] {
+        for mode in ["single crate", "lockstep", "per-crate", "workspaces"] {
+            let label = format!("{mode} (version_sync: {sync})");
+            let (plain, name) = version_sync_repo(mode, sync);
+            let (named, _) = version_sync_repo(mode, sync);
+            for (work, args) in [
+                (&plain, vec!["tag", "--changelog"]),
+                (&named, vec!["tag", "--crate", name, "--changelog"]),
+            ] {
+                let out = anodizer()
+                    .current_dir(work.path())
+                    .args(&args)
+                    .env_remove("CI")
+                    .env_remove("GITHUB_ACTIONS")
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{label} {args:?}: stdout={} stderr={}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            let plain_result = tag_run_result(plain.path());
+            assert_eq!(
+                plain_result,
+                tag_run_result(named.path()),
+                "{label}: both spellings cut the same commit and tag"
+            );
             assert!(
-                out.status.success(),
-                "{mode} {args:?}: stdout={} stderr={}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
+                plain_result.0.contains("0.2.0"),
+                "{label}: the feat commit cuts 0.2.0: {plain_result:?}"
+            );
+            let rewritten = sync || mode != "single crate";
+            assert_eq!(
+                plain_result
+                    .3
+                    .iter()
+                    .any(|m| m.contains("version = \"0.2.0\"")),
+                rewritten,
+                "{label}: the manifest carries the new version: {plain_result:?}"
+            );
+            assert_eq!(
+                plain_result.2.lines().any(|f| f.ends_with("CHANGELOG.md")),
+                rewritten,
+                "{label}: the bump commit carries the changelog: {plain_result:?}"
             );
         }
-        let plain_result = tag_run_result(plain.path());
-        assert_eq!(
-            plain_result,
-            tag_run_result(named.path()),
-            "{mode}: both spellings cut the same commit and tag"
-        );
-        assert!(
-            plain_result.0.contains("0.2.0"),
-            "{mode}: the feat commit cuts 0.2.0: {plain_result:?}"
-        );
-        assert!(
-            plain_result
-                .3
-                .iter()
-                .any(|m| m.contains("version = \"0.2.0\"")),
-            "{mode}: the manifest carries the new version: {plain_result:?}"
-        );
     }
 }

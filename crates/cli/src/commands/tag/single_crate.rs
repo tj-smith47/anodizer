@@ -20,7 +20,7 @@ pub(crate) fn version_sync_off_warning(
     Some(format!(
         "version_sync is off for '{owner}', so the tag leaves {} as {} and makes no bump commit; \
          set version_sync.enabled: true on the crate to rewrite {} in the bump commit",
-        left.join(", "),
+        anodizer_core::text::and_joined(&left),
         if left.len() == 1 { "it is" } else { "they are" },
         if left.len() == 1 { "it" } else { "them" },
     ))
@@ -109,6 +109,66 @@ pub(crate) fn sync_single_crate_manifests(
     Ok((crate_name, dep_modified))
 }
 
+/// One crate's changelog render inside a bump commit.
+pub(crate) struct OneCrateChangelog<'a> {
+    pub root: &'a Path,
+    pub config: &'a Config,
+    /// The crate's package name; `None` (an unreadable manifest) renders nothing.
+    pub crate_name: Option<&'a str>,
+    pub crate_dir: &'a Path,
+    /// The previous tag, empty for a first tag.
+    pub old_tag: &'a str,
+    pub new_version: &'a str,
+    pub new_tag: &'a str,
+}
+
+/// Render and stage one crate's changelog section for `new_tag`, returning
+/// the files it changed and the provenance markers the bump commit carries.
+pub(crate) fn render_one_crate_changelog(
+    cl: &OneCrateChangelog<'_>,
+    dry_run: bool,
+    log: &StageLogger,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let targets: Vec<ChangelogTarget> = cl
+        .crate_name
+        .map(|name| ChangelogTarget {
+            crate_name: name.to_string(),
+            crate_dir: cl.crate_dir.to_path_buf(),
+            from_tag: (!cl.old_tag.is_empty()).then(|| cl.old_tag.to_string()),
+            to_version: cl.new_version.to_string(),
+            full_tag: cl.new_tag.to_string(),
+        })
+        .into_iter()
+        .collect();
+    let cl_config = changelog_config_for(Some(cl.config));
+    let mut routing = ChangelogRouting::from_config(&cl_config);
+    // `--crate <name>` on a per-crate workspace counts one crate, so the
+    // renderer needs the full root-routed crate set to tell an existing
+    // `### <crate>` subsection from a foreign heading.
+    routing.root_crate_names =
+        crate::commands::changelog_sync::config_root_crate_names(cl.config, routing.root_crates);
+    let changed = render_and_stage_changelogs(cl.root, &targets, &routing, dry_run, log)?;
+    // A crate earns a provenance marker only when its own CHANGELOG.md was
+    // regenerated, so the publish guard never forgives drift in a file the
+    // tool did not touch.
+    let marker_crates: Vec<(String, PathBuf, String)> = targets
+        .iter()
+        .map(|t| {
+            (
+                t.crate_name.clone(),
+                t.crate_dir.clone(),
+                t.to_version.clone(),
+            )
+        })
+        .collect();
+    let markers = crate::commands::changelog_sync::changelog_provenance_markers(
+        cl.root,
+        &marker_crates,
+        &changed,
+    );
+    Ok((changed, markers))
+}
+
 /// The inputs of a single-crate bump commit ([`commit_single_crate_bump`]).
 pub(crate) struct SingleCrateBump<'a> {
     /// The project root, the config's directory.
@@ -164,52 +224,22 @@ pub(crate) fn commit_single_crate_bump(
             None => Vec::new(),
         };
 
-        let mut cl_markers: Vec<String> = Vec::new();
-        let cl_changed = if changelog_enabled {
-            let from_tag = (!old_tag.is_empty()).then(|| old_tag.to_string());
-            let targets = crate_name
-                .as_ref()
-                .map(|name| {
-                    vec![ChangelogTarget {
-                        crate_name: name.clone(),
-                        crate_dir: root.join(path),
-                        from_tag,
-                        to_version: new_version.to_string(),
-                        full_tag: new_tag.to_string(),
-                    }]
-                })
-                .unwrap_or_default();
-            let cl_config = changelog_config_for(Some(config));
-            let mut routing = ChangelogRouting::from_config(&cl_config);
-            // `--crate <name>` on a per-crate workspace counts one crate, so the
-            // renderer needs the full root-routed crate set to tell an existing
-            // `### <crate>` subsection from a foreign heading.
-            routing.root_crate_names = crate::commands::changelog_sync::config_root_crate_names(
-                config,
-                routing.root_crates,
-            );
-            let changed = render_and_stage_changelogs(root, &targets, &routing, dry_run, log)?;
-            // A crate earns a provenance marker only when its own CHANGELOG.md was
-            // regenerated, so the publish guard never forgives drift in a file the
-            // tool did not touch.
-            let marker_crates: Vec<(String, PathBuf, String)> = targets
-                .iter()
-                .map(|t| {
-                    (
-                        t.crate_name.clone(),
-                        t.crate_dir.clone(),
-                        t.to_version.clone(),
-                    )
-                })
-                .collect();
-            cl_markers = crate::commands::changelog_sync::changelog_provenance_markers(
-                root,
-                &marker_crates,
-                &changed,
-            );
-            changed
+        let (cl_changed, cl_markers) = if changelog_enabled {
+            render_one_crate_changelog(
+                &OneCrateChangelog {
+                    root,
+                    config,
+                    crate_name: crate_name.as_deref(),
+                    crate_dir: &root.join(path),
+                    old_tag,
+                    new_version,
+                    new_tag,
+                },
+                dry_run,
+                log,
+            )?
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
 
         if dry_run {

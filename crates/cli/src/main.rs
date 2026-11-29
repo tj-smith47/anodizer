@@ -495,9 +495,9 @@ fn run() {
                     skip,
                     publishers,
                     token,
-                    verbose: cli.verbose,
+                    verbose: cli.verbose > 0,
                     debug: cli.debug,
-                    quiet: cli.quiet,
+                    quiet: cli.quiet > 0,
                     config_override: cli.config.clone(),
                     parallelism,
                     single_target: resolved_single_target,
@@ -544,9 +544,9 @@ fn run() {
             let parallelism = parallelism.unwrap_or_else(num_cpus);
             let config_override = cli.config.clone();
             let resolved_single_target = resolve_single_target(single_target);
-            let verbose = cli.verbose;
+            let verbose = cli.verbose > 0;
             let debug = cli.debug;
-            let quiet = cli.quiet;
+            let quiet = cli.quiet > 0;
 
             if let Err(msg) = validate_skip_values(&skip, &VALID_BUILD_SKIPS) {
                 exit_usage_error(&msg);
@@ -588,23 +588,23 @@ fn run() {
                     workspace.as_deref(),
                     &publishers,
                     cli.strict,
-                    cli.verbose,
+                    cli.verbose > 0,
                     cli.debug,
-                    cli.quiet,
+                    cli.quiet > 0,
                 )
             }
             CheckCmd::Determinism(args) => commands::check::determinism::run(
                 args,
                 cli.config.as_deref(),
-                cli.verbose,
+                cli.verbose > 0,
                 cli.debug,
-                cli.quiet,
+                cli.quiet > 0,
             ),
             CheckCmd::VersionFiles => commands::check::version_files::run(
                 cli.config.as_deref(),
-                cli.verbose,
+                cli.verbose > 0,
                 cli.debug,
-                cli.quiet,
+                cli.quiet > 0,
             ),
         },
         Commands::Init {
@@ -617,9 +617,9 @@ fn run() {
                     cli.config.as_deref(),
                     exclude,
                     yes,
-                    cli.verbose,
+                    cli.verbose > 0,
                     cli.debug,
-                    cli.quiet,
+                    cli.quiet > 0,
                 )
             } else {
                 commands::init::run()
@@ -638,9 +638,9 @@ fn run() {
             write,
             snapshot,
             config_override: cli.config.clone(),
-            verbose: cli.verbose,
+            verbose: cli.verbose > 0,
             debug: cli.debug,
-            quiet: cli.quiet,
+            quiet: cli.quiet > 0,
         }),
         Commands::Completion { shell } => commands::completion::run(shell),
         Commands::Healthcheck => commands::healthcheck::run(),
@@ -657,8 +657,8 @@ fn run() {
             publishers,
             publish_only,
             token,
-            quiet: cli.quiet,
-            verbose: cli.verbose,
+            quiet: cli.quiet > 0,
+            verbose: cli.verbose > 0,
             debug: cli.debug,
         }),
         Commands::Man => {
@@ -694,8 +694,8 @@ fn run() {
             publish_only,
             skip,
             publishers,
-            quiet: cli.quiet,
-            verbose: cli.verbose,
+            quiet: cli.quiet > 0,
+            verbose: cli.verbose > 0,
             debug: cli.debug,
         }),
         Commands::ResolveTag { tag, json } => {
@@ -773,9 +773,9 @@ fn run() {
                     scope,
                     mode,
                     branch,
-                    verbose: cli.verbose,
+                    verbose: cli.verbose > 0,
                     debug: cli.debug,
-                    quiet: cli.quiet,
+                    quiet: cli.quiet > 0,
                 })
             }
             None => commands::tag::run(commands::tag::TagOpts {
@@ -793,9 +793,9 @@ fn run() {
                 push_dry_run,
                 changelog,
                 config_override: cli.config.clone(),
-                verbose: cli.verbose,
+                verbose: cli.verbose > 0,
                 debug: cli.debug,
-                quiet: cli.quiet,
+                quiet: cli.quiet > 0,
                 strict: cli.strict,
             }),
         },
@@ -824,9 +824,9 @@ fn run() {
                 publishers,
                 token,
                 config_override: cli.config.clone(),
-                verbose: cli.verbose,
+                verbose: cli.verbose > 0,
                 debug: cli.debug,
-                quiet: cli.quiet,
+                quiet: cli.quiet > 0,
                 merge,
             })
         }
@@ -849,9 +849,9 @@ fn run() {
                 token,
                 dist,
                 config_override: cli.config.clone(),
-                verbose: cli.verbose,
+                verbose: cli.verbose > 0,
                 debug: cli.debug,
-                quiet: cli.quiet,
+                quiet: cli.quiet > 0,
                 merge,
                 show_skipped,
                 skip,
@@ -873,9 +873,9 @@ fn run() {
             from_run,
             dry_run,
             config_override: cli.config.clone(),
-            verbose: cli.verbose,
+            verbose: cli.verbose > 0,
             debug: cli.debug,
-            quiet: cli.quiet,
+            quiet: cli.quiet > 0,
         }),
         Commands::Bump {
             level_or_version,
@@ -910,9 +910,9 @@ fn run() {
             commit_message,
             output,
             config_override: cli.config.clone(),
-            verbose: cli.verbose,
+            verbose: cli.verbose > 0,
             debug: cli.debug,
-            quiet: cli.quiet,
+            quiet: cli.quiet > 0,
             strict: cli.strict,
         }),
         Commands::Announce {
@@ -927,9 +927,9 @@ fn run() {
             token,
             skip,
             config_override: cli.config.clone(),
-            verbose: cli.verbose,
+            verbose: cli.verbose > 0,
             debug: cli.debug,
-            quiet: cli.quiet,
+            quiet: cli.quiet > 0,
             merge,
         }),
         Commands::Notify {
@@ -950,9 +950,9 @@ fn run() {
             raw,
             allow_secrets,
             config_override: cli.config.clone(),
-            verbose: cli.verbose,
+            verbose: cli.verbose > 0,
             debug: cli.debug,
-            quiet: cli.quiet,
+            quiet: cli.quiet > 0,
             dry_run,
         }),
     };
@@ -1637,16 +1637,16 @@ mod tests {
         // --quiet long form
         let cli = Cli::try_parse_from(["anodizer", "--quiet", "release"]);
         assert!(cli.is_ok(), "CLI should parse --quiet: {:?}", cli.err());
-        assert!(cli.unwrap().quiet, "--quiet should set quiet to true");
+        assert!(cli.unwrap().quiet > 0, "--quiet should set quiet to true");
 
         // -q short form
         let cli = Cli::try_parse_from(["anodizer", "-q", "release"]);
         assert!(cli.is_ok(), "CLI should parse -q: {:?}", cli.err());
-        assert!(cli.unwrap().quiet, "-q should set quiet to true");
+        assert!(cli.unwrap().quiet > 0, "-q should set quiet to true");
 
         // quiet defaults to false
         let cli = Cli::try_parse_from(["anodizer", "release"]).unwrap();
-        assert!(!cli.quiet, "quiet should default to false");
+        assert!(cli.quiet == 0, "quiet should default to false");
     }
 
     #[test]

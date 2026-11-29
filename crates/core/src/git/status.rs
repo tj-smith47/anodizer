@@ -86,6 +86,21 @@ pub fn is_git_repo_in(cwd: &Path) -> bool {
     }
 }
 
+/// Whether `cwd` is the top of its git checkout, as `git rev-parse
+/// --show-toplevel` names it; `false` outside a repository or below its top.
+pub fn is_repository_top_in(cwd: &Path) -> bool {
+    let Ok(top) = git_output_in(cwd, &["rev-parse", "--show-toplevel"]) else {
+        return false;
+    };
+    match (
+        crate::path_util::canonicalize(Path::new(top.trim())),
+        crate::path_util::canonicalize(cwd),
+    ) {
+        (Ok(top), Ok(dir)) => top == dir,
+        _ => false,
+    }
+}
+
 /// Return the `git status --porcelain` output from a repository at `cwd`.
 pub fn git_status_porcelain_in(cwd: &Path) -> String {
     git_output_in(cwd, &["status", "--porcelain"]).unwrap_or_default()

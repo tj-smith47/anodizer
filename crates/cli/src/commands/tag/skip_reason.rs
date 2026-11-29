@@ -188,9 +188,5 @@ fn listed(items: Vec<String>) -> String {
     if rest > 0 {
         shown.push(format!("{rest} more"));
     }
-    match shown.split_last() {
-        None => String::new(),
-        Some((last, [])) => last.clone(),
-        Some((last, head)) => format!("{} and {last}", head.join(", ")),
-    }
+    anodizer_core::text::and_joined(&shown)
 }

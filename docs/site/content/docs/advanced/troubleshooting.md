@@ -78,10 +78,10 @@ Run with `--debug` to see the full HTTP request and response headers.
 
 ### Config validation errors
 
-Run `anodizer check` to validate your configuration without running a release:
+Run `anodizer check config` to validate your configuration without running a release:
 
 ```bash
-anodizer check --verbose
+anodizer check config --verbose
 ```
 
 This catches issues like:
@@ -156,4 +156,4 @@ This runs the full pipeline without creating releases, pushing tags, or publishi
 
 - [GitHub Issues](https://github.com/tj-smith47/anodizer/issues) -- report bugs or request features
 - `anodizer --help` -- full CLI reference
-- `anodizer check` -- validate your configuration
+- `anodizer check config` -- validate your configuration

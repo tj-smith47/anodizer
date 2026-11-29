@@ -64,12 +64,6 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     let pre_hooks = tag_config.tag_pre_hooks.clone().unwrap_or_default();
     let post_hooks = tag_config.tag_post_hooks.clone().unwrap_or_default();
 
-    // Refresh CHANGELOG.md into the version-bump commit (riding the same
-    // `git add` as the Cargo.toml / version_files edits) when `changelog:` is
-    // configured and not skipped — `tag` is what release CI runs, so without
-    // this the changelogs rot between releases even though `bump` refreshes them.
-    let changelog_enabled = resolve_changelog_enabled(Some(&loaded_config), opts.changelog);
-
     // Reject an incoherent flat-aggregate config (members sharing one tag prefix
     // but disagreeing on `[package].version`) before any work, identically to
     // `changelog` and `bump`.
@@ -158,7 +152,10 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         })?;
         cfg.tag_prefix = info.tag_prefix;
         crate_path = Some(info.path);
-        version_sync_enabled = info.version_sync;
+        // Where crates tag separately, the bare per-crate loop rewrites every
+        // crate it cuts whatever `version_sync` says, and `tag --crate` cuts
+        // the same commit for that crate.
+        version_sync_enabled = info.version_sync || matches!(repo_shape, RepoShape::PerCrate(_));
         crate_version_files = info.version_files;
     }
 
@@ -270,6 +267,12 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         "tag",
         Verbosity::from_flags(opts.quiet, effective_verbose, opts.debug),
     );
+
+    // Refresh CHANGELOG.md into the version-bump commit (riding the same
+    // `git add` as the Cargo.toml / version_files edits) when `changelog:` is
+    // configured and not skipped — `tag` is what release CI runs, so without
+    // this the changelogs rot between releases even though `bump` refreshes them.
+    let changelog_enabled = resolve_changelog_enabled(Some(&loaded_config), opts.changelog, &log);
 
     // Previous-tag resolution must reflect the REMOTE's tags. The local
     // clone can be stale: a tag deleted on the remote for a re-cut can survive locally
@@ -679,14 +682,11 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     // they never drift on which manifest they consult.
     let cargo_current_ver: Option<String> = if let Some(ws) = workspace_info {
         ws.workspace_package_version.clone()
+    } else if let Some(path) = crate_path.as_deref() {
+        crate_manifest_version(&workspace_root_path, path)
+            .or_else(|| loaded_workspace.as_ref()?.workspace_package_version.clone())
     } else {
-        crate_path
-            .as_deref()
-            .and_then(|path| crate_manifest_version(&workspace_root_path, path))
-            .or_else(|| {
-                crate_path.as_ref()?;
-                loaded_workspace.as_ref()?.workspace_package_version.clone()
-            })
+        repo_level_manifest_version(&workspace_root_path, &loaded_config)
     };
 
     // When a crate path is set, only commits that touched that directory count.
@@ -755,7 +755,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     // the version (a manual bump, or a re-run after a push that failed).
     let head_moves = (workspace_info.is_some()
         || (crate_path.is_some() && version_sync_enabled)
-        || (crate_path.is_none() && !crate_version_files.is_empty()))
+        || (crate_path.is_none() && (!crate_version_files.is_empty() || changelog_enabled)))
         && cargo_current_ver.as_deref() != Some(new_version.as_str());
     super::family_ahead::refuse_an_unpushed_tag(
         &workspace_root_path,
@@ -864,7 +864,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     {
         log.warn(&warning);
     } else if crate_path.is_none()
-        && !crate_version_files.is_empty()
+        && (!crate_version_files.is_empty() || changelog_enabled)
         && let Some(manifest_dir) = repo_level_manifest_dir(&loaded_config)
     {
         bump_repo_level(
@@ -874,7 +874,10 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
                 files: &crate_version_files,
                 old_tag: old_tag_str,
                 new_version: &new_version,
+                new_tag: &new_tag,
                 project_name: &loaded_config.project_name,
+                config: &loaded_config,
+                changelog_enabled,
                 dry_run: opts.dry_run,
                 skip_ci_suffix: skip_ci_suffix(cfg.skip_ci_on_bump),
             },
@@ -911,7 +914,11 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
         ));
     }
 
+    // A first tag is `initial_version` (or the manifest's version), never the
+    // bump applied to anything, so the bump level would misname it.
+    let first_tag = old_tag_str.is_empty() && matches!(version_flag, VersionFlag::Unset);
     let part_str = match bump {
+        _ if first_tag => "initial",
         BumpKind::Major => "major",
         BumpKind::Minor => "minor",
         BumpKind::Patch => "patch",

@@ -47,8 +47,9 @@ crates:
 
 ## `--split` and `--merge`
 
-When using split/merge CI (building on multiple machines), each split job writes to its own dist directory. The merge job reads `context.json` files from all dist subdirectories. If you override `dist`, pass the same value via `--dist` to the merge command:
+When using split/merge CI (building on multiple machines), each split job writes to its own dist directory. The merge job reads `context.json` files from all dist subdirectories. `anodizer release --merge` reads them under the `dist` the config names, so a merge run with the same config needs nothing more. To merge split output gathered under another directory, name it with `--dist` on `continue --merge`:
 
 ```bash
-anodizer release --merge --dist ./my-custom-dist
+anodizer release --merge
+anodizer continue --merge --dist ./my-custom-dist
 ```

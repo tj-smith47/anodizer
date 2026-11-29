@@ -28,7 +28,7 @@ The shape comes from where each crate's version is written. A non-empty `workspa
 | `anodizer tag` | Cargo.toml shape + `.anodizer.yaml` | bump commit + per-crate tags; step outputs `crates` (JSON array) and `versions` (JSON object: crate→version) |
 | `anodizer release` | tags at HEAD (or preserved-dist subdirs) | topo-ordered publish across all tagged crates |
 | `anodizer release --crate X` | explicit override | single-crate publish |
-| `anodizer release --preserve-dist` | — | hermetic dist tree; per-crate subdir when `--crate` is also set |
+| `anodizer check determinism --preserve-dist <dir>` | — | hermetic dist tree; per-crate subdir when `--crate` is also set |
 | `anodizer release --publish-only` | preserved-dist `context.json` (flat or per-crate subdirs) | consume existing dist, publish in topo order |
 
 `anodizer tag` detects which crates have changed since their last tag, bumps versions, and creates per-crate tags in one commit — locally by default. Pass `--push` (as every recipe below does) to advance the branch and push the tags atomically so the release job can see them. The `crates` step output (a JSON array of crate names) lets downstream jobs skip entirely when nothing changed and drive matrix entries when something did.

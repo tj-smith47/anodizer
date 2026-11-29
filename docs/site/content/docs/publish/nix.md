@@ -137,7 +137,7 @@ crates:
 ## Common gotchas
 
 - **Linux/macOS only**: only Linux and Darwin artifacts are included. Windows artifacts are ignored.
-- **License identifier**: `license` accepts either a `lib.licenses` attribute (`mit`, `asl20`) or an SPDX id (`MIT`, `Apache-2.0`) — anodizer maps the SPDX form to the nix attribute. Omit it and it derives from your `Cargo.toml` SPDX `license`. A compound SPDX expression (`MIT OR Apache-2.0`) has no single nix attribute, so it must be set explicitly to one `lib.licenses` attribute. Run `anodizer check` to validate before releasing.
+- **License identifier**: `license` accepts either a `lib.licenses` attribute (`mit`, `asl20`) or an SPDX id (`MIT`, `Apache-2.0`) — anodizer maps the SPDX form to the nix attribute. Omit it and it derives from your `Cargo.toml` SPDX `license`. A compound SPDX expression (`MIT OR Apache-2.0`) has no single nix attribute, so it must be set explicitly to one `lib.licenses` attribute. Run `anodizer check config` to validate before releasing.
 - **SHA256 format**: checksums are automatically converted from hex to Nix SRI format (`sha256-<base64>`). Do not manually convert.
 - **`formatter`**: if `alejandra` or `nixfmt` is set but not on `PATH`, the derivation is written without formatting (no error). Ensure the formatter is available in CI.
 
@@ -398,7 +398,7 @@ Omit `license` entirely and it derives from your `Cargo.toml`
 cannot be auto-mapped — set `nix.license` to one explicit attribute in that
 case.
 
-Run `anodizer check` to validate the resolved license identifier before
+Run `anodizer check config` to validate the resolved license identifier before
 releasing.
 
 ## Prerelease skipping

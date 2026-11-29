@@ -3,7 +3,8 @@
 //! the conventional commits, `default_bump` and the pre-1.0 demotion. Each
 //! layer is run through `tag --dry-run` and `bump --dry-run --output json`
 //! on one repository, in a single crate, a lockstep workspace, crates tagged
-//! on their own cadence and `workspaces:` groups, and the two must agree.
+//! on their own cadence, `workspaces:` groups and a repository whose config
+//! has no `crates:` block, and the two must agree.
 #![cfg_attr(
     test,
     allow(
@@ -17,7 +18,7 @@ use std::path::Path;
 use std::process::Command;
 use tempfile::TempDir;
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(dir: &Path, args: &[&str]) -> String {
     let out = anodizer_core::test_helpers::output_with_spawn_retry(
         || {
             let mut cmd = Command::new("git");
@@ -36,13 +37,14 @@ fn git(dir: &Path, args: &[&str]) {
         "git {args:?}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-const MODES: [&str; 4] = ["single", "lockstep", "per-crate", "workspaces"];
+const MODES: [&str; 5] = ["single", "lockstep", "per-crate", "workspaces", "no-crates"];
 
 fn crates_of(mode: &str) -> &'static [(&'static str, &'static str)] {
     match mode {
-        "single" => &[("app", "v")],
+        "single" | "no-crates" => &[("app", "v")],
         "lockstep" => &[("core", "v"), ("app", "v")],
         _ => &[("core", "core-v"), ("app", "app-v")],
     }
@@ -51,6 +53,9 @@ fn crates_of(mode: &str) -> &'static [(&'static str, &'static str)] {
 /// A repository in `mode` whose crates carry `version`, tagged at the first
 /// commit when `tagged`, with `tag_section` appended to the config.
 fn repo(mode: &str, version: &str, tagged: bool, tag_section: &str) -> TempDir {
+    if mode == "no-crates" {
+        return no_crates_repo(version, tagged, tag_section);
+    }
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path();
     let crates = crates_of(mode);
@@ -114,10 +119,46 @@ fn repo(mode: &str, version: &str, tagged: bool, tag_section: &str) -> TempDir {
     tmp
 }
 
+/// A package at the repository top and a config with no `crates:` block,
+/// so the tag family is `tag.tag_prefix` (`v`) and the version is the root
+/// package's.
+fn no_crates_repo(version: &str, tagged: bool, tag_section: &str) -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        format!("[package]\nname = \"app\"\nversion = \"{version}\"\nedition = \"2021\"\n\n[workspace]\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(
+        dir.join(".anodizer.yaml"),
+        format!("version: 2\nproject_name: proj\n{tag_section}"),
+    )
+    .unwrap();
+    git(dir, &["init", "-q", "-b", "master"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "initial"]);
+    if tagged {
+        git(dir, &["tag", &format!("v{version}")]);
+    }
+    tmp
+}
+
+/// The source file of crate `name` in `mode`.
+fn source_of(mode: &str, name: &str) -> String {
+    if mode == "no-crates" {
+        "src/main.rs".to_string()
+    } else {
+        format!("{name}/src/main.rs")
+    }
+}
+
 /// A commit touching every crate.
 fn commit(dir: &Path, mode: &str, subject: &str) {
     for (name, _) in crates_of(mode) {
-        let file = dir.join(format!("{name}/src/main.rs"));
+        let file = dir.join(source_of(mode, name));
         let mut text = std::fs::read_to_string(&file).unwrap();
         text.push_str(&format!("// {subject}\n"));
         std::fs::write(&file, text).unwrap();
@@ -198,7 +239,7 @@ struct BumpRow {
 /// Each crate's row of `bump --dry-run --output json`.
 fn bump_plan(dir: &Path, mode: &str, extra: &[&str]) -> BTreeMap<String, BumpRow> {
     let mut args = vec!["bump", "--dry-run", "--output", "json"];
-    if mode != "single" {
+    if !matches!(mode, "single" | "no-crates") {
         args.push("--workspace");
     }
     args.extend_from_slice(extra);
@@ -356,8 +397,9 @@ fn prev(mode: &str, name: &str) -> String {
 }
 
 /// The reviewer's case: a `fix:` in the crates, then the none token on a
-/// commit touching only `.github/ci.yml`. A lockstep workspace reads the
-/// whole repository and sees the veto; a single crate at a path and a crate
+/// commit touching only `.github/ci.yml`. A lockstep workspace and a
+/// package with no `crates:` block read the whole repository and see the
+/// veto; a single crate at a path and a crate
 /// tagged on its own cadence count only their own directory and release the
 /// patch. bump reads the same windows.
 #[test]
@@ -367,36 +409,50 @@ fn a_none_token_outside_the_crates_is_read_through_the_same_window_in_every_conf
         commit(tmp.path(), mode, "fix: a");
         commit_outside(tmp.path(), "ci: pin the runner image #none");
         let expected = match mode {
-            "lockstep" => None,
+            "lockstep" | "no-crates" => None,
             _ => Some("0.1.1"),
         };
         agree(tmp.path(), mode, &[], expected, "veto outside the crates");
     }
 }
 
-/// An untagged crate at 1.2.0 with a breaking change previews 2.0.0 under
-/// the pre-1.0 demotion: the demotion reads the version the bump applies
-/// to, never a missing tag as 0.x. tag cuts the manifest version as the
-/// first tag, version_sync on or off.
+/// An untagged crate at 1.2.0 with a breaking change: tag cuts the manifest
+/// version as the first tag and prints `part=initial`, and bump previews the
+/// same version at level `initial`, naming the first-tag rule.
 #[test]
 fn an_untagged_crate_at_one_point_x_is_not_demoted_in_every_config_mode() {
     for mode in MODES {
         let tmp = repo(mode, "1.2.0", false, "tag:\n  bump_minor_pre_major: true\n");
         commit(tmp.path(), mode, "feat!: drop the old flag");
-        let bump = bump_plan(tmp.path(), mode, &[]);
-        for (name, _) in crates_of(mode) {
-            let row = &bump[*name];
-            assert_eq!(row.level, "major", "[{mode}] {name}: {}", row.reason);
-            assert_eq!(row.next.as_deref(), Some("2.0.0"), "[{mode}] {name}");
-        }
-        let tag = tag_plan(tmp.path(), mode, &[]);
-        for (name, _) in crates_of(mode) {
-            assert_eq!(
-                tag[*name].as_deref(),
-                Some("1.2.0"),
-                "[{mode}] the first tag of {name} is its manifest version"
+        let rows = agree(tmp.path(), mode, &[], Some("1.2.0"), "first tag");
+        for (name, row) in &rows {
+            assert_eq!(row.level, "initial", "[{mode}] {name}: {}", row.reason);
+            assert!(
+                row.reason.starts_with(
+                    "no tag yet, so the first tag is 1.2.0 (the Cargo.toml version, ahead of initial_version); "
+                ),
+                "[{mode}] {name}: {}",
+                row.reason
             );
         }
+        let stdout =
+            String::from_utf8_lossy(&run(tmp.path(), &["tag", "--dry-run"]).stdout).to_string();
+        if !stdout.contains("anodizer-output versions=") {
+            assert!(
+                stdout.lines().any(|l| l == "part=initial"),
+                "[{mode}]:\n{stdout}"
+            );
+        }
+    }
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/auto-tagging.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for quoted in [
+        "`part=initial`",
+        "with a Reason that starts `no tag yet, so the first tag is 1.2.0 (the Cargo.toml version, ahead of initial_version)`",
+    ] {
+        assert!(page.contains(quoted), "auto-tagging.md lost: {quoted}");
     }
 }
 
@@ -423,7 +479,7 @@ fn an_empty_release_commit_is_read_through_the_same_window_in_every_config_mode(
             ],
         );
         let expected = match mode {
-            "single" | "lockstep" => Some("0.2.0"),
+            "single" | "lockstep" | "no-crates" => Some("0.2.0"),
             _ => None,
         };
         agree(tmp.path(), mode, &[], expected, "empty release commit");
@@ -452,4 +508,206 @@ fn root_crate_repo() -> TempDir {
     git(dir, &["commit", "-q", "-m", "initial"]);
     git(dir, &["tag", "v0.1.0"]);
     tmp
+}
+
+/// Two crates at 0.1.0 releasing under one tag family, `g-v`, tagged
+/// `g-v0.1.0`: a `workspaces:` group, or two `crates:` entries sharing the
+/// family.
+fn group_repo(shape: &str) -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let mut yaml = String::from("version: 2\nproject_name: proj\n");
+    let indent = if shape == "workspaces" {
+        yaml.push_str("workspaces:\n  - name: g\n    crates:\n");
+        "      "
+    } else {
+        yaml.push_str("crates:\n");
+        "  "
+    };
+    for name in ["core", "app"] {
+        std::fs::create_dir_all(dir.join(format!("{name}/src"))).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}/Cargo.toml")),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(format!("{name}/src/main.rs")), "fn main() {}\n").unwrap();
+        yaml.push_str(&format!(
+            "{indent}- name: {name}\n{indent}  path: {name}\n{indent}  tag_template: \"g-v{{{{ Version }}}}\"\n"
+        ));
+    }
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"core\", \"app\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
+    git(dir, &["init", "-q", "-b", "master"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "initial"]);
+    git(dir, &["tag", "g-v0.1.0"]);
+    tmp
+}
+
+/// A commit that touches both crates of a group is one commit of the
+/// group's window: bump's Reason and tag's skip line each count it once and
+/// name it once.
+#[test]
+fn a_commit_touching_two_crates_of_one_group_is_counted_once() {
+    for shape in ["workspaces", "per-crate"] {
+        let tmp = group_repo(shape);
+        let dir = tmp.path();
+        commit(dir, shape, "fix: touch both");
+        let rows = bump_plan(dir, shape, &[]);
+        for (name, row) in &rows {
+            assert_eq!(row.next.as_deref(), Some("0.1.1"), "[{shape}] {name}");
+            assert!(
+                row.reason
+                    .starts_with("1 fix/perf/revert commit since g-v0.1.0"),
+                "[{shape}] {name}: {}",
+                row.reason
+            );
+        }
+        commit(dir, shape, "ci: hold the release #none");
+        let out = run(dir, &["tag", "--dry-run"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(
+                "which holds back the patch release 1 commit since g-v0.1.0 asks for (\"fix: touch both\")"
+            ),
+            "[{shape}]:\n{stderr}"
+        );
+    }
+}
+
+/// A config in a subdirectory of the repository reads only the commits
+/// that touch that subdirectory, whether its package is listed with
+/// `path: .` or the config has no `crates:` block: an empty release commit
+/// and a commit outside it ask for nothing, and a commit inside it does.
+#[test]
+fn a_config_below_the_repository_top_reads_only_its_own_directory() {
+    for crates in [
+        "crates:\n  - name: app\n    path: .\n    tag_template: \"v{{ Version }}\"\n",
+        "",
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let top = tmp.path();
+        let dir = top.join("sub");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(
+            dir.join(".anodizer.yaml"),
+            format!("version: 2\nproject_name: proj\n{crates}"),
+        )
+        .unwrap();
+        git(top, &["init", "-q", "-b", "master"]);
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "-q", "-m", "initial"]);
+        git(top, &["tag", "v0.1.0"]);
+        git(
+            top,
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "chore: release #minor",
+            ],
+        );
+        commit_outside(top, "feat: outside the project #minor");
+        let mode = if crates.is_empty() {
+            "no-crates"
+        } else {
+            "single"
+        };
+        agree(&dir, mode, &[], None, "below the repository top");
+        std::fs::write(dir.join("src/main.rs"), "fn main() { }\n").unwrap();
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "-q", "-m", "fix: inside the project"]);
+        agree(&dir, mode, &[], Some("0.1.1"), "below the repository top");
+    }
+}
+
+/// `--changelog` over a config with no `changelog:` block, or one with
+/// `skip: true`, warns once in `tag` and `bump --commit`, dry run or not;
+/// with a block, the bump commit carries the changelog in every config mode,
+/// a config with no `crates:` block included.
+#[test]
+fn the_changelog_flag_writes_the_changelog_or_says_why_not_in_every_config_mode() {
+    const WITHOUT_BLOCK: &str = "--changelog renders no changelog: the config has no changelog: block; add one to write CHANGELOG.md in the bump commit";
+    const SKIPPED: &str = "--changelog renders no changelog: changelog.skip is true; remove it to write CHANGELOG.md in the bump commit";
+    let sync = "    version_sync:\n      enabled: true\n";
+    for mode in MODES {
+        for (section, warning) in [
+            ("", Some(WITHOUT_BLOCK)),
+            ("changelog:\n  skip: true\n", Some(SKIPPED)),
+            ("changelog: {}\n", None),
+        ] {
+            let label = format!("[{mode}] {section:?}");
+            let tmp = repo(mode, "0.1.0", true, section);
+            let dir = tmp.path();
+            if mode == "single" {
+                let path = dir.join(".anodizer.yaml");
+                let yaml = std::fs::read_to_string(&path).unwrap().replace(
+                    "tag_template: \"v{{ Version }}\"\n",
+                    &format!("tag_template: \"v{{{{ Version }}}}\"\n{sync}"),
+                );
+                std::fs::write(&path, yaml).unwrap();
+                git(dir, &["commit", "-q", "-am", "chore: sync the version"]);
+            }
+            commit(dir, mode, "fix: a");
+            let mut bump = vec!["bump", "--commit", "--changelog", "--dry-run"];
+            if !matches!(mode, "single" | "no-crates") {
+                bump.push("--workspace");
+            }
+            for args in [
+                vec!["tag", "--changelog", "--dry-run"],
+                bump,
+                vec!["tag", "--changelog"],
+            ] {
+                let stderr = String::from_utf8_lossy(&run(dir, &args).stderr).to_string();
+                let shown = [WITHOUT_BLOCK, SKIPPED]
+                    .iter()
+                    .map(|w| stderr.matches(w).count())
+                    .sum::<usize>();
+                match warning {
+                    Some(w) => assert!(
+                        stderr.matches(w).count() == 1 && shown == 1,
+                        "{label} {args:?}: one warning expected:\n{stderr}"
+                    ),
+                    None => assert_eq!(shown, 0, "{label} {args:?}:\n{stderr}"),
+                }
+            }
+            let files = git(dir, &["show", "--name-only", "--format=", "HEAD"]);
+            assert_eq!(
+                files.lines().any(|f| f == "CHANGELOG.md"),
+                warning.is_none(),
+                "{label}: the bump commit's files:\n{files}"
+            );
+            for file in files.lines().filter(|f| f.ends_with("CHANGELOG.md")) {
+                let text = std::fs::read_to_string(dir.join(file)).unwrap();
+                let lines: Vec<&str> = text.lines().collect();
+                let headings: Vec<usize> = (0..lines.len())
+                    .filter(|&i| lines[i].starts_with("## [") && lines[i].contains("] - "))
+                    .collect();
+                assert!(
+                    !headings.is_empty(),
+                    "{label}: no release heading in {file}:\n{text}"
+                );
+                for i in headings {
+                    assert_eq!(
+                        lines.get(i + 1).copied(),
+                        Some(""),
+                        "{label}: {file} has no blank line after {}:\n{text}",
+                        lines[i]
+                    );
+                }
+            }
+        }
+    }
 }

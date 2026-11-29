@@ -21,12 +21,16 @@ pub enum BumpLevel {
     Patch,
     Explicit,
     Release,
+    /// A family's first tag: `initial_version`, or a manifest version ahead
+    /// of it, as `tag` cuts it.
+    Initial,
     Skip,
 }
 
 impl BumpLevel {
     fn label(self) -> &'static str {
         match self {
+            BumpLevel::Initial => "initial",
             BumpLevel::Major => "major",
             BumpLevel::Minor => "minor",
             BumpLevel::Patch => "patch",
@@ -206,6 +210,35 @@ pub fn build_plan(
                 let inferred = inference::infer_for_crate(unit);
                 match inferred.level {
                     BumpLevel::Skip => (BumpLevel::Skip, current.clone(), inferred.reason),
+                    // With no tag in its family, `tag` cuts the first tag
+                    // whatever level the window asks for.
+                    _ if unit.prev_tag.is_none() => {
+                        let (first, from_manifest) = crate::commands::tag::first_tag_version(
+                            &unit.cfg,
+                            unit.manifest.as_deref(),
+                        );
+                        let next = Version::parse(&first)
+                            .with_context(|| {
+                                format!(
+                                    "crate '{}' would get un-parseable first tag version '{first}'",
+                                    m.name
+                                )
+                            })
+                            .map_err(anodizer_core::error_class::deterministic)?;
+                        let source = if from_manifest {
+                            "the Cargo.toml version, ahead of initial_version"
+                        } else {
+                            "initial_version"
+                        };
+                        (
+                            BumpLevel::Initial,
+                            with_pre(next, opts.pre.as_deref()),
+                            format!(
+                                "no tag yet, so the first tag is {first} ({source}); {}",
+                                inferred.reason
+                            ),
+                        )
+                    }
                     other => (
                         other,
                         apply_level(&current, other, opts.pre.as_deref()),
@@ -298,7 +331,7 @@ fn apply_level(cur: &Version, level: BumpLevel, pre: Option<&str>) -> Version {
         BumpLevel::Patch => {
             next.patch += 1;
         }
-        BumpLevel::Explicit | BumpLevel::Release | BumpLevel::Skip => {}
+        BumpLevel::Explicit | BumpLevel::Release | BumpLevel::Initial | BumpLevel::Skip => {}
     }
     with_pre(next, pre)
 }

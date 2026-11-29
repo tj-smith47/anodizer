@@ -50,14 +50,13 @@ pub(crate) struct MultitrackPromoteArgs<'a> {
     pub(crate) base: Option<&'a str>,
 }
 
-/// Build the promoted dated section block: `## [<tag>] - <date>` followed by the
-/// section `body` lines and a trailing blank. The body opens with its own
-/// `### <GroupTitle>` (or a bare bullet) directly under the heading — no blank
-/// line between — matching the Keep-a-Changelog shape of existing released
-/// sections.
+/// Build the promoted dated section block: `## [<tag>] - <date>`, a blank line,
+/// the section `body` lines and a trailing blank, the same heading shape the
+/// single-crate and lockstep changelogs write.
 pub(crate) fn build_promoted_section(tag: &str, body: &str) -> Result<Vec<String>> {
-    let mut promoted: Vec<String> = Vec::with_capacity(body.lines().count() + 2);
+    let mut promoted: Vec<String> = Vec::with_capacity(body.lines().count() + 3);
     promoted.push(format!("## [{}] - {}", tag, today_yyyy_mm_dd()?));
+    promoted.push(String::new());
     promoted.extend(body.lines().map(|s| s.to_string()));
     promoted.push(String::new());
     Ok(promoted)

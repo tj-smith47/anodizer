@@ -947,11 +947,11 @@ fn every_pre_write_refusal_of_tag_and_bump_exits_2_in_every_config_mode() {
     }
 }
 
-/// A crate tagged on its own (a single crate, or `tag --crate`) with
-/// `version_sync` off makes no bump commit, so `tag` leaves its enrolled
-/// version file and its changelog as they are and says so, naming them and
-/// the setting that rewrites them, in the dry run and the real run. A
-/// lockstep repository and a bare `tag` of per-crate tags rewrite the file
+/// A single crate with `version_sync` off makes no bump commit, so `tag`
+/// leaves its enrolled version file and its changelog as they are and says
+/// so, naming them and the setting that rewrites them, in the dry run and the
+/// real run. A lockstep repository, and per-crate tags and `workspaces:`
+/// whether the run is a bare `tag` or `tag --crate`, rewrite the file
 /// whatever `version_sync` says, and print no such warning.
 #[test]
 fn a_single_crate_without_version_sync_says_it_leaves_its_version_files_in_every_config_mode() {
@@ -963,9 +963,9 @@ fn a_single_crate_without_version_sync_says_it_leaves_its_version_files_in_every
     let cases: [(&str, bool, Option<&str>); 6] = [
         ("single crate", false, Some("n")),
         ("lockstep", false, None),
-        ("per-crate", true, Some("b")),
+        ("per-crate", true, None),
         ("per-crate", false, None),
-        ("workspaces", true, Some("b")),
+        ("workspaces", true, None),
         ("workspaces", false, None),
     ];
     for (mode, by_crate, warned) in cases {
@@ -1008,7 +1008,7 @@ fn a_single_crate_without_version_sync_says_it_leaves_its_version_files_in_every
         let install = std::fs::read_to_string(proj.join("docs/install.md")).unwrap();
         if let Some(owner) = warned {
             let warning = format!(
-                "Warning version_sync is off for '{owner}', so the tag leaves docs/install.md, the changelog as they are and makes no bump commit; set version_sync.enabled: true on the crate to rewrite them in the bump commit"
+                "Warning version_sync is off for '{owner}', so the tag leaves docs/install.md and the changelog as they are and makes no bump commit; set version_sync.enabled: true on the crate to rewrite them in the bump commit"
             );
             for text in [&dry_out, &out] {
                 assert!(
@@ -1029,10 +1029,9 @@ fn a_single_crate_without_version_sync_says_it_leaves_its_version_files_in_every
                 "{label}: the page quotes {quoted}"
             );
             assert_eq!(install, "install 1.0.0\n", "{label}");
-            let tag = if owner == "n" { "v1.1.0" } else { "b-v1.1.0" };
             assert_eq!(
                 git_out(&repo, &["tag", "--points-at", "HEAD"]),
-                tag,
+                "v1.1.0",
                 "{label}"
             );
         } else {
@@ -1042,7 +1041,18 @@ fn a_single_crate_without_version_sync_says_it_leaves_its_version_files_in_every
             assert_eq!(install, "install 1.1.0\n", "{label}: {out}");
         }
     }
+    for page in ["advanced/auto-tagging.md", "advanced/monorepo.md"] {
+        let text = anodizer_core::test_helpers::docs_pages::read_docs_page(page)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains(VERSION_SYNC_RULE), "{page} states the rule");
+    }
 }
+
+/// The rule the cases above hold, stated the same on the auto-tagging and
+/// monorepo pages.
+const VERSION_SYNC_RULE: &str = "`version_sync` decides whether a bump commit is made only for a single crate. A lockstep workspace, and a repository whose crates tag separately (per-crate tags or `workspaces:`), make the bump commit whatever `version_sync` says, a bare `tag` and `tag --crate <name>` alike.";
 
 /// The manifest each config mode's writeback rewrites, as the refusal names
 /// it from the project directory.

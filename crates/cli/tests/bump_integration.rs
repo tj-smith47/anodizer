@@ -645,9 +645,10 @@ fn infer_picks_per_crate_level_from_commits() {
 /// A crate living AT the workspace root strips to an empty relative path;
 /// git rejects an empty pathspec, and the swallowed failure made
 /// `bump --dry-run` preview Skip ("no commits touching this crate") on
-/// every single-crate-at-root repo.
+/// every single-crate-at-root repo. With no tag yet the preview is the
+/// first tag, and its reason still counts the commit at the root.
 #[test]
-fn infer_previews_minor_for_root_level_crate() {
+fn infer_reads_the_commits_of_a_root_level_crate() {
     let tmp = TempDir::new().unwrap();
     single_crate_workspace(tmp.path());
     git_init(tmp.path());
@@ -672,8 +673,15 @@ fn infer_previews_minor_for_root_level_crate() {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
     let row = &v.as_array().unwrap()[0];
     assert_eq!(row["crate"], "demo");
-    assert_eq!(row["level"], "minor", "feat commit must preview minor: {v}");
-    assert_eq!(row["next"], "0.2.0");
+    assert_eq!(
+        row["level"], "initial",
+        "an untagged crate previews its first tag: {v}"
+    );
+    assert_eq!(row["next"], "0.1.0");
+    assert!(
+        row["reason"].as_str().unwrap().ends_with("; 1 feat commit"),
+        "the feat commit at the root is counted: {v}"
+    );
 }
 
 /// bump's discovery falls back to Cargo.toml defaults like release/tag do —
