@@ -400,9 +400,7 @@ fn list_remote_tags_limited(
     limit: std::time::Duration,
 ) -> Result<Vec<(String, String)>> {
     let args = ["ls-remote", "--tags", remote];
-    let ssh = crate::run::ToolLimit::bounds_a_terminal_prompt()
-        .then(|| batch_mode_ssh_command(cwd))
-        .flatten();
+    let ssh = unattended_ssh_command(cwd);
     let envs: Vec<(&str, &str)> = ssh
         .as_deref()
         .map(|cmd| vec![("GIT_SSH_COMMAND", cmd)])
@@ -434,6 +432,15 @@ fn list_remote_tags_limited(
         }
     }
     Ok(tags)
+}
+
+/// The `GIT_SSH_COMMAND` a remote read hands git off a terminal anodizer
+/// holds ([`batch_mode_ssh_command`]), `None` at a terminal, where a prompt
+/// can be answered, or when the ssh git would run is not OpenSSH.
+pub(super) fn unattended_ssh_command(cwd: &Path) -> Option<String> {
+    crate::run::ToolLimit::bounds_a_terminal_prompt()
+        .then(|| batch_mode_ssh_command(cwd))
+        .flatten()
 }
 
 /// The ssh command git would run, with `-o BatchMode=yes` added:

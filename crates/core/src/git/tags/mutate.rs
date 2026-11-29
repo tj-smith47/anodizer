@@ -163,17 +163,106 @@ pub fn holds_commit_in(cwd: &Path, sha: &str) -> bool {
     git_output_in(cwd, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_ok()
 }
 
-/// Fetch the one tag `tag` from `remote` into this clone, as the remote
-/// holds it (an annotated tag stays annotated), and nothing else.
-pub fn fetch_tag_in(cwd: &Path, remote: &str, tag: &str) -> Result<()> {
-    let refspec = format!("refs/tags/{tag}:refs/tags/{tag}");
-    crate::git::git_output_limited_in(
-        cwd,
-        &["fetch", "--no-tags", remote, &refspec],
-        crate::git::GIT_REMOTE_READ_TIMEOUT,
-        &[],
-    )?;
-    Ok(())
+/// A tag the remote's listing names and this clone has no ref for, whose
+/// commit the clone holds.
+#[derive(Clone)]
+struct ListedTag {
+    remote: String,
+    commit: String,
+}
+
+/// The tags [`read_listed_tag_in`] recorded, by repository and tag name.
+type ListedTags = std::collections::HashMap<(std::path::PathBuf, String), ListedTag>;
+
+static LISTED_TAGS: std::sync::LazyLock<std::sync::Mutex<ListedTags>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn listed_key(cwd: &Path, tag: &str) -> (std::path::PathBuf, String) {
+    let root = crate::path_util::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    (root, tag.to_string())
+}
+
+/// Read `tag`, which `remote` lists at `commit` and this clone holds no ref
+/// for, as a tag of the repository at `cwd` without creating its ref: every
+/// range reader names `commit` for it ([`tag_rev_in`]), so a dry run reads
+/// the window from it and writes nothing.
+pub fn read_listed_tag_in(cwd: &Path, remote: &str, tag: &str, commit: &str) {
+    let listed = ListedTag {
+        remote: remote.to_string(),
+        commit: commit.to_string(),
+    };
+    LISTED_TAGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(listed_key(cwd, tag), listed);
+}
+
+/// The revision git reads for `rev` in the repository at `cwd`: the commit
+/// of a tag [`read_listed_tag_in`] recorded, else `rev` as given.
+pub fn tag_rev_in(cwd: &Path, rev: &str) -> String {
+    LISTED_TAGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&listed_key(cwd, rev))
+        .map_or_else(|| rev.to_string(), |listed| listed.commit.clone())
+}
+
+/// Fetch every tag [`read_listed_tag_in`] recorded whose ref this clone
+/// still lacks, one `git fetch` per repository and remote, each tag as the
+/// remote holds it (an annotated tag stays annotated) and nothing else.
+/// The fetch reads the remote as its listing does: ssh in batch mode off a
+/// terminal, no credential prompt, under `GIT_REMOTE_READ_TIMEOUT`. Returns
+/// one line per fetch that failed, naming its tags.
+pub fn fetch_listed_tags() -> Vec<String> {
+    let listed: Vec<_> = LISTED_TAGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|((root, tag), l)| (root.clone(), l.remote.clone(), tag.clone()))
+        .collect();
+    let mut fetches: std::collections::BTreeMap<_, Vec<String>> = Default::default();
+    for (root, remote, tag) in listed {
+        let has_ref = git_output_in(
+            &root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/tags/{tag}"),
+            ],
+        )
+        .is_ok_and(|sha| !sha.is_empty());
+        if !has_ref {
+            fetches.entry((root, remote)).or_default().push(tag);
+        }
+    }
+    let mut failures = Vec::new();
+    for ((root, remote), mut tags) in fetches {
+        tags.sort();
+        let refspecs: Vec<String> = tags
+            .iter()
+            .map(|t| format!("refs/tags/{t}:refs/tags/{t}"))
+            .collect();
+        let mut args = vec!["fetch", "--no-tags", remote.as_str()];
+        args.extend(refspecs.iter().map(String::as_str));
+        let ssh = super::discover::unattended_ssh_command(&root);
+        let envs: Vec<(&str, &str)> = ssh
+            .as_deref()
+            .map(|cmd| vec![("GIT_SSH_COMMAND", cmd)])
+            .unwrap_or_default();
+        if let Err(e) = crate::git::git_output_limited_in(
+            &root,
+            &args,
+            crate::git::GIT_REMOTE_READ_TIMEOUT,
+            &envs,
+        ) {
+            failures.push(format!(
+                "could not fetch {} from the remote '{remote}': {e:#}",
+                tags.join(", ")
+            ));
+        }
+    }
+    failures
 }
 
 /// Delete a tag on `remote` (`git push <remote> :refs/tags/<tag>`), the

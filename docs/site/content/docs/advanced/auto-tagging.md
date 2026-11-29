@@ -406,12 +406,12 @@ tag:
 | `branch_history` | string | `last` | How many commits to scan: `last`, `full` |
 | `prerelease` | bool | `false` | Enable prerelease mode |
 | `prerelease_suffix` | string | `beta` | Prerelease suffix |
-| `force_without_changes` | bool | `false` | Tag even without new commits |
+| `force_without_changes` | bool | `false` | Tag even without new commits. Applies to every tagging unit: a single crate, the lockstep workspace, each crate or group of the per-crate loop, `tag --crate`, and the level `bump` infers |
 | `major_string_token` | string | `#major` | Custom major bump trigger |
 | `minor_string_token` | string | `#minor` | Custom minor bump trigger |
 | `patch_string_token` | string | `#patch` | Custom patch bump trigger |
 | `none_string_token` | string | `#none` | Custom skip trigger |
-| `git_api_tagging` | bool | `false` | Create the tag through the GitHub API instead of the git CLI when pushing. Not supported with per-crate auto-dispatch (its atomic branch+multi-tag push has no API equivalent) |
+| `git_api_tagging` | bool | `false` | Create the tag through the GitHub API instead of the git CLI when pushing. Not supported when crates tag on their own (per-crate tags or `workspaces:`), the bare `tag` and `tag --crate <name>` alike: both cut through the per-crate engine, whose atomic branch and multi-tag push has no API equivalent, and the run is refused |
 | `push` | bool | `false` | Also push the version-sync bump commit atomically with the tag (CLI `--push` / `--no-push` override) |
 | `sign` | bool | `false` | Create the version tag as a signed annotated tag (`git tag -s`) instead of unsigned (`git tag -a`). Key/method come from git config (`user.signingkey`, `gpg.format` — GPG or SSH). CLI `--sign` / `--no-sign` override. See below |
 | `skip_ci_on_bump` | bool | `false` | Append `[skip ci]` to the bump commit subject. Only safe with a `workflow_run`-triggered release (see below) |

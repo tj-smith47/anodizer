@@ -195,6 +195,7 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
     }
 
     crate::commands::tag::guard_the_writeback(&workspace_root, || write(&log))?;
+    crate::commands::tag::fetch_listed_tags(&log);
 
     log.status(&format!(
         "bumped {}",

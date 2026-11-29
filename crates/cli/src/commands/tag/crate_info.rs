@@ -58,25 +58,42 @@ pub(crate) fn tag_base_version(cfg: &ResolvedConfig, tag: &str) -> Result<git::S
 ///
 /// When the remote was listed, its names decide: a tag only this clone holds
 /// (withdrawn on the remote for a re-cut, or never pushed) does not count.
-/// A tag of the family only the remote holds is fetched first when this
-/// clone holds its commit ([`bring_in_remote_only_tags`]), so the commit
-/// window and the changelog read it as they read any other tag.
+/// A newer tag of the family only the remote holds is the previous tag when
+/// this clone holds its commit ([`remote_only_previous_tag`]): it is read
+/// at the commit the listing names ([`git::read_listed_tag_in`]), so the
+/// commit window and the changelog read it with no ref created, and a real
+/// `tag` or `bump` fetches it once at its end ([`fetch_listed_tags`]).
+///
+/// `Unheld::Name` reads a remote tag whose commit the clone lacks by its name
+/// alone, for a version label that reads no commit window (a branch outside
+/// `release_branches`); `Unheld::Refuse` stops the run on it.
 pub(crate) fn find_previous_tag(
     root: &Path,
     cfg: &ResolvedConfig,
     git_config: Option<&GitConfig>,
     remote: &git::RemoteTags,
+    unheld: Unheld,
 ) -> Result<Option<String>> {
     let skip_prereleases = git_config
         .and_then(|gc| gc.tag_sort.as_deref())
         .unwrap_or("-version:refname")
         == "smartsemver"
         && !cfg.prerelease;
-    bring_in_remote_only_tags(root, cfg, git_config, remote, skip_prereleases)?;
     let mut tags = match cfg.tag_context.as_str() {
         "branch" => git::get_branch_semver_tags_in(root, &cfg.tag_prefix, git_config, None)?,
         _ => git::get_all_semver_tags_in(root, &cfg.tag_prefix, git_config, None)?,
     };
+    if let Some(tag) = remote_only_previous_tag(
+        root,
+        cfg,
+        git_config,
+        remote,
+        &tags,
+        skip_prereleases,
+        unheld,
+    )? {
+        return Ok(Some(tag));
+    }
     if let Some(names) = remote.names() {
         tags.retain(|t| names.contains(t));
     }
@@ -98,26 +115,36 @@ pub(crate) fn find_previous_tag(
     Ok(tags.into_iter().next())
 }
 
-/// Fetch the remote's newest tag of `cfg`'s family when this clone lacks it
-/// and holds its commit. When the clone holds neither, the run stops: a bump
-/// from an older tag would plan a version the remote already holds, and a
-/// bump from no tag would read as a first release. A tag on another branch
-/// does not count under `tag_context: branch`, and its commit, not being
-/// behind HEAD, is no reason to stop.
-fn bring_in_remote_only_tags(
+/// What [`find_previous_tag`] makes of a remote tag whose commit this clone
+/// does not hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unheld {
+    /// Stop the run: a bump from an older tag would plan a version the remote
+    /// already holds, and a bump from no tag would read as a first release.
+    Refuse,
+    /// Take the tag by its name, for a label that reads no commit window.
+    Name,
+}
+
+/// The remote's newest tag of `cfg`'s family above every tag in `local`
+/// (the clone's candidates), when this clone holds no ref for it. A tag
+/// whose commit the clone holds is recorded at that commit and returned;
+/// one whose commit it lacks is handled as `unheld` says. Under
+/// `tag_context: branch` a tag whose commit is not behind HEAD sits on
+/// another branch and is skipped, and an unheld one is skipped too.
+fn remote_only_previous_tag(
     root: &Path,
     cfg: &ResolvedConfig,
     git_config: Option<&GitConfig>,
     remote: &git::RemoteTags,
+    local: &[String],
     skip_prereleases: bool,
-) -> Result<()> {
+    unheld: Unheld,
+) -> Result<Option<String>> {
     let Some(names) = remote.names() else {
-        return Ok(());
+        return Ok(None);
     };
-    let local: std::collections::HashSet<String> =
-        git::get_all_semver_tags_in(root, &cfg.tag_prefix, git_config, None)?
-            .into_iter()
-            .collect();
+    let branch = cfg.tag_context == "branch";
     let candidates = git::semver_tags_among(
         names.iter().map(String::as_str),
         &cfg.tag_prefix,
@@ -129,31 +156,45 @@ fn bring_in_remote_only_tags(
             continue;
         }
         if local.contains(&tag) {
-            return Ok(());
+            return Ok(None);
         }
         let Some((remote_name, commit)) = remote.commit_of(&tag) else {
             continue;
         };
         if git::holds_commit_in(root, commit) {
-            git::fetch_tag_in(root, remote_name, &tag).map_err(|e| {
-                refusal!("could not fetch tag {tag} from the remote '{remote_name}': {e:#}")
-            })?;
-            // Under `tag_context: branch` the fetched tag may sit on another
-            // branch, so the next one down is still a candidate.
-            if cfg.tag_context != "branch" {
-                return Ok(());
+            if branch
+                && !matches!(
+                    git::tag_position_in(root, commit)?,
+                    git::TagPosition::AtHead | git::TagPosition::AncestorOfHead
+                )
+            {
+                continue;
             }
+            git::read_listed_tag_in(root, remote_name, &tag, commit);
+            return Ok(Some(tag));
+        }
+        if branch {
             continue;
         }
-        if cfg.tag_context != "branch" {
-            refuse!(
-                "the remote '{remote_name}' holds tag {tag}, whose commit this clone has not \
-                 fetched, so the next version cannot be planned from it; fetch the tags \
-                 (git fetch --tags {remote_name}), then run again"
-            );
+        if unheld == Unheld::Name {
+            return Ok(Some(tag));
         }
+        refuse!(
+            "the remote '{remote_name}' holds tag {tag}, whose commit this clone has not \
+             fetched, so the next version cannot be planned from it; fetch the tags \
+             (git fetch --tags {remote_name}), then run again"
+        );
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Fetch the tags [`find_previous_tag`] read from the remote's listing, one
+/// fetch per remote, so the clone holds the tag a real run planned from. A
+/// fetch that fails warns: the run has already planned from the commit.
+pub(crate) fn fetch_listed_tags(log: &StageLogger) {
+    for failure in git::fetch_listed_tags() {
+        log.warn(&failure);
+    }
 }
 
 pub(crate) fn branch_matches(branch: &str, patterns: &[String]) -> bool {

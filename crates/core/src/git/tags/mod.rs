@@ -41,7 +41,8 @@ pub use family::{
 pub(crate) use family::{nightly_exclude_describe_args, per_crate_tag_family_template};
 pub use mutate::{
     AtomicPushSpec, create_and_push_tag_in, create_tag_local_only, delete_local_tag_in,
-    delete_remote_tag_in, fetch_tag_in, holds_commit_in, push_branch_and_tags_atomic_in,
+    delete_remote_tag_in, fetch_listed_tags, holds_commit_in, push_branch_and_tags_atomic_in,
+    read_listed_tag_in, tag_rev_in,
 };
 // Production callers of these two sit inside `mutate` itself and reach them
 // directly; the module-level alias exists purely so test code can address them

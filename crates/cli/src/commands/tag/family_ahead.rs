@@ -12,7 +12,13 @@ pub(crate) struct TagReads<'a> {
 impl TagReads<'_> {
     /// The tag a bump of `cfg`'s family starts from ([`find_previous_tag`]).
     pub(crate) fn previous_tag(&self, cfg: &ResolvedConfig) -> Result<Option<String>> {
-        find_previous_tag(self.root, cfg, self.git_config, self.remote)
+        find_previous_tag(self.root, cfg, self.git_config, self.remote, Unheld::Refuse)
+    }
+
+    /// [`Self::previous_tag`] for a version label that reads no commit
+    /// window: a remote tag whose commit this clone lacks is taken by name.
+    pub(crate) fn previous_tag_name(&self, cfg: &ResolvedConfig) -> Result<Option<String>> {
+        find_previous_tag(self.root, cfg, self.git_config, self.remote, Unheld::Name)
     }
 
     /// The highest version tag of the family `prefix` names, prereleases

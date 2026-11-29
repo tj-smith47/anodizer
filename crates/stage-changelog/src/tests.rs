@@ -4414,10 +4414,11 @@ fn kac_no_footer_link_still_rolls_heading() {
 }
 
 #[test]
-fn kac_second_roll_same_version_is_noop() {
+fn kac_second_roll_same_version_refreshes_the_section_in_place() {
     // After rolling 0.6.0 once, the file already has a `## [0.6.0]` section.
-    // A second roll for the SAME version must NOT promote the freshly-emptied
-    // `## [Unreleased]` into a duplicate `## [0.6.0]` section.
+    // A second roll for the SAME version refreshes that section with the
+    // current entries at its place, keeps its heading line, and never
+    // promotes the emptied `## [Unreleased]` into a second `## [0.6.0]`.
     let fixture = kac_fixture("v0.5.0", "\n### Fixes\n- curated\n\n");
     let first = run_merge(&fixture, "### Fixes\n- gen", Some("v0.5.0"), "0.6.0");
     assert!(
@@ -4425,18 +4426,20 @@ fn kac_second_roll_same_version_is_noop() {
         "first roll missing: {first}"
     );
 
-    // Feed the rolled output back through the merge for the same version.
     let second = run_merge(&first, "### Fixes\n- gen2", Some("v0.6.0"), "0.6.0");
     assert_eq!(
-        second, first,
-        "a second roll for the same version must be a no-op: {second}"
+        second,
+        first.replace("- curated", "- gen2"),
+        "a second roll replaces the section's entries in place: {second}"
     );
-    // Exactly one `## [0.6.0]` heading — no duplicate promotion.
     let count = second.matches("## [0.6.0]").count();
     assert_eq!(
         count, 1,
         "expected one [0.6.0] section, found {count}: {second}"
     );
+
+    let third = run_merge(&second, "### Fixes\n- gen2", Some("v0.6.0"), "0.6.0");
+    assert_eq!(third, second, "the same entries change no byte");
 }
 
 #[test]

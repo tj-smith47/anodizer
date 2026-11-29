@@ -941,6 +941,24 @@ fn every_pre_write_refusal_of_tag_and_bump_exits_2_in_every_config_mode() {
             );
         }
         let (_top, _repo, proj, name) = fixture(mode, Lock::Tracked, "");
+        for dry_run in [false, true] {
+            let mut args: Vec<String> = ["tag", "--crate", "nosuch"].map(String::from).to_vec();
+            if dry_run {
+                args.push("--dry-run".to_string());
+            }
+            let (code, out) = anodizer_status(&proj, &args, None);
+            let case = format!("{mode} tag --crate nosuch dry_run={dry_run}");
+            assert_eq!(code, Some(2), "{case}: {out}");
+            assert!(
+                out.contains(anodizer_core::error_class::CLASS_MARKER),
+                "{case}: {out}"
+            );
+            assert!(
+                out.contains("--crate nosuch: no such crate in the configuration (known crates: ")
+                    && out.contains(name),
+                "{case}: {out}"
+            );
+        }
         let (_tools, path) = refusing_cargo();
         let (code, out) = anodizer_status(&proj, &tag_args(mode, name), Some(&path));
         assert_eq!(code, Some(1), "{mode} refused lock refresh: {out}");

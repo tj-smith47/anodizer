@@ -58,7 +58,11 @@ fn git_log_args(
 ) -> (Vec<String>, String) {
     let upper = to.unwrap_or("HEAD");
     let range = match from {
-        Some(t) => format!("{}..{}", t, upper),
+        Some(t) => format!(
+            "{}..{}",
+            anodizer_core::git::tag_rev_in(workspace_root, t),
+            upper
+        ),
         None => upper.to_string(),
     };
     let mut args: Vec<String> = vec![

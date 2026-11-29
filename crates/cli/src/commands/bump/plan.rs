@@ -283,11 +283,18 @@ pub fn build_plan(
                             ),
                         )
                     }
-                    (_, other) => (
-                        other,
-                        apply_level(&current, other, opts.pre.as_deref()),
-                        inferred.reason,
-                    ),
+                    (Some(_), other) => {
+                        let plan = planned.expect("a planned cut");
+                        let next = Version::parse(&plan.new_version)
+                            .with_context(|| {
+                                format!(
+                                    "crate '{}' would get un-parseable version '{}'",
+                                    m.name, plan.new_version
+                                )
+                            })
+                            .map_err(anodizer_core::error_class::deterministic)?;
+                        (other, with_pre(next, opts.pre.as_deref()), inferred.reason)
+                    }
                 }
             }
         };

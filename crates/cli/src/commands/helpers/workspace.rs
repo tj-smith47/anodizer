@@ -273,8 +273,8 @@ pub fn validate_selection_against_universe(
     } else {
         universe.join(", ")
     };
-    match scope {
-        Some(ws) => anyhow::bail!(
+    let message = match scope {
+        Some(ws) => format!(
             "--crate {}: not in workspace '{}' (its crates: {}); a workspace-scoped run \
              releases only that workspace's crates",
             unknown.join(", "),
@@ -284,18 +284,21 @@ pub fn validate_selection_against_universe(
         // An empty universe means NO name could ever validate, so "known
         // crates: (none)" would state the problem without a way out — name
         // the two exits instead.
-        None if universe.is_empty() => anyhow::bail!(
+        None if universe.is_empty() => format!(
             "--crate {}: the configuration defines no crates; drop --crate to run at the \
              repo level, or add a `crates:` entry for '{}'",
             unknown.join(", "),
             unknown.join(", ")
         ),
-        None => anyhow::bail!(
+        None => format!(
             "--crate {}: no such crate in the configuration (known crates: {})",
             unknown.join(", "),
             known
         ),
-    }
+    };
+    // A name the configuration does not hold fails the same way on every
+    // retry, so CI is told not to retry it.
+    Err(anodizer_core::error_class::deterministic_msg(message))
 }
 
 /// Append every stage in `extra` to `skip_stages`, skipping names already

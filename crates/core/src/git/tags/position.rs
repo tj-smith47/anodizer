@@ -61,7 +61,7 @@ pub enum TagPosition {
 /// `subproject1/v1.2.3`), since `git rev-parse` resolves tag refs by
 /// name regardless of slashes or prefixes.
 pub fn tag_position_in(cwd: &Path, tag: &str) -> Result<TagPosition> {
-    let deref = format!("{}^{{}}", tag);
+    let deref = format!("{}^{{}}", crate::git::tag_rev_in(cwd, tag));
     let Some(tag_sha) = rev_parse_verify_in(cwd, &deref)? else {
         return Ok(TagPosition::Missing);
     };

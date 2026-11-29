@@ -439,6 +439,71 @@ fn a_branch_outside_release_branches_is_named_in_every_config_mode() {
     }
 }
 
+/// In a depth-1 clone the release tags' commits are not fetched. The skip
+/// for a branch outside `release_branches` reads no commit window, so it
+/// takes the remote's newest tag by name, exits 0 with its line and writes
+/// no ref.
+#[test]
+fn a_branch_outside_release_branches_skips_in_a_shallow_clone_in_every_config_mode() {
+    let line = "skipped tag — branch 'master' is not a release branch (release_branches: main)";
+    for mode in MODES {
+        let tmp = repo(mode, "tag:\n  release_branches:\n    - main\n");
+        let dir = checkout(&tmp);
+        commit(&dir, mode, "fix: a");
+        commit(&dir, mode, "fix: b");
+        git(&dir, &["push", "-q", "origin", "master"]);
+        // A local path ignores --depth; git shallows only a file:// URL.
+        let path = tmp
+            .path()
+            .join("origin.git")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        let origin = if path.starts_with('/') {
+            format!("file://{path}")
+        } else {
+            format!("file:///{path}")
+        };
+        git(
+            tmp.path(),
+            &["clone", "-q", "--depth", "1", &origin, "shallow"],
+        );
+        let shallow = tmp.path().join("shallow");
+        let refs_before = git_out(&shallow, &["for-each-ref"]);
+        for (args, per_crate) in shapes(mode) {
+            for dry in [false, true] {
+                let mut all = args.clone();
+                if dry {
+                    all.push("--dry-run");
+                }
+                let run = tag(&shallow, &all);
+                assert_eq!(
+                    run.skip_lines,
+                    vec![line.to_string()],
+                    "{mode} {all:?}\n{}",
+                    run.stderr
+                );
+                if per_crate {
+                    assert_eq!(run.stdout, NOTHING_TAGGED);
+                } else {
+                    let prev = single_prev(mode);
+                    assert!(
+                        run.stdout
+                            .ends_with(&format!("\nold_tag={prev}\npart=none\n")),
+                        "{mode} {all:?}: {}",
+                        run.stdout
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            git_out(&shallow, &["for-each-ref"]),
+            refs_before,
+            "{mode}: the skip wrote a ref"
+        );
+    }
+}
+
 #[test]
 fn the_skip_lines_quoted_on_the_auto_tagging_page_are_what_tag_prints() {
     let page = read_docs_page("advanced/auto-tagging.md");

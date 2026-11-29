@@ -8,10 +8,14 @@ pub(crate) fn run(opts: TagOpts) -> Result<()> {
         "tag",
         Verbosity::from_flags(opts.quiet, opts.verbose, opts.debug),
     );
+    let dry_run = opts.dry_run;
     let result = run_inner(opts);
     // A refusal a dry run warned about is repeated below the preview; a
     // run that failed prints its error instead.
     if result.is_ok() {
+        if !dry_run {
+            fetch_listed_tags(&log);
+        }
         repeat_dry_run_stops(&log);
     } else {
         take_dry_run_stops();
@@ -330,7 +334,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
             }
             // Non-release branch: produce a hash-postfixed version, don't tag.
             let short_commit = git::get_short_commit_in(&workspace_root_path)?;
-            let prev_tag = reads.previous_tag(&cfg)?;
+            let prev_tag = reads.previous_tag_name(&cfg)?;
             let base_version = match &prev_tag {
                 Some(tag) => {
                     let sv = tag_base_version(&cfg, tag)?;

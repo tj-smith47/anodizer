@@ -100,7 +100,48 @@ pub(crate) fn merge_into_changelog(args: MergeArgs<'_>) -> Result<String> {
         });
     }
 
+    let body = new_section.split_once('\n').map_or("", |(_, body)| body);
+    if let Some(replaced) = replace_version_section(&existing, to_version, body) {
+        return Ok(replaced);
+    }
     splice_after_h1(&existing, new_section, &header)
+}
+
+/// Replace the body of the `## [<version>]` section `existing` already holds
+/// with `body`, keeping its heading line (with the release date it was first
+/// written on) and the blank or `---` lines that close it. A re-render for a
+/// released version refreshes its entries in place, and one with the same
+/// entries changes no byte. `None` when the file has no such section.
+pub(crate) fn replace_version_section(existing: &str, version: &str, body: &str) -> Option<String> {
+    let lines: Vec<&str> = existing.lines().collect();
+    let start = lines.iter().position(|l| is_version_heading(l, version))?;
+    let mut end = lines[start + 1..]
+        .iter()
+        .position(|l| is_section_heading(l) || is_link_definition(l))
+        .map_or(lines.len(), |i| start + 1 + i);
+    while end > start + 1 && matches!(lines[end - 1].trim(), "" | "---") {
+        end -= 1;
+    }
+    let body: Vec<&str> = body.lines().collect();
+    let first = body.iter().position(|l| !l.trim().is_empty());
+    let last = body.iter().rposition(|l| !l.trim().is_empty());
+    let mut out: Vec<&str> = lines[..=start].to_vec();
+    out.push("");
+    if let (Some(first), Some(last)) = (first, last) {
+        out.extend(&body[first..=last]);
+    }
+    out.extend(&lines[end..]);
+    let mut result = out.join("\n");
+    if existing.ends_with('\n') {
+        result.push('\n');
+    }
+    Some(result)
+}
+
+/// A Markdown link reference definition (`[label]: url`), the compare-link
+/// footer's line shape.
+fn is_link_definition(line: &str) -> bool {
+    line.starts_with('[') && line.contains("]: ")
 }
 
 /// Splice `new_section` after the leading H1, preserving any prelude.
@@ -120,13 +161,14 @@ pub(crate) fn splice_after_h1(existing: &str, new_section: &str, header: &str) -
             continue;
         }
         if !blank_after_h1_seen {
-            // Consume one blank line right after the H1 to keep formatting.
+            // One blank line always separates the H1 from the new section, as
+            // the multi-track promote writes it; a blank already there is
+            // taken as that one.
+            head.push('\n');
+            blank_after_h1_seen = true;
             if line.trim().is_empty() {
-                head.push('\n');
-                blank_after_h1_seen = true;
                 continue;
             }
-            blank_after_h1_seen = true;
         }
         tail.push_str(line);
         tail.push('\n');
@@ -135,6 +177,9 @@ pub(crate) fn splice_after_h1(existing: &str, new_section: &str, header: &str) -
         // No H1 found — synthesize one and place existing content after the
         // new section.
         return Ok(format!("{}{}\n{}", header, new_section, existing));
+    }
+    if !blank_after_h1_seen {
+        head.push('\n');
     }
     Ok(format!("{}{}\n{}", head, new_section, tail))
 }
@@ -188,11 +233,16 @@ pub(crate) fn roll_keep_a_changelog(args: KacRollArgs<'_>) -> Result<String> {
 
     let lines: Vec<&str> = existing.lines().collect();
 
-    // Idempotence: if a `## [<to_version>]` section already exists, the roll
-    // has already happened for this version. Promoting again would emit a
-    // duplicate same-version section, so return the file unchanged.
+    // The roll already happened for this version: refresh its section in
+    // place rather than promote a second same-version section.
     if lines.iter().any(|l| is_version_heading(l, to_version)) {
-        return Ok(existing.to_string());
+        if generated_body.trim().is_empty() {
+            return Ok(existing.to_string());
+        }
+        return Ok(
+            replace_version_section(existing, to_version, generated_body)
+                .unwrap_or_else(|| existing.to_string()),
+        );
     }
 
     // Locate the `## [Unreleased]` heading and the start of the next section

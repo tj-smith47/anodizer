@@ -131,7 +131,7 @@ pub fn branches_containing_sha_in(cwd: &Path, sha: &str) -> Result<Vec<String>> 
 
 /// Check if there are any commits since a given tag.
 pub fn has_commits_since_tag_in(cwd: &Path, tag: &str) -> Result<bool> {
-    let range = format!("{}..HEAD", tag);
+    let range = format!("{}..HEAD", crate::git::tag_rev_in(cwd, tag));
     let output = git_output_in(
         cwd,
         &["-c", "log.showSignature=false", "log", "--oneline", &range],
@@ -238,7 +238,7 @@ pub fn has_changes_since_in(cwd: &Path, tag: &str, path: &str) -> Result<bool> {
         &[
             "diff",
             "--name-only",
-            &format!("{}..HEAD", tag),
+            &format!("{}..HEAD", crate::git::tag_rev_in(cwd, tag)),
             "--",
             &crate::git::literal_pathspec(path),
         ],
@@ -285,7 +285,7 @@ pub fn get_commit_messages_between_path_in(
             "log.showSignature=false",
             "log",
             RELEASE_MESSAGE_FORMAT,
-            &format!("{from}..{to}"),
+            &format!("{}..{to}", crate::git::tag_rev_in(cwd, from)),
             "--",
             &crate::git::literal_pathspec(path),
         ],
@@ -490,7 +490,7 @@ pub fn paths_changed_since_tag_in(cwd: &Path, tag: &str, paths: &[&str]) -> Resu
     let mut args: Vec<String> = vec![
         "diff".to_string(),
         "--name-only".to_string(),
-        format!("{tag}..HEAD"),
+        format!("{}..HEAD", crate::git::tag_rev_in(cwd, tag)),
         "--".to_string(),
     ];
     for p in paths {

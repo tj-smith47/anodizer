@@ -392,6 +392,29 @@ fn bump_and_tag_agree_on_every_layer_in_every_config_mode() {
         let tmp = repo(mode, "1.2.0", true, demote);
         commit(tmp.path(), mode, "feat!: drop the old flag");
         agree(tmp.path(), mode, &[], Some("2.0.0"), "1.x breaking");
+
+        // A manifest set by hand to exactly the version the commits ask
+        // for: both cut it, at the level the commits name.
+        let tmp = repo(mode, "0.1.0", true, "");
+        for manifest in ["Cargo.toml", "core/Cargo.toml", "app/Cargo.toml"] {
+            let path = tmp.path().join(manifest);
+            if let Ok(body) = std::fs::read_to_string(&path) {
+                std::fs::write(&path, body.replace("\"0.1.0\"", "\"0.2.0\"")).unwrap();
+            }
+        }
+        commit(tmp.path(), mode, "feat: b");
+        let rows = agree(
+            tmp.path(),
+            mode,
+            &[],
+            Some("0.2.0"),
+            "manifest at the target",
+        );
+        let (stdout, _) = text(&run(tmp.path(), &tag_app(mode, &["--dry-run"])));
+        assert_eq!(field(&stdout, "part="), Some("minor"), "[{mode}] {stdout}");
+        for row in rows.values() {
+            assert_eq!(row.level, "minor", "manifest at the target [{mode}]");
+        }
     }
 }
 
@@ -1066,7 +1089,73 @@ fn a_tag_only_the_remote_holds_is_fetched_or_named_in_every_config_mode() {
             "[{mode}] {stdout}\n{stderr}"
         );
         assert_eq!(field(&stdout, "part="), Some("patch"), "[{mode}]");
+
+        // No rehearsal writes a ref: the tag is read at the commit the
+        // listing names. A real run fetches that one tag and nothing else.
+        git(work, &["tag", "zz-unrelated"]);
+        git(work, &["push", "-q", "origin", "zz-unrelated"]);
+        let refs_before = git(&clone, &["for-each-ref"]);
+        let rows = bump_plan(&clone, mode, &[]);
+        assert_eq!(
+            rows["app"].next.as_deref(),
+            Some("0.1.2"),
+            "[{mode}] bump planned from another base"
+        );
+        run_any(&clone, &["check", "config"]);
+        assert_eq!(
+            git(&clone, &["for-each-ref"]),
+            refs_before,
+            "[{mode}] a dry run wrote a ref"
+        );
+        let (stdout, stderr) = text(&run(&clone, &tag_app(mode, &[])));
+        assert_eq!(
+            field(&stdout, "new_tag="),
+            Some(format!("{prefix}0.1.2").as_str()),
+            "[{mode}] {stdout}\n{stderr}"
+        );
+        let tags = git(&clone, &["tag"]);
+        assert!(tags.lines().any(|t| t == tag), "[{mode}] {tags}");
+        assert!(!tags.contains("zz-unrelated"), "[{mode}] {tags}");
     }
+}
+
+/// Under `tag_context: branch` a tag only the remote holds on another
+/// branch is no base, and no rehearsal or real run fetches it.
+#[test]
+fn a_remote_tag_on_another_branch_is_no_base_under_branch_context() {
+    let tmp = repo("single", "0.1.0", true, "tag:\n  tag_context: branch\n");
+    let work = tmp.path();
+    let origin = with_origin(work);
+    let clone_dir = TempDir::new().unwrap();
+    git(
+        clone_dir.path(),
+        &[
+            "clone",
+            "-q",
+            "--no-tags",
+            origin.path().to_str().unwrap(),
+            "c",
+        ],
+    );
+    let clone = clone_dir.path().join("c");
+    git(&clone, &["fetch", "-q", "--tags", "origin"]);
+    git(work, &["checkout", "-q", "-b", "side"]);
+    commit(work, "single", "fix: on the side branch");
+    git(work, &["tag", "v0.5.0"]);
+    git(work, &["push", "-q", "origin", "side", "v0.5.0"]);
+    git(&clone, &["fetch", "-q", "--no-tags", "origin", "side"]);
+    commit(&clone, "single", "fix: on master");
+    let (stdout, stderr) = text(&run(&clone, &["tag", "--dry-run"]));
+    assert_eq!(
+        field(&stdout, "old_tag="),
+        Some("v0.1.0"),
+        "{stdout}\n{stderr}"
+    );
+    assert_eq!(field(&stdout, "new_tag="), Some("v0.1.1"), "{stdout}");
+    let (stdout, _) = text(&run(&clone, &["tag"]));
+    assert_eq!(field(&stdout, "new_tag="), Some("v0.1.1"), "{stdout}");
+    let tags = git(&clone, &["tag"]);
+    assert!(!tags.lines().any(|t| t == "v0.5.0"), "{tags}");
 }
 
 /// The release workflow's `tag --push --changelog` in a lockstep workspace
@@ -1088,4 +1177,94 @@ fn the_lockstep_push_flow_plans_from_the_newest_tag_with_a_bump_level() {
     assert!(git(origin.path(), &["tag"]).lines().any(|t| t == "v0.31.0"));
     let files = git(dir, &["show", "--name-only", "--format=", "HEAD"]);
     assert!(files.lines().any(|f| f == "CHANGELOG.md"), "{files}");
+}
+
+/// Every `CHANGELOG.md` the commit at HEAD holds, by path.
+fn changelogs(dir: &Path) -> BTreeMap<String, String> {
+    git(dir, &["ls-files", "--", "*CHANGELOG.md"])
+        .lines()
+        .map(|f| (f.to_string(), std::fs::read_to_string(dir.join(f)).unwrap()))
+        .collect()
+}
+
+/// No `## [<version>]` heading appears twice in any changelog.
+fn assert_one_section_per_version(mode: &str, logs: &BTreeMap<String, String>) {
+    assert!(!logs.is_empty(), "[{mode}] no changelog written");
+    for (path, body) in logs {
+        let headings: Vec<&str> = body
+            .lines()
+            .filter(|l| l.starts_with("## ["))
+            .map(|l| l.split(']').next().unwrap())
+            .collect();
+        let unique: std::collections::BTreeSet<&&str> = headings.iter().collect();
+        assert_eq!(
+            unique.len(),
+            headings.len(),
+            "[{mode}] {path} repeats a section:\n{body}"
+        );
+        assert!(
+            body.starts_with("# Changelog\n\n## ["),
+            "[{mode}] {path} has no blank line after its title:\n{body}"
+        );
+    }
+}
+
+/// A re-run of `tag --changelog` over its own output changes nothing: the
+/// second `--no-push` run and the `--push` run after it reuse the tag at
+/// HEAD, make no second bump commit and leave every changelog as the first
+/// run wrote it. The re-cut recipe (the remote tag deleted, a new commit
+/// pushed) refreshes the version's one section with the new entries.
+#[test]
+fn a_rerun_of_the_changelog_writeback_changes_nothing_in_every_config_mode() {
+    for mode in MODES {
+        let tmp = repo(mode, "0.1.0", true, "changelog: {}\n");
+        let dir = tmp.path();
+        std::fs::write(dir.join("CHANGELOG.md"), "# Changelog\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "docs: start the changelog"]);
+        sync_single(dir, mode);
+        let origin = with_origin(dir);
+        commit(dir, mode, "fix: first entry");
+        let prefix = crates_of(mode).iter().find(|(n, _)| *n == "app").unwrap().1;
+        let tag = format!("{prefix}0.1.1");
+
+        run(dir, &tag_app(mode, &["--no-push", "--changelog"]));
+        let commits = git(dir, &["rev-list", "--count", "HEAD"]);
+        let first = changelogs(dir);
+        assert_one_section_per_version(mode, &first);
+
+        for flags in [["--no-push", "--changelog"], ["--push", "--changelog"]] {
+            let (stdout, stderr) = text(&run(dir, &tag_app(mode, &flags)));
+            assert_eq!(
+                git(dir, &["rev-list", "--count", "HEAD"]),
+                commits,
+                "[{mode}] {flags:?} made a second bump commit:\n{stdout}\n{stderr}"
+            );
+            assert_eq!(
+                changelogs(dir),
+                first,
+                "[{mode}] {flags:?} changed a changelog"
+            );
+            assert!(
+                stderr.contains("points at HEAD; reusing it"),
+                "[{mode}] {flags:?}:\n{stderr}"
+            );
+        }
+        assert!(
+            git(origin.path(), &["tag"]).lines().any(|t| t == tag),
+            "[{mode}] the push run did not push {tag}"
+        );
+
+        git(dir, &["push", "-q", "origin", "--delete", &tag]);
+        git(dir, &["tag", "-d", &tag]);
+        commit(dir, mode, "fix: recut entry");
+        git(dir, &["push", "-q", "origin", "master"]);
+        run(dir, &tag_app(mode, &["--push", "--changelog"]));
+        let recut = changelogs(dir);
+        assert_one_section_per_version(mode, &recut);
+        assert!(
+            recut.values().any(|b| b.contains("recut entry")),
+            "[{mode}] the re-cut section lacks the new entry: {recut:?}"
+        );
+    }
 }

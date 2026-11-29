@@ -115,7 +115,7 @@ pub fn get_commits_between_paths_in(
     to: &str,
     paths: &[String],
 ) -> Result<Vec<Commit>> {
-    let range = format!("{}..{}", from, to);
+    let range = format!("{}..{}", crate::git::tag_rev_in(cwd, from), to);
     let mut args = vec![
         "-c".to_string(),
         "log.showSignature=false".to_string(),
@@ -209,7 +209,7 @@ pub fn get_commits_between_paths_with_files_in(
     to: &str,
     paths: &[String],
 ) -> Result<Vec<CommitWithFiles>> {
-    let range = format!("{}..{}", from, to);
+    let range = format!("{}..{}", crate::git::tag_rev_in(cwd, from), to);
     let mut args = vec![
         "-c".to_string(),
         "log.showSignature=false".to_string(),
@@ -383,7 +383,7 @@ pub fn get_commit_messages_between_in(
             "log.showSignature=false",
             "log",
             RELEASE_MESSAGE_FORMAT,
-            &format!("{from}..{to}"),
+            &format!("{}..{to}", crate::git::tag_rev_in(cwd, from)),
         ],
     )?;
     Ok(release_messages(&output, expand_squash_merges))

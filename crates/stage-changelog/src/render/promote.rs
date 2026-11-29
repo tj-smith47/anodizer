@@ -93,7 +93,7 @@ pub(crate) fn append_slotted_section(
 /// tag-prefixed `## [<tag>] - <date>` section built from THIS crate's commits,
 /// accumulated among the existing dated sections and slotted per `chronology`.
 ///
-/// Unlike [`promote_subsection`] this does NOT require a pre-existing
+/// Unlike [`promote_subsection`] this does NOT require an existing
 /// `### <crate>` subsection under `## [Unreleased]`: a release runs at tag time,
 /// before any `changelog --write` refresh has built subsections. Three input
 /// states all reach the same dated-section result:
@@ -104,8 +104,8 @@ pub(crate) fn append_slotted_section(
 ///   delegate to [`promote_subsection`], which consumes the subsection.
 ///
 /// Returns `Ok(None)` when there is nothing to release (no commits and no
-/// curated subsection). Idempotent: a `## [<tag>]` section already present is
-/// returned unchanged.
+/// curated subsection). A `## [<tag>]` section already present has its entries
+/// replaced in place, so a re-run with the same commits changes no byte.
 pub(crate) fn promote_multitrack_section(
     args: MultitrackPromoteArgs<'_>,
 ) -> Result<Option<String>> {
@@ -148,9 +148,9 @@ pub(crate) fn promote_multitrack_section(
     let existing = existing.unwrap_or("");
     let lines: Vec<&str> = existing.lines().collect();
 
-    // Idempotence: this track's section already promoted.
-    if lines.iter().any(|l| is_version_heading(l, tag)) {
-        return Ok(Some(existing.to_string()));
+    // This track's section already promoted: refresh its entries in place.
+    if let Some(replaced) = replace_version_section(existing, tag, generated_body) {
+        return Ok(Some(replaced));
     }
 
     // Preserve the file's existing H1, else synthesize the project header `h1`
@@ -206,10 +206,13 @@ pub(crate) fn promote_subsection(args: PromoteArgs<'_>) -> Result<Option<String>
 
     let lines: Vec<&str> = existing.lines().collect();
 
-    // Idempotence: a `## [<tag>]` section already present means this track's
-    // roll already happened — return the file unchanged.
+    // This track's roll already happened: refresh its section in place from
+    // the commits, or leave it when there are none.
     if lines.iter().any(|l| is_version_heading(l, tag)) {
-        return Ok(Some(existing.to_string()));
+        if generated_body.trim().is_empty() {
+            return Ok(Some(existing.to_string()));
+        }
+        return Ok(replace_version_section(existing, tag, generated_body));
     }
 
     let Some(unreleased_idx) = lines.iter().position(|l| is_unreleased_heading(l)) else {
