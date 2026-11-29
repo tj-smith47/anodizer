@@ -386,6 +386,20 @@ fn git_api_tagging_push_dry_run_previews_without_calling_the_api() {
     .unwrap();
     git_add_commit(root, "initial");
     run_git(root, &["tag", "v0.1.0"]);
+    // The run lists the origin's tags; a local repository holding the
+    // released tag answers for github.com.
+    let listed = TempDir::new().unwrap();
+    run_git(listed.path(), &["init", "-q", "--bare"]);
+    let listed_path = listed.path().to_str().unwrap();
+    run_git(root, &["push", "-q", listed_path, "master", "v0.1.0"]);
+    run_git(
+        root,
+        &[
+            "config",
+            &format!("url.{listed_path}.insteadOf"),
+            "https://github.com/fake/repo",
+        ],
+    );
     fs::write(root.join("crates/a/src/lib.rs"), "// touched\n").unwrap();
     git_add_commit(root, "fix: a deref issue");
 
@@ -404,10 +418,7 @@ fn git_api_tagging_push_dry_run_previews_without_calling_the_api() {
         std::env::var("PATH").unwrap_or_default()
     );
 
-    // The preview reads the remote's tags; the github.com origin is refused
-    // without a connect.
     let out = anodizer()
-        .git_remotes_refused()
         .current_dir(root)
         .args(["tag", "--push-dry-run"])
         .env("PATH", path)

@@ -1449,6 +1449,24 @@ fn reconcile_sweep_applies_to_a_tag_the_remote_does_not_hold() {
         "withdrawn on the remote: {sweep:?}"
     );
     git_test_ok(dir, &["push", "-q", "origin", "v0.2.0"]);
+    // A process lists a remote once per URL; a copy of the remote at a new
+    // URL is listed afresh.
+    let held = tempfile::tempdir().unwrap();
+    let copy = held.path().join("copy.git");
+    git_test_ok(
+        held.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            remote.path().to_str().unwrap(),
+            copy.to_str().unwrap(),
+        ],
+    );
+    git_test_ok(
+        dir,
+        &["remote", "set-url", "origin", copy.to_str().unwrap()],
+    );
     let sweep = sweep_for("v0.2.0", dir);
     assert!(
         matches!(sweep, ReconcileSweep::Stale { .. }),

@@ -131,6 +131,7 @@ every process it started and fails with an error naming the call.
 | `GIT_FORCE_PUSH_TIMEOUT` | 10m | the `git push --force-with-lease` that updates an open pull request's branch |
 | `GIT_REVERT_PUSH_TIMEOUT` | 10m | the `git push` of a rollback's revert commit |
 | `GIT_REMOTE_READ_TIMEOUT` | 5m | a git `fetch`, `pull`, `clone` or `ls-remote` |
+| `GIT_REHEARSAL_READ_TIMEOUT` | 30s | the remote's `ls-remote --tags` listing on a dry run, snapshot or nightly, after which the clone's own tags are read |
 | `GIT_CLONE_TIMEOUT` | 5m | the `git clone` of a publisher's index repository (a tap, AUR, winget-pkgs, krew-index) |
 | `GIT_FETCH_UPSTREAM_TIMEOUT` | 5m | the `git fetch upstream` that syncs a fork |
 | `SSH_PROBE_TIMEOUT` | 25s | the `ssh -T` probe of a publisher's SSH key |

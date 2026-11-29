@@ -863,6 +863,32 @@ fn test_propagate_dependents_transitive() {
     assert!(result.contains(&"c".to_string()));
 }
 
+/// A changed crate pulls in every crate under its tag family, so one run
+/// carries the whole shared tag; crates on families of their own stay out.
+#[test]
+fn a_changed_crate_selects_every_crate_that_shares_its_tag() {
+    let log = StageLogger::new("test", Verbosity::Quiet);
+    let shared = vec![
+        make_crate_with_template("a", "a", "v{{ Version }}"),
+        make_crate_with_template("b", "b", "v{{ Version }}"),
+        make_crate("c", None),
+    ];
+    assert_eq!(
+        expand_to_shared_tags(&shared, vec!["a".to_string()], &log),
+        ["a", "b"]
+    );
+    assert_eq!(
+        expand_to_shared_tags(&shared, vec!["c".to_string()], &log),
+        ["c"]
+    );
+    let own = vec![make_crate("a", None), make_crate("b", None)];
+    assert_eq!(
+        expand_to_shared_tags(&own, vec!["a".to_string()], &log),
+        ["a"]
+    );
+    assert!(expand_to_shared_tags(&shared, vec![], &log).is_empty());
+}
+
 #[test]
 fn test_propagate_dependents_no_deps() {
     let crates = vec![make_crate("a", None), make_crate("b", None)];

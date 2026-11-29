@@ -187,20 +187,24 @@ impl Context {
     /// ([`crate::git::release_remote_in`], the remote `anodizer tag` plans
     /// from), listed on the first call and kept for the run, so a tag
     /// family's newest tag is read from one listing. A remote that cannot be
-    /// listed warns once, under `stage`'s logger; a snapshot, a dry run or a
-    /// nightly says so at verbose level only.
+    /// listed, and a release repository no remote names, each warn once per
+    /// process, under `stage`'s logger; a snapshot, a dry run or a nightly
+    /// says so at verbose level only and waits at most
+    /// [`crate::git::GIT_REHEARSAL_READ_TIMEOUT`] for the listing.
     pub fn remote_tags(&self, stage: &'static str) -> std::sync::Arc<crate::git::RemoteTags> {
         self.remote_tags
             .get_or_init(|| {
                 let dir = self.project_dir();
-                let remote = crate::git::RemoteTags::read(
-                    &dir,
-                    &crate::git::release_remote_in(&dir, &self.config),
-                );
-                remote.report_unreadable(
-                    &self.logger(stage),
-                    self.is_snapshot() || self.is_dry_run() || self.is_nightly(),
-                );
+                let log = self.logger(stage);
+                let rehearsal = self.is_snapshot() || self.is_dry_run() || self.is_nightly();
+                let choice = crate::git::release_remote_choice_in(&dir, &self.config);
+                choice.report_fallback(&log, rehearsal);
+                let remote = if rehearsal {
+                    crate::git::RemoteTags::read_rehearsal(&dir, &choice.name)
+                } else {
+                    crate::git::RemoteTags::read(&dir, &choice.name)
+                };
+                remote.report_unreadable(&log, rehearsal);
                 std::sync::Arc::new(remote)
             })
             .clone()

@@ -2713,6 +2713,119 @@ fn an_unpushed_tag_on_an_older_commit_stops_tag_before_any_write_in_every_config
     }
 }
 
+/// A remote `anodizer tag` cannot list stops a real run before any write,
+/// with a transient exit, since a tag only the remote holds would not be
+/// counted; a dry run reads the clone's tags and warns once, and `release
+/// --dry-run --all` lists the remote once and says so once, in a single
+/// crate, a lockstep pair, per-crate tags and a `workspaces:` group.
+#[test]
+fn an_unlistable_remote_stops_tag_before_any_write_in_every_config_mode() {
+    const UNREADABLE: &str = "could not list tags on remote 'origin' (";
+    for (shape, config, members, released, _) in unpushed_tag_cases("") {
+        let tmp = version_source_repo(&members, &config, &released, "feat: core thing");
+        let root = tmp.path();
+        let parent = TempDir::new().unwrap();
+        let gone = parent.path().join("gone.git");
+        run_git(root, &["remote", "add", "origin", gone.to_str().unwrap()]);
+        let head = git_head(root);
+        let manifests: Vec<String> = std::iter::once("Cargo.toml".to_string())
+            .chain(members.iter().map(|(m, _)| format!("{m}/Cargo.toml")))
+            .collect();
+        let manifests: Vec<&str> = manifests.iter().map(String::as_str).collect();
+        let tree = tag_tree_of(root, &manifests);
+
+        let (ok, out) = run_anodizer(root, &["tag", "--dry-run"]);
+        assert!(ok, "{shape}: the dry run reads the clone's tags:\n{out}");
+        assert_eq!(
+            out.matches(UNREADABLE).count(),
+            1,
+            "{shape}: warned once:\n{out}"
+        );
+
+        let (code, out) = run_anodizer_code(root, &["tag"]);
+        assert_eq!(code, Some(1), "{shape}: a transient stop:\n{out}");
+        assert!(
+            out.contains(UNREADABLE) && out.contains("nothing was written"),
+            "{shape}:\n{out}"
+        );
+        assert!(
+            !out.contains("updated "),
+            "{shape}: nothing written:\n{out}"
+        );
+        assert_eq!(git_head(root), head, "{shape}: no bump commit");
+        assert_eq!(
+            tag_tree_of(root, &manifests),
+            tree,
+            "{shape}: no tag, no writeback"
+        );
+
+        // git's own words sit in the parentheses and may span lines.
+        let tail = &out[out
+            .find("); nothing was written")
+            .expect("the refusal's tail")..];
+        let tail = tail.lines().next().unwrap();
+        let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/monorepo.md");
+        assert!(
+            page.contains(&format!("{UNREADABLE}\u{2026}{tail}\n")),
+            "{shape}: monorepo.md quotes the refusal ending {tail:?}"
+        );
+
+        let (ok, out) = run_anodizer(root, &["release", "--dry-run", "--all", "-v"]);
+        assert!(ok, "{shape}: release --all:\n{out}");
+        assert_eq!(
+            out.matches(UNREADABLE).count(),
+            1,
+            "{shape}: listed once, said once:\n{out}"
+        );
+    }
+}
+
+/// A release repository no remote names leaves `origin` standing in, and
+/// `tag` says so once at the default level, naming the repository and
+/// `--push-remote`; a release rehearsal says it at verbose level only.
+#[test]
+fn a_release_repository_no_remote_names_is_named_once_in_every_config_mode() {
+    const FALLBACK: &str = "no remote names the release repository acme/proj (github.com), so tags are read from 'origin'";
+    let extra = "release:\n  github: { owner: acme, name: proj }\n";
+    for (shape, config, members, released, _) in unpushed_tag_cases(extra) {
+        let tmp = version_source_repo(&members, &config, &released, "feat: core thing");
+        let root = tmp.path();
+        let parent = TempDir::new().unwrap();
+        run_git(
+            parent.path(),
+            &["init", "-q", "--bare", "-b", "master", "origin.git"],
+        );
+        let origin = parent.path().join("origin.git");
+        run_git(root, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(root, &["push", "-q", "origin", "master", "--tags"]);
+
+        let (ok, out) = run_anodizer(root, &["tag", "--dry-run"]);
+        assert!(ok, "{shape}: tag --dry-run:\n{out}");
+        assert_eq!(
+            out.matches(FALLBACK).count(),
+            1,
+            "{shape}: named once:\n{out}"
+        );
+        let line = out.lines().find(|l| l.contains(FALLBACK)).unwrap();
+        let line = &line[line.find(FALLBACK).unwrap()..];
+        let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/monorepo.md");
+        assert!(
+            page.contains(&format!("{}\n", line.replace("acme/proj", "acme/widget"))),
+            "{shape}: monorepo.md quotes {line:?}"
+        );
+
+        let (ok, out) = run_anodizer(root, &["release", "--dry-run", "--all"]);
+        assert!(ok, "{shape}: release --all:\n{out}");
+        assert!(
+            !out.contains(FALLBACK),
+            "{shape}: verbose only on a rehearsal:\n{out}"
+        );
+        let (ok, out) = run_anodizer(root, &["release", "--dry-run", "--all", "-v"]);
+        assert!(ok, "{shape}: release --all -v:\n{out}");
+        assert_eq!(out.matches(FALLBACK).count(), 1, "{shape}: once:\n{out}");
+    }
+}
+
 /// A tag this clone holds that the listed remote does not (withdrawn there
 /// for a re-cut, or never pushed) is the base of neither a snapshot's
 /// version nor `release --all`'s change detection, in a single crate, a

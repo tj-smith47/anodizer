@@ -72,8 +72,9 @@ pub use mailmap::canonical_author_email_in;
 // host-preserving web-base resolver (changelog compare footers) and has no
 // owner/name duplication to funnel.
 pub use remote::{
-    detect_origin_remote_host_in, detect_remote_web_base_in, has_remote_in, parse_remote_web_base,
-    release_remote_in, remote_host, remote_identity, remote_names_in,
+    ReleaseRemote, detect_origin_remote_host_in, detect_remote_web_base_in, has_remote_in,
+    parse_remote_web_base, release_remote_choice_in, release_remote_in, remote_host,
+    remote_identity, remote_names_in,
 };
 pub use semver::{
     SemVer, cmp_tag_versions, normalized_version, parse_semver, parse_semver_tag, split_tag_family,
@@ -288,6 +289,11 @@ pub const GIT_PUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// `ls-remote`) may take before it is ended with its whole process tree.
 pub const GIT_REMOTE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// How long a rehearsal (a dry run, a snapshot, a nightly) waits for a
+/// remote's `ls-remote --tags` listing before it reads the clone's own tags,
+/// so an offline machine does not hold a preview for minutes.
+pub const GIT_REHEARSAL_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The time limit for a git command that talks to a remote, read from its
 /// subcommand, or `None` for one that works on the checkout alone.
 /// `ls-remote --get-url` prints the configured URL and talks to nothing.
@@ -309,20 +315,23 @@ fn remote_timeout(args: &[&str]) -> Option<std::time::Duration> {
 /// group of its own would be stopped reading it, and the operator is there to
 /// end it.
 pub(crate) fn git_capture_in(cwd: &Path, args: &[&str]) -> Result<std::process::Output> {
-    git_capture_limited(cwd, args, remote_timeout(args))
+    git_capture_limited(cwd, args, remote_timeout(args), &[])
 }
 
 fn git_capture_limited(
     cwd: &Path,
     args: &[&str],
     limit: Option<std::time::Duration>,
+    envs: &[(&str, &str)],
 ) -> Result<std::process::Output> {
     let mut cmd = git_command_in(cwd);
     cmd.args(args);
+    cmd.envs(envs.iter().copied());
     match limit {
         Some(limit) if crate::run::ToolLimit::bounds_a_terminal_prompt() => {
             cmd.stdin(std::process::Stdio::null());
-            let quiet = crate::log::StageLogger::new("git remote", crate::log::Verbosity::Quiet);
+            let quiet = crate::log::StageLogger::new("git remote", crate::log::Verbosity::Quiet)
+                .with_child_env(&cmd);
             let shown = format!("git {}", shown_git_args(args));
             crate::run::run_capture_timeout(&mut cmd, &quiet, &shown, limit).map_err(|e| {
                 if crate::run::ToolLimit::ci_bounds_a_held_prompt() {
@@ -351,7 +360,22 @@ fn git_capture_limited(
 /// `https://ghp_xxx@github.com/...` produced by an `extraHeader` config
 /// leak) is scrubbed in the bail message.
 pub(crate) fn git_output_in(cwd: &Path, args: &[&str]) -> Result<String> {
-    let output = git_capture_in(cwd, args)?;
+    git_stdout(git_capture_in(cwd, args)?, args)
+}
+
+/// [`git_output_in`] for a remote read under `limit` instead of its
+/// subcommand's own, with `envs` set on git.
+pub(crate) fn git_output_limited_in(
+    cwd: &Path,
+    args: &[&str],
+    limit: std::time::Duration,
+    envs: &[(&str, &str)],
+) -> Result<String> {
+    git_stdout(git_capture_limited(cwd, args, Some(limit), envs)?, args)
+}
+
+/// Git's trimmed stdout, or an error quoting its stderr (else its stdout).
+fn git_stdout(output: std::process::Output, args: &[&str]) -> Result<String> {
     if !output.status.success() {
         let stderr_raw = shown_git_text(&String::from_utf8_lossy(&output.stderr), args);
         let stderr_trim = stderr_raw.trim();

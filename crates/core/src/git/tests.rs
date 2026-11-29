@@ -2431,7 +2431,7 @@ fn create_tag_local_only_upgrades_unsigned_reuse_to_signed() {
     let log = crate::log::StageLogger::new("test", crate::log::Verbosity::Quiet);
 
     // Seed the exact debris the bug is about: an UNSIGNED annotated tag at HEAD.
-    let seeded = create_tag_local_only(tmp.path(), "v1.0.0", "seed", false, false, &log);
+    let seeded = create_tag_local_only(tmp.path(), "v1.0.0", "seed", "origin", false, false, &log);
     assert!(seeded.is_ok(), "seeding unsigned tag failed: {seeded:?}");
     assert!(
         !tag_is_signed(tmp.path(), "v1.0.0").unwrap(),
@@ -2439,7 +2439,7 @@ fn create_tag_local_only_upgrades_unsigned_reuse_to_signed() {
     );
 
     // Re-run with sign=true: the reuse branch must delete + re-create signed.
-    let re = create_tag_local_only(tmp.path(), "v1.0.0", "seed", false, true, &log);
+    let re = create_tag_local_only(tmp.path(), "v1.0.0", "seed", "origin", false, true, &log);
     assert!(re.is_ok(), "signed re-run failed: {re:?}");
     assert!(
         tag_is_signed(tmp.path(), "v1.0.0").unwrap(),
@@ -2456,12 +2456,12 @@ fn create_tag_local_only_reuses_already_signed_tag() {
     let _keydir = init_repo_with_ssh_signing(tmp.path());
     let log = crate::log::StageLogger::new("test", crate::log::Verbosity::Quiet);
 
-    let first = create_tag_local_only(tmp.path(), "v1.0.0", "seed", false, true, &log);
+    let first = create_tag_local_only(tmp.path(), "v1.0.0", "seed", "origin", false, true, &log);
     assert!(first.is_ok(), "first signed create failed: {first:?}");
     assert!(tag_is_signed(tmp.path(), "v1.0.0").unwrap());
 
     // Re-run over the already-signed tag: idempotent reuse, still signed.
-    let again = create_tag_local_only(tmp.path(), "v1.0.0", "seed", false, true, &log);
+    let again = create_tag_local_only(tmp.path(), "v1.0.0", "seed", "origin", false, true, &log);
     assert!(again.is_ok(), "signed reuse failed: {again:?}");
     assert!(
         tag_is_signed(tmp.path(), "v1.0.0").unwrap(),
@@ -8477,6 +8477,7 @@ mod remote_time_limits {
             repo.path(),
             &["push", &url, "refs/tags/v1.0.0"],
             Some(std::time::Duration::from_millis(500)),
+            &[],
         )
         .expect_err("the push outlives its limit");
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
@@ -9271,6 +9272,152 @@ fn the_release_remote_names_the_release_repository_on_its_forges_host() {
     );
 }
 
+/// Each spelling a remote of the release repository is written in is the
+/// release remote: an ssh config alias, a port, another case, GitHub's ssh
+/// host on port 443, a trailing slash, an Enterprise host named by its API
+/// alone and one served under a base path. A remote on a host the config
+/// does not name, and a mirror on another forge, leave `origin` standing in,
+/// with the warning naming the repository.
+/// An `origin` that `url.<base>.insteadOf` rewrites to a local mirror still
+/// names its repository by the URL written in the config.
+#[test]
+fn an_origin_rewritten_to_a_local_mirror_is_read_by_its_written_url() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path();
+    init_repo_with_tags(dir, &[]);
+    let mirror = tempfile::TempDir::new().unwrap();
+    for args in [
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/widget.git",
+        ],
+        vec![
+            "config",
+            &format!("url.{}.insteadOf", mirror.path().display()),
+            "https://github.com/acme/widget.git",
+        ],
+    ] {
+        let out = crate::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = std::process::Command::new("git");
+                cmd.args(&args).current_dir(dir);
+                cmd
+            },
+            "git",
+        );
+        assert!(out.status.success(), "git {args:?}");
+    }
+    let pair = ("acme".to_string(), "widget".to_string());
+    assert_eq!(super::remote::detect_github_repo_in(dir).unwrap(), pair);
+    assert_eq!(super::remote::detect_owner_repo_in(dir).unwrap(), pair);
+    assert_eq!(
+        super::detect_remote_web_base_in(dir).unwrap(),
+        "https://github.com/acme/widget"
+    );
+    assert_eq!(
+        super::detect_origin_remote_host_in(dir).as_deref(),
+        Some("github.com")
+    );
+}
+
+#[test]
+fn every_spelling_of_the_release_repository_names_the_release_remote() {
+    use crate::config::Config;
+    let github = "release:\n  github: { owner: Acme, name: Proj }\n";
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("ssh-alias", "git@github-work:acme/proj.git", "", "up"),
+        (
+            "ssh-port22",
+            "ssh://git@github.com:22/Acme/Proj.git",
+            "",
+            "up",
+        ),
+        ("https-case", "https://GitHub.com/ACME/proj.git", "", "up"),
+        (
+            "ssh443",
+            "ssh://git@ssh.github.com:443/acme/proj.git",
+            "",
+            "up",
+        ),
+        ("trailing-slash", "https://github.com/acme/proj/", "", "up"),
+        (
+            "ghe-api-only",
+            "https://ghe.corp/acme/proj.git",
+            "github_urls:\n  api: https://ghe.corp/api/v3/\n",
+            "up",
+        ),
+        (
+            "ghe-no-urls",
+            "https://ghe.corp/acme/proj.git",
+            "",
+            "origin",
+        ),
+        (
+            "ghe-pathprefix",
+            "https://corp.example/git/acme/proj.git",
+            "github_urls:\n  api: https://corp.example/git/api/v3/\n  download: https://corp.example/git/\n",
+            "up",
+        ),
+        (
+            "gitlab-mirror",
+            "git@gitlab.com:acme/proj.git",
+            "",
+            "origin",
+        ),
+    ];
+    for (label, url, urls, expected) in cases {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path();
+        init_repo_with_tags(dir, &[]);
+        for (name, remote) in [("origin", "https://github.com/me/fork.git"), ("up", url)] {
+            let out = crate::test_helpers::output_with_spawn_retry(
+                || {
+                    let mut cmd = std::process::Command::new("git");
+                    cmd.args(["remote", "add", name, remote]).current_dir(dir);
+                    cmd
+                },
+                "git",
+            );
+            assert!(out.status.success(), "{label}: git remote add {name}");
+        }
+        let config: Config =
+            serde_yaml_ng::from_str(&format!("project_name: p\n{urls}{github}")).unwrap();
+        let choice = super::release_remote_choice_in(dir, &config);
+        assert_eq!(choice.name, *expected, "{label}: {url}");
+        assert_eq!(super::release_remote_in(dir, &config), *expected, "{label}");
+        let warning = choice.fallback_warning();
+        if *expected == "origin" {
+            let host = if urls.is_empty() {
+                "github.com"
+            } else {
+                "corp"
+            };
+            let warning = warning.unwrap_or_else(|| panic!("{label}: no fallback warning"));
+            assert!(
+                warning.starts_with(&format!(
+                    "no remote names the release repository Acme/Proj ({host}), so tags are read from 'origin'"
+                )),
+                "{label}: {warning}"
+            );
+            assert!(
+                warning.contains("--push-remote <remote>"),
+                "{label}: {warning}"
+            );
+        } else {
+            assert_eq!(warning, None, "{label}");
+        }
+    }
+    // A clone with no `origin` reads its own tags; no remote is named.
+    let tmp = tempfile::TempDir::new().unwrap();
+    init_repo_with_tags(tmp.path(), &[]);
+    let config: Config = serde_yaml_ng::from_str(&format!("project_name: p\n{github}")).unwrap();
+    let choice = super::release_remote_choice_in(tmp.path(), &config);
+    assert_eq!(choice.name, "origin");
+    assert_eq!(choice.fallback_warning(), None, "no remote at all");
+}
+
 /// Every production function that lists a remote's tags to read a tag
 /// family's newest tag names the remote through the one resolver
 /// ([`super::release_remote_in`], or `anodizer tag`'s `push_remote`, which
@@ -9286,18 +9433,25 @@ fn every_remote_tag_listing_names_its_remote_through_the_release_remote_resolver
         }
         let path = &source.path;
         for body in source.bodies.iter().map(|b| without_comments(b)) {
-            let lists = ["RemoteTags::read(", "list_remote_tag_names_in("]
-                .iter()
-                .any(|call| body.contains(call));
+            let lists = [
+                "RemoteTags::read(",
+                "RemoteTags::read_rehearsal(",
+                "RemoteTags::read_for_a_tag_run(",
+                "list_remote_tag_names_in(",
+            ]
+            .iter()
+            .any(|call| body.contains(call));
             if !lists {
                 continue;
             }
             let name = body.lines().next().unwrap_or_default().trim().to_string();
             listers.push(name.clone());
             assert!(
-                body.contains("release_remote_in(") || body.contains("push_remote("),
+                body.contains("release_remote_in(")
+                    || body.contains("release_remote_choice_in(")
+                    || body.contains("push_remote("),
                 "{} `{name}` lists a remote's tags without naming the remote through \
-                 release_remote_in or push_remote",
+                 release_remote_in, release_remote_choice_in or push_remote",
                 path.display()
             );
         }

@@ -623,6 +623,7 @@ impl TestContextBuilder {
             allow_snapshot_publish: false,
             publisher_allowlist: self.publisher_allowlist,
             changelog_aggregate_set: None,
+            split_selection: false,
         };
 
         let mut ctx = Context::new(config, options);

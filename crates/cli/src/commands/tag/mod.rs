@@ -17,10 +17,24 @@ mod workspace_bump;
 
 /// The remote `anodizer tag` pushes to and plans from: `--push-remote` when
 /// given, else the remote the repository releases from
-/// ([`git::release_remote_in`], which `check config`, the standalone
-/// preflight and the release read too).
-pub(crate) fn push_remote(flag: Option<&str>, root: &Path, config: &Config) -> String {
-    flag.map_or_else(|| git::release_remote_in(root, config), str::to_string)
+/// ([`git::release_remote_choice_in`], which `check config`, the standalone
+/// preflight and the release read too). A release repository no remote
+/// names is reported once, at verbose level on a `rehearsal`.
+pub(crate) fn push_remote(
+    flag: Option<&str>,
+    root: &Path,
+    config: &Config,
+    log: &StageLogger,
+    rehearsal: bool,
+) -> String {
+    match flag {
+        Some(remote) => remote.to_string(),
+        None => {
+            let choice = git::release_remote_choice_in(root, config);
+            choice.report_fallback(log, rehearsal);
+            choice.name
+        }
+    }
 }
 
 pub(crate) use bump_detect::*;

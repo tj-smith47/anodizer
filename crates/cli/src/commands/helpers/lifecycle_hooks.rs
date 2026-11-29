@@ -139,14 +139,15 @@ pub(crate) fn run_after_lanes(
 /// fires them, the leg the announce stage also runs from; otherwise the run
 /// without a `--publishers` list fires them at its end. In a release split
 /// across legs that is before any publisher a later leg runs: anodizer's
-/// own workflow publishes npm, PyPI and crates.io on a leg after it. A run
-/// carrying only crates without a GitHub release, while another crate under
-/// the same tag has one, fires its crates' lanes and leaves the root lane to
-/// that crate's run (`crate_scope::root_after_lane_held`).
+/// own workflow publishes npm, PyPI and crates.io on a leg after it. The
+/// root lane fires once per tag: a run the operator split by crate that
+/// does not carry the crate owning a shared tag fires its crates' lanes and
+/// leaves the root lane to the run that carries the owner
+/// (`crate_scope::root_after_lane_held`).
 ///
 /// A run that holds them back prints the reason
-/// (`AfterLanesHeld::line`, `ROOT_AFTER_LANE_HELD`) when it has an after
-/// hook to fire.
+/// (`AfterLanesHeld::line`, `root_after_lane_held_line`) when it has an
+/// after hook to fire.
 pub(crate) fn run_release_after_lanes(
     ctx: &mut Context,
     config: &Config,
@@ -160,11 +161,16 @@ pub(crate) fn run_release_after_lanes(
         }
         return Ok(());
     }
-    let root_held = anodizer_core::crate_scope::root_after_lane_held(ctx, only);
-    if root_held && !ctx.should_skip("after") && root_after_configured(config) {
-        log.status(anodizer_core::crate_scope::ROOT_AFTER_LANE_HELD);
+    let root_owner = anodizer_core::crate_scope::root_after_lane_held(ctx, only);
+    if let Some(owner) = &root_owner
+        && !ctx.should_skip("after")
+        && root_after_configured(config)
+    {
+        log.status(&anodizer_core::crate_scope::root_after_lane_held_line(
+            owner,
+        ));
     }
-    run_after_lanes(ctx, config, only, !root_held, dry_run, log)
+    run_after_lanes(ctx, config, only, root_owner.is_none(), dry_run, log)
 }
 
 fn root_after_configured(config: &Config) -> bool {

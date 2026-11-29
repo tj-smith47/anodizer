@@ -357,6 +357,18 @@ impl Config {
             .unwrap_or(&self.project_name)
     }
 
+    /// The release block of the repository: the release owner's resolved
+    /// block (the top-level `release:` folded in at load), else the
+    /// top-level block for a config with no crate carrying one.
+    pub fn owner_release(&self) -> Option<&crate::config::ReleaseConfig> {
+        let owner = self.release_owner_crate_name();
+        self.repository_universe()
+            .into_iter()
+            .find(|c| c.name == owner)
+            .and_then(|c| c.release.as_ref())
+            .or(self.release.as_ref())
+    }
+
     /// Every crate of the repository: the universe a workspace overlay
     /// recorded ([`Config::repository_crates`]) before it narrowed
     /// `crates`, else [`Self::crate_universe`].

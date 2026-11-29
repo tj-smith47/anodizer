@@ -132,8 +132,8 @@ pub(super) fn is_homebrew_core(owner: &str, repo: &str) -> bool {
 }
 
 /// Derive the source-repo `(owner, repo)` for the default tarball URL: the
-/// entry's crate's ([`entry_crate_name`]) `release.github`, then the top-level
-/// `release.github`, then the origin remote — the latter two via the
+/// entry's crate's ([`entry_crate_name`]) `release.github`, then the release
+/// owner's ([`Config::owner_release`](anodizer_core::config::Config::owner_release)), then the origin remote — the latter two via the
 /// canonical [`resolve_github_slug_in`](anodizer_core::git::resolve_github_slug_in)
 /// (config override → remote, applied once),
 /// so the repo identity is never re-parsed ad hoc.
@@ -144,7 +144,7 @@ fn source_repo_coords(ctx: &Context, cfg: &HomebrewCoreConfig) -> Option<(String
     let gh = scoped
         .and_then(|c| c.release.as_ref())
         .and_then(|r| r.github.as_ref())
-        .or_else(|| ctx.config.release.as_ref().and_then(|r| r.github.as_ref()));
+        .or_else(|| ctx.config.owner_release().and_then(|r| r.github.as_ref()));
     // A configured `release.github` is the slug override; absent one, the
     // resolver derives once from the origin remote.
     let owner = gh.and_then(|g| ctx.render_template(&g.owner).ok());

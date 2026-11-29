@@ -674,7 +674,15 @@ pub(crate) fn run_per_crate_tag(
                 if created.contains(&tag.as_str()) {
                     continue;
                 }
-                git::create_tag_local_only(&cwd, tag, message, false, controls.sign, log)?;
+                git::create_tag_local_only(
+                    &cwd,
+                    tag,
+                    message,
+                    controls.remote,
+                    false,
+                    controls.sign,
+                    log,
+                )?;
                 created.push(tag.as_str());
             }
         }
@@ -724,7 +732,15 @@ pub(crate) fn run_per_crate_tag(
                 if previewed.contains(&tag.as_str()) {
                     continue;
                 }
-                git::create_tag_local_only(&cwd, tag, message, true, controls.sign, log)?;
+                git::create_tag_local_only(
+                    &cwd,
+                    tag,
+                    message,
+                    controls.remote,
+                    true,
+                    controls.sign,
+                    log,
+                )?;
                 previewed.push(tag.as_str());
             }
         }

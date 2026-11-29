@@ -51,7 +51,7 @@ pub(crate) fn fetch_github_commits_with_binary(
     let token = ctx.options.token.as_deref();
     // Config override (`release.github`) wins over the origin remote so the
     // changelog API target matches the configured release repo.
-    let gh = ctx.config.release.as_ref().and_then(|r| r.github.as_ref());
+    let gh = ctx.config.owner_release().and_then(|r| r.github.as_ref());
     let slug = resolve_github_slug_in(
         gh.map(|g| g.owner.as_str()),
         gh.map(|g| g.name.as_str()),

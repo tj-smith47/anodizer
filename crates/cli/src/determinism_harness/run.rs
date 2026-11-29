@@ -504,6 +504,7 @@ impl Harness {
                         report: &report,
                         harness_targets: self.targets.as_deref(),
                         version_hint: &self.version_hint,
+                        selection: self.crate_name.as_slice(),
                     },
                     &log,
                 )

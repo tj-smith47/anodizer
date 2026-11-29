@@ -528,13 +528,28 @@ fn write_prepared_context(ctx: &Context, log: &StageLogger) -> Result<()> {
         .map(|g| g.commit.clone())
         .unwrap_or_default();
     let dist = ctx.config.dist.clone();
-    crate::determinism_harness::write_prepared_dist_context(&dist, &commit, &ctx.version(), log)
-        .with_context(|| {
-            format!(
-                "writing context.json under the prepared dist {}",
-                anodizer_core::path_util::display_path(&dist)
-            )
-        })?;
+    let selection: Vec<String> = if ctx.options.split_selection {
+        ctx.config
+            .selected_crates(&ctx.options.selected_crates)
+            .into_iter()
+            .map(|c| c.name.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    crate::determinism_harness::write_prepared_dist_context(
+        &dist,
+        &commit,
+        &ctx.version(),
+        &selection,
+        log,
+    )
+    .with_context(|| {
+        format!(
+            "writing context.json under the prepared dist {}",
+            anodizer_core::path_util::display_path(&dist)
+        )
+    })?;
     log.status(&format!(
         "wrote {}; publish it with `anodizer release --publish-only`",
         anodizer_core::path_util::display_path(&dist.join(anodizer_core::dist::CONTEXT_JSON))

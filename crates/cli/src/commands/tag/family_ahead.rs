@@ -308,13 +308,18 @@ pub(crate) fn families_ahead_warnings(config: &Config, root: &Path) -> Vec<Strin
     if families.is_empty() {
         return Vec::new();
     }
-    let remote = git::RemoteTags::read(root, &git::release_remote_in(root, config));
+    let choice = git::release_remote_choice_in(root, config);
+    let remote = git::RemoteTags::read(root, &choice.name);
     let reads = TagReads {
         root,
         git_config: config.git.as_ref(),
         remote: &remote,
     };
-    let mut warnings: Vec<String> = remote.unreadable_warning().into_iter().collect();
+    let mut warnings: Vec<String> = choice
+        .fallback_warning()
+        .into_iter()
+        .chain(remote.unreadable_warning())
+        .collect();
     for prefixes in families {
         let first = ResolvedConfig {
             tag_prefix: prefixes[0].clone(),

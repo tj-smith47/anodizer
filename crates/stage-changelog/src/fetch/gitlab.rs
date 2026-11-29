@@ -48,7 +48,7 @@ pub(crate) fn fetch_gitlab_commits(
 
     // Project ID = owner/repo: config override (`release.gitlab`) wins over
     // the origin remote. URL-encode slashes below.
-    let cfg = ctx.config.release.as_ref().and_then(|r| r.gitlab.as_ref());
+    let cfg = ctx.config.owner_release().and_then(|r| r.gitlab.as_ref());
     let slug = resolve_repo_slug_in(
         cfg.map(|c| c.owner.as_str()),
         cfg.map(|c| c.name.as_str()),

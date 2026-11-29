@@ -336,6 +336,7 @@ pub(crate) fn load_config_from_str(path: &Path, content: &str) -> Result<Config>
     // downstream stages can read from `crate_cfg.<field>` regardless of
     // whether the value was set per-crate or hoisted to defaults.
     anodizer_core::defaults_merge::apply_defaults(&mut config);
+    anodizer_core::defaults_merge::apply_root_release(&mut config);
 
     // Derive the tag family for every crate that still omits one, from the
     // repo-level signal (`tag.tag_prefix`, or a Cargo lockstep workspace), so

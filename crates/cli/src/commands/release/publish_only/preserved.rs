@@ -23,6 +23,8 @@ pub(super) struct PreservedDistContext {
     pub(super) version: String,
     #[serde(default)]
     pub(super) commit: String,
+    #[serde(default)]
+    pub(super) selection: Vec<String>,
 }
 
 /// Per-artifact entry in `context.json`: name + relative path,
@@ -231,6 +233,11 @@ pub(super) fn merge_preserved_contexts(
         }
         for t in &c.targets {
             targets.insert(t.clone());
+        }
+        for name in &c.selection {
+            if !merged.selection.contains(name) {
+                merged.selection.push(name.clone());
+            }
         }
         for a in &c.artifacts {
             merged.artifacts.push(PreservedArtifact {

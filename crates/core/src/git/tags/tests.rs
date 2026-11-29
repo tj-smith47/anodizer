@@ -152,23 +152,54 @@ mod create_tag_local_only_tests {
     fn recreating_tag_at_same_head_is_idempotent() {
         let repo = init_repo();
         let log = crate::log::StageLogger::new("test", crate::log::Verbosity::Quiet);
-        create_tag_local_only(repo.path(), "v1.0.0", "Release v1.0.0", false, false, &log)
-            .expect("first create must succeed");
+        create_tag_local_only(
+            repo.path(),
+            "v1.0.0",
+            "Release v1.0.0",
+            "origin",
+            false,
+            false,
+            &log,
+        )
+        .expect("first create must succeed");
         // Same tag, same HEAD — the leftover-from-failed-push case.
-        create_tag_local_only(repo.path(), "v1.0.0", "Release v1.0.0", false, false, &log)
-            .expect("re-creating a tag that already points at HEAD must be idempotent");
+        create_tag_local_only(
+            repo.path(),
+            "v1.0.0",
+            "Release v1.0.0",
+            "origin",
+            false,
+            false,
+            &log,
+        )
+        .expect("re-creating a tag that already points at HEAD must be idempotent");
     }
 
     #[test]
     fn recreating_tag_at_different_commit_fails_actionably() {
         let repo = init_repo();
         let log = crate::log::StageLogger::new("test", crate::log::Verbosity::Quiet);
-        create_tag_local_only(repo.path(), "v1.0.0", "Release v1.0.0", false, false, &log)
-            .expect("first create must succeed");
+        create_tag_local_only(
+            repo.path(),
+            "v1.0.0",
+            "Release v1.0.0",
+            "origin",
+            false,
+            false,
+            &log,
+        )
+        .expect("first create must succeed");
         commit_change(repo.path());
-        let err =
-            create_tag_local_only(repo.path(), "v1.0.0", "Release v1.0.0", false, false, &log)
-                .expect_err("stale tag at a different commit must fail");
+        let err = create_tag_local_only(
+            repo.path(),
+            "v1.0.0",
+            "Release v1.0.0",
+            "upstream",
+            false,
+            false,
+            &log,
+        )
+        .expect_err("stale tag at a different commit must fail");
         let msg = err.to_string();
         assert!(msg.contains("v1.0.0"), "error must name the tag: {msg}");
         assert!(
@@ -178,6 +209,10 @@ mod create_tag_local_only_tests {
         assert!(
             msg.contains("anodizer tag rollback") && msg.contains("git tag -d v1.0.0"),
             "error must suggest a remedy: {msg}"
+        );
+        assert!(
+            msg.contains("push it (git push upstream v1.0.0)") && !msg.contains("<remote>"),
+            "the push remedy names the remote the run pushes to: {msg}"
         );
     }
 
@@ -254,8 +289,16 @@ mod create_tag_local_only_tests {
         let repo = init_repo();
         let _keydir = configure_ssh_signing(repo.path());
         let log = crate::log::StageLogger::new("test", crate::log::Verbosity::Quiet);
-        create_tag_local_only(repo.path(), "v2.0.0", "Release v2.0.0", false, true, &log)
-            .expect("signed tag creation must succeed");
+        create_tag_local_only(
+            repo.path(),
+            "v2.0.0",
+            "Release v2.0.0",
+            "origin",
+            false,
+            true,
+            &log,
+        )
+        .expect("signed tag creation must succeed");
         let body = cat_file_tag(repo.path(), "v2.0.0");
         assert!(
             body.contains("-----BEGIN SSH SIGNATURE-----"),
@@ -269,8 +312,16 @@ mod create_tag_local_only_tests {
         // Signing is configured but NOT requested — the tag must stay unsigned.
         let _keydir = configure_ssh_signing(repo.path());
         let log = crate::log::StageLogger::new("test", crate::log::Verbosity::Quiet);
-        create_tag_local_only(repo.path(), "v2.0.0", "Release v2.0.0", false, false, &log)
-            .expect("unsigned tag creation must succeed");
+        create_tag_local_only(
+            repo.path(),
+            "v2.0.0",
+            "Release v2.0.0",
+            "origin",
+            false,
+            false,
+            &log,
+        )
+        .expect("unsigned tag creation must succeed");
         let body = cat_file_tag(repo.path(), "v2.0.0");
         assert!(
             !body.contains("-----BEGIN SSH SIGNATURE-----"),
@@ -1187,9 +1238,19 @@ fn a_familys_tags_are_listed_by_the_one_reader() {
 fn every_newest_tag_reader_takes_the_release_remotes_listing() {
     const HANDED_THE_LISTING: &[(&str, &str)] = &[(
         "cli/src/commands/release/crate_select.rs",
-        "change detection: its callers hand it the listing (`release`'s crate selection reads \
-         `RemoteTags::read` over `release_remote_in`, `tag` its own one listing)",
+        "change detection: its callers hand it the listing as a parameter (`release`'s crate \
+         selection reads `RemoteTags::read` over `release_remote_choice_in`, `tag` its own one \
+         listing)",
     )];
+    const READERS: &[&str] = &[
+        "cli/src/commands/helpers/git_context.rs",
+        "cli/src/commands/helpers/git_context.rs",
+        "cli/src/commands/release/crate_select.rs",
+        "cli/src/commands/release/run.rs",
+        "core/src/crate_scope.rs",
+        "core/src/release_tag.rs",
+        "stage-changelog/src/run.rs",
+    ];
     let mut clone_only = Vec::new();
     let mut among = Vec::new();
     let mut unlisted = Vec::new();
@@ -1205,12 +1266,14 @@ fn every_newest_tag_reader_takes_the_release_remotes_listing() {
             {
                 clone_only.push(key.clone());
             }
-            if body.contains("find_latest_tag_matching_among_in(") {
+            let body = crate::test_helpers::test_sources::without_comments(body);
+            let needle = "find_latest_tag_matching_among_in(";
+            for (at, _) in body.match_indices(needle) {
                 among.push(key.clone());
-                if !body.contains("remote_tags(")
-                    && !HANDED_THE_LISTING.iter().any(|(p, _)| *p == key)
-                {
-                    unlisted.push(key.clone());
+                let listing = last_call_argument(&body[at + needle.len()..]);
+                let handed = HANDED_THE_LISTING.iter().any(|(p, _)| *p == key);
+                if !listing_reaches_the_call(&body, &listing, handed) {
+                    unlisted.push(format!("{key}: {listing}"));
                 }
             }
         }
@@ -1221,11 +1284,296 @@ fn every_newest_tag_reader_takes_the_release_remotes_listing() {
     );
     assert!(
         unlisted.is_empty(),
-        "these search a family's newest tag without the release remote's listing: {unlisted:?}"
+        "these search a family's newest tag without handing it the release remote's \
+         listing: {unlisted:?}"
     );
-    assert!(
-        among.len() >= 7,
-        "the scan read {} newest-tag readers, expected at least 7: {among:?}",
-        among.len()
+    among.sort();
+    assert_eq!(
+        among, READERS,
+        "the newest-tag readers changed: list a new one in READERS once it is handed the \
+         release remote's listing"
     );
+}
+
+/// The last top-level argument of a call whose text starts right after its
+/// opening parenthesis, trimmed.
+fn last_call_argument(after_open: &str) -> String {
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, c) in after_open.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => {
+                return after_open[start..i]
+                    .trim()
+                    .trim_end_matches(',')
+                    .trim()
+                    .to_string();
+            }
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 && !after_open[i + 1..].trim_start().starts_with(')') => {
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    String::new()
+}
+
+/// Whether the listing handed to the search is the release remote's names:
+/// `….remote_tags(…).names()`, the `.names()` of a binding made from
+/// `remote_tags(`, or, for a body listed as handed the listing, one of its
+/// own parameters.
+fn listing_reaches_the_call(body: &str, listing: &str, handed: bool) -> bool {
+    if let Some(receiver) = listing.strip_suffix(".names()") {
+        if receiver.contains("remote_tags(") {
+            return true;
+        }
+        let binding = format!("let {receiver} = ");
+        return body
+            .lines()
+            .any(|l| l.trim_start().starts_with(&binding) && l.contains("remote_tags("));
+    }
+    let signature = body.split('{').next().unwrap_or_default();
+    handed && signature.contains(&format!("{listing}:"))
+}
+
+#[test]
+fn the_newest_tag_reader_scan_follows_the_listing_to_the_call() {
+    let call = |arg: &str| {
+        format!("fn f() {{\n    let r = ctx.remote_tags(\"x\");\n    find(a, b, {arg},\n    )\n}}")
+    };
+    let reads = |body: &str, handed| {
+        let at = body.find("find(").unwrap() + "find(".len();
+        listing_reaches_the_call(body, &last_call_argument(&body[at..]), handed)
+    };
+    assert!(reads(&call("ctx.remote_tags(\"release\").names()"), false));
+    assert!(reads(&call("r.names()"), false));
+    assert!(!reads(&call("None"), false));
+    assert!(!reads(&call("other.names()"), false));
+    let param = "fn g(remote: Option<&HashSet<String>>) {\n    find(a, remote)\n}";
+    assert!(reads(param, true));
+    assert!(!reads(param, false));
+}
+
+mod remote_listing {
+    use crate::git::RemoteTags;
+    use crate::log::{LogLevel, StageLogger, Verbosity};
+    use std::path::Path;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = crate::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = std::process::Command::new("git");
+                cmd.args(args)
+                    .current_dir(dir)
+                    .env("GIT_AUTHOR_NAME", "t")
+                    .env("GIT_AUTHOR_EMAIL", "t@t.com")
+                    .env("GIT_COMMITTER_NAME", "t")
+                    .env("GIT_COMMITTER_EMAIL", "t@t.com");
+                cmd
+            },
+            "git",
+        );
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn clone_with_origin(origin: &str) -> tempfile::TempDir {
+        let work = tempfile::tempdir().unwrap();
+        git(work.path(), &["init", "-q", "-b", "master"]);
+        git(work.path(), &["remote", "add", "origin", origin]);
+        work
+    }
+
+    /// One process lists a remote once: a second read of the same remote in
+    /// the same repository returns the first listing, even after the remote
+    /// is gone, until the remote names another URL.
+    #[test]
+    fn a_remote_is_listed_once_per_process() {
+        let bare = tempfile::tempdir().unwrap();
+        git(bare.path(), &["init", "-q", "--bare", "-b", "master"]);
+        let work = clone_with_origin(bare.path().to_str().unwrap());
+        std::fs::write(work.path().join("a"), "0").unwrap();
+        git(work.path(), &["add", "a"]);
+        git(work.path(), &["commit", "-q", "-m", "a"]);
+        git(work.path(), &["tag", "v1.0.0"]);
+        git(work.path(), &["push", "-q", "origin", "master", "v1.0.0"]);
+        let first = RemoteTags::read(work.path(), "origin");
+        assert!(
+            first.names().is_some_and(|n| n.contains("v1.0.0")),
+            "{first:?}"
+        );
+        drop(bare);
+        assert_eq!(RemoteTags::read(work.path(), "origin"), first);
+        assert_eq!(RemoteTags::read_rehearsal(work.path(), "origin"), first);
+        let other = tempfile::tempdir().unwrap();
+        git(other.path(), &["init", "-q", "--bare", "-b", "master"]);
+        git(
+            work.path(),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                other.path().to_str().unwrap(),
+            ],
+        );
+        assert_eq!(
+            RemoteTags::read(work.path(), "origin"),
+            RemoteTags::Listed(Default::default()),
+            "a remote pointed at another repository is listed again"
+        );
+    }
+
+    /// A push or a remote delete this process makes drops the repository's
+    /// listings, so a later read sees the tag the run itself wrote or removed.
+    #[test]
+    fn a_push_or_delete_this_process_makes_lists_the_remote_again() {
+        let bare = tempfile::tempdir().unwrap();
+        git(bare.path(), &["init", "-q", "--bare", "-b", "master"]);
+        let work = clone_with_origin(bare.path().to_str().unwrap());
+        std::fs::write(work.path().join("a"), "0").unwrap();
+        git(work.path(), &["add", "a"]);
+        git(work.path(), &["commit", "-q", "-m", "a"]);
+        git(work.path(), &["push", "-q", "origin", "master"]);
+        let held = |tag: &str| {
+            RemoteTags::read(work.path(), "origin")
+                .names()
+                .is_some_and(|n| n.contains(tag))
+        };
+        assert!(!held("v1.0.0"));
+        let (log, _capture) = StageLogger::with_capture("tag", Verbosity::Normal);
+        crate::git::create_and_push_tag_in(work.path(), "v1.0.0", "m", false, false, &log, true)
+            .unwrap();
+        assert!(held("v1.0.0"), "a tag this process pushed is listed");
+        crate::git::delete_remote_tag_in(work.path(), "v1.0.0").unwrap();
+        assert!(!held("v1.0.0"), "a tag this process deleted is gone");
+        git(work.path(), &["tag", "v1.1.0"]);
+        crate::git::push_branch_and_tags_atomic_in(
+            work.path(),
+            &crate::git::AtomicPushSpec {
+                remote: "origin",
+                branch: Some("master"),
+                tags: &["v1.1.0".to_string()],
+                dry_run: false,
+                strict: true,
+            },
+            &log,
+        )
+        .unwrap();
+        assert!(held("v1.1.0"), "an atomic push is listed");
+    }
+
+    /// `anodizer tag` facing a remote that does not answer asks again, then
+    /// stops before any write with an error that names the remote; a dry run
+    /// reads the clone's tags and warns once however often it is reported.
+    #[test]
+    fn a_tag_run_stops_on_an_unlistable_remote_and_a_dry_run_warns_once() {
+        let missing = tempfile::tempdir().unwrap();
+        let gone = missing.path().join("gone.git");
+        let work = clone_with_origin(gone.to_str().unwrap());
+        let (log, capture) = StageLogger::with_capture("tag", Verbosity::Normal);
+        let err = RemoteTags::read_for_a_tag_run(work.path(), "origin", &log, false)
+            .expect_err("an unlistable remote stops a real tag run");
+        let text = format!("{err:#}");
+        assert!(
+            text.starts_with("could not list tags on remote 'origin' (")
+                && text.contains("nothing was written")
+                && text.contains("preview with --dry-run"),
+            "{text}"
+        );
+        assert!(
+            !crate::error_class::is_deterministic(&err),
+            "a remote that does not answer is a transient failure: {text}"
+        );
+        let retries = capture
+            .printed_messages(LogLevel::Warn)
+            .into_iter()
+            .chain(capture.printed_messages(LogLevel::Status))
+            .filter(|m| m.contains("list tags on remote 'origin'"))
+            .count();
+        assert!(retries >= 1, "the retry says it asks again");
+
+        let dry = clone_with_origin(gone.to_str().unwrap());
+        let (log, capture) = StageLogger::with_capture("tag", Verbosity::Normal);
+        let listed = RemoteTags::read_for_a_tag_run(dry.path(), "origin", &log, true)
+            .expect("a dry run reads the clone's tags");
+        assert!(
+            matches!(listed, RemoteTags::Unreadable { .. }),
+            "{listed:?}"
+        );
+        listed.report_unreadable(&log, false);
+        listed.report_unreadable(&log, false);
+        let warned: Vec<_> = capture
+            .printed_messages(LogLevel::Warn)
+            .into_iter()
+            .filter(|m| m.contains("could not list tags on remote 'origin'"))
+            .collect();
+        assert_eq!(warned.len(), 1, "{warned:?}");
+    }
+
+    /// The listing runs ssh with `BatchMode=yes` added to the command git
+    /// would run, so a prompt nobody answers fails at once.
+    #[test]
+    fn the_listing_adds_batch_mode_to_the_ssh_command_git_would_run() {
+        use super::super::discover::batch_mode_ssh_command_from;
+        let work = clone_with_origin("ssh://git@example.invalid/acme/proj.git");
+        assert_eq!(
+            batch_mode_ssh_command_from(work.path(), None, None).as_deref(),
+            Some("ssh -o BatchMode=yes")
+        );
+        assert_eq!(
+            batch_mode_ssh_command_from(work.path(), Some("ssh -i k".into()), None).as_deref(),
+            Some("ssh -i k -o BatchMode=yes")
+        );
+        assert_eq!(
+            batch_mode_ssh_command_from(work.path(), None, Some("plink".into())),
+            None,
+            "GIT_SSH names a program that takes no -o option"
+        );
+        git(work.path(), &["config", "core.sshCommand", "myssh -p 2"]);
+        assert_eq!(
+            batch_mode_ssh_command_from(work.path(), None, None).as_deref(),
+            Some("myssh -p 2 -o BatchMode=yes")
+        );
+    }
+
+    /// Through a real `ls-remote`: the ssh program git starts is handed
+    /// `-o BatchMode=yes`.
+    #[cfg(unix)]
+    #[test]
+    fn the_ssh_git_starts_for_the_listing_is_handed_batch_mode() {
+        if std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some() {
+            return;
+        }
+        let tools = tempfile::tempdir().unwrap();
+        let record = tools.path().join("args");
+        let ssh = tools.path().join("fake-ssh");
+        crate::test_helpers::fake_tool::write_executable_script(
+            &ssh,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 1\n",
+                record.display()
+            ),
+        );
+        let work = clone_with_origin("ssh://git@example.invalid/acme/proj.git");
+        git(
+            work.path(),
+            &["config", "core.sshCommand", ssh.to_str().unwrap()],
+        );
+        let listed = RemoteTags::read(work.path(), "origin");
+        assert!(
+            matches!(listed, RemoteTags::Unreadable { .. }),
+            "{listed:?}"
+        );
+        let args = std::fs::read_to_string(&record).expect("git started the ssh program");
+        let args: Vec<&str> = args.lines().collect();
+        assert!(
+            args.windows(2).any(|w| w == ["-o", "BatchMode=yes"]),
+            "{args:?}"
+        );
+    }
 }

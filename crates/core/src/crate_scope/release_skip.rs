@@ -149,10 +149,9 @@ pub fn release_skip_configured(ctx: &Context, crate_name: &str) -> bool {
 }
 
 /// The crates among the run's selection, narrowed to `only` when given,
-/// that have a `release:` block of their own: the one answer to "does this
-/// run carry a configured GitHub release". The top-level `release:` block
-/// is repository metadata (the remote, the changelog's repository) and no
-/// stage releases from it, so it is not counted.
+/// that have a resolved `release:` block (their own, with the top-level
+/// block folded in at load): the one answer to "does this run carry a
+/// configured GitHub release".
 pub fn configured_release_crates<'a>(
     ctx: &'a Context,
     only: Option<&[String]>,
@@ -229,39 +228,74 @@ pub fn after_lanes_held(ctx: &Context, only: Option<&[String]>) -> Option<AfterL
 }
 
 /// The skip line of a run that fires the after lanes of the crates it
-/// carries and leaves the root lane to the run that publishes the GitHub
-/// release of another crate under the same tag.
-pub const ROOT_AFTER_LANE_HELD: &str = "skipped root after hooks — another crate under this tag has a GitHub release; the run that publishes it fires them";
+/// carries and leaves the root lane to the run that carries `owner`, the
+/// crate that owns the shared tag ([`root_after_lane_held`]).
+pub fn root_after_lane_held_line(owner: &str) -> String {
+    format!("skipped root after hooks — the run that carries crate '{owner}' fires them")
+}
 
-/// Whether a release run that fires its crates' after lanes
-/// ([`after_lanes_held`] is `None`) leaves the root `after:` lane to
-/// another run: no crate it carries (the selection, narrowed to `only`) has
-/// a GitHub release its config keeps, and a crate it does not carry, under
-/// the same tag, has one. `release --crate a` and `release --crate b` of a
-/// lockstep workspace where only `b` has a `release:` block are two runs of
-/// one release; the root lane fires once, on `b`'s run, and each crate's
-/// lane on the run that carries it. Crates under different tag families
-/// are separate releases, so a crate's run there keeps its root lane.
-pub fn root_after_lane_held(ctx: &Context, only: Option<&[String]>) -> bool {
-    let carried: Vec<&crate::config::CrateConfig> = ctx
-        .config
-        .selected_crates(&ctx.options.selected_crates)
-        .into_iter()
+/// The crate whose run fires the root `after:` lane, when this run leaves
+/// it to that run; `None` when this run fires it.
+///
+/// The root lane fires once per tag. Only a release the operator split by
+/// crate on purpose (`ContextOptions::split_selection`: `--crate`,
+/// `--workspace`, or a publish run of a dist such a run wrote) can carry
+/// part of a shared tag. For each tag family among the crates this run
+/// carries (the selection, narrowed to `only`) that more than one crate
+/// shares, the owner is the first crate of the repository with a GitHub
+/// release its config keeps, else the release owner
+/// ([`crate::config::Config::release_owner_crate_name`]) when it shares
+/// the tag, else the first crate under the tag. The run carries the owner
+/// when it selected it, or the owner's GitHub release reaches this run; a
+/// run that does not carry the owner holds the root lane. Crates on tags of
+/// their own each fire it on their own run.
+pub fn root_after_lane_held(ctx: &Context, only: Option<&[String]>) -> Option<String> {
+    if !ctx.options.split_selection {
+        return None;
+    }
+    let selected = ctx.config.selected_crates(&ctx.options.selected_crates);
+    let carried: Vec<&crate::config::CrateConfig> = selected
+        .iter()
+        .copied()
         .filter(|c| only.is_none_or(|names| names.iter().any(|n| n == &c.name)))
         .collect();
     let keeps_release = |c: &crate::config::CrateConfig| {
         c.release.is_some() && !matches!(release_turned_off_by_config(ctx, &c.name), Ok(Some(_)))
     };
-    if carried.is_empty() || carried.iter().any(|c| keeps_release(c)) {
-        return false;
+    let universe = ctx.config.repository_universe();
+    let release_owner = ctx.config.release_owner_crate_name();
+    let mut families: Vec<String> = Vec::new();
+    for family in carried.iter().map(|c| c.tag_family_template()) {
+        if !families.contains(&family) {
+            families.push(family);
+        }
     }
-    ctx.config.repository_universe().into_iter().any(|other| {
-        !carried.iter().any(|c| c.name == other.name)
-            && keeps_release(other)
-            && carried
-                .iter()
-                .any(|c| c.tag_family_template() == other.tag_family_template())
-    })
+    for family in families {
+        let members: Vec<&crate::config::CrateConfig> = universe
+            .iter()
+            .copied()
+            .filter(|c| c.tag_family_template() == family)
+            .collect();
+        if members.len() < 2 {
+            continue;
+        }
+        let Some(owner) = members
+            .iter()
+            .find(|c| keeps_release(c))
+            .or_else(|| members.iter().find(|c| c.name == release_owner))
+            .or_else(|| members.first())
+        else {
+            continue;
+        };
+        let carries_owner = carried.iter().any(|c| c.name == owner.name)
+            || (selected.iter().any(|c| c.name == owner.name)
+                && keeps_release(owner)
+                && !ctx.publisher_deselected("github-release"));
+        if !carries_owner {
+            return Some(owner.name.clone());
+        }
+    }
+    None
 }
 
 /// Whether this run releases `crate_name`, the one answer every step after

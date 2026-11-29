@@ -24,6 +24,7 @@ mod previous;
 mod tests;
 
 pub(crate) use crate::git::{git_output_in, has_remote_in};
+pub(crate) use discover::report_once;
 
 pub use discover::{
     FamilyTag, RemoteTags, family_tag_versions_among, family_tag_versions_in,

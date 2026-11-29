@@ -374,6 +374,7 @@ once every crate's pass is through.
 |---|---|---|---|---|
 | `release` | ✅ | ✅ | ✅ | ✅ |
 | `release --snapshot` | ✅ | ✅ | ✅ | ✅ |
+| `release --crate a`, `--workspace w` (a shared tag whose owner the run does not carry) | ✅ | ✅ | ✅ | — |
 | `release --split` (each shard) | ✅ | ✅ | — | — |
 | `release --merge` | ✅ | ✅ | ✅ | ✅ |
 | `release --prepare` | ✅ | ✅ | — | — |
@@ -419,17 +420,29 @@ the run has a GitHub release that any run would publish (no `release:`
 block, a `release.skip` that is true, or a workspace whose `skip:` lists
 `release` or `github-release`), that is the run without `--publishers`.
 
-Crates under one tag (a lockstep workspace, a `workspaces:` group) released
-in separate `--crate` runs are one release. When only `b` has a GitHub
-release, `release --crate a` fires `a`'s `after` lane and leaves the root
-lane to `release --crate b`, which fires `b`'s lane and the root's:
+The root `after` lane fires once per tag. Crates under one tag (a lockstep
+workspace, a `workspaces:` group) released in separate `--crate` or
+`--workspace` runs are one release, and so is the `--publish-only` run of a
+dist one of those runs wrote. The crate that owns the tag is the first crate
+under it with a GitHub release, else the release owner (the first crate with a `release:` block),
+else the first crate under the tag. The run that carries the owner fires the
+root lane: the run that selected it, or one whose GitHub release of the owner
+is published by this run, even when the owner builds nothing into the dist.
+Every other run of the split fires its own crates' lanes and names that run.
+When only `b` has a GitHub release, `release --crate a` fires `a`'s `after`
+lane and `release --crate b` fires `b`'s lane and the root's:
 
 ```
-skipped root after hooks — another crate under this tag has a GitHub release; the run that publishes it fires them
+skipped root after hooks — the run that carries crate 'b' fires them
 ```
 
-Crates on their own tag families are separate releases, so each crate's run
-fires the root lane.
+A lockstep workspace with no `release:` block, split into `--crate a` and `--crate b` runs, fires the root lane once, on the run that carries `a`, the first crate.
+
+Crates on their own tag families are separate releases, so each
+crate's run fires the root lane. `release --all` selects every crate under the
+tag of a changed crate, so one run carries the whole tag.
+
+A project with no `release:` block whose every leg is a `--publishers` run fires no `after` lane on any leg; run one leg with `--skip=<the other legs' publishers>` in place of `--publishers`, and that leg fires them at its end.
 
 The `after` lanes fire on the leg that publishes the GitHub release. In a release split across legs, that is before any publisher a later leg runs: anodizer's own release workflow fires them on its publish job, before the job that publishes to npm, PyPI and crates.io.
 

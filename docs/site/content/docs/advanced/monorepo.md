@@ -120,10 +120,35 @@ Here `upstream` is the release remote: `anodizer tag` plans from its tags and
 pushes to it, and `check config`, preflight, `make_latest` and `promote`
 read its tags.
 
-When the remote cannot be listed, the clone's own tags decide and one
-warning says so. A release run with `--snapshot`, `--dry-run` or
-`--nightly` prints the line only under `-v`, so an offline machine does
-not change its output:
+A remote is matched by its host and its `owner/name`. The owner may carry
+the forge's base path (`git/acme` for `https://corp.example/git/`), and an
+ssh remote whose host is no forge anodizer knows (an ssh config `Host`
+alias such as `git@work:acme/widget.git`) is matched by `owner/name` alone.
+When no remote names the repository, `origin` stands in and one warning
+says so (at verbose level on a release rehearsal); a clone with no `origin`
+reads its own tags and prints nothing:
+
+```text
+no remote names the release repository acme/widget (github.com), so tags are read from 'origin'; add a remote for the repository, or name it with `anodizer tag --push-remote <remote>`
+```
+
+Each run lists a remote once, however many readers ask. A listing that does
+not answer within 30 seconds on a `--dry-run`, `--snapshot` or `--nightly`
+run, or 5 minutes otherwise, counts as unlistable, and an ssh listing never
+waits on a password or host-key prompt (`BatchMode=yes`) unless anodizer
+holds the terminal.
+
+When the remote cannot be listed, a real `anodizer tag` stops before it
+writes anything, with exit 1, after retrying the listing:
+
+```text
+could not list tags on remote 'origin' (…); nothing was written, since a tag only the remote holds would not be counted and a tag deleted there would be; run again once the remote answers, or preview with --dry-run
+```
+
+`tag --dry-run`, `bump`, preflight and every release run read the clone's
+own tags instead and say so once. A release run with `--snapshot`,
+`--dry-run` or `--nightly` prints the line only under `-v`, so an offline
+machine does not change its output:
 
 ```text
 could not list tags on remote 'origin' (…); tags are read from this clone alone, so a tag only the remote holds is not counted and a tag deleted on the remote still is

@@ -4924,6 +4924,10 @@ fn every_stage_fixture(dir: &Path, mode: &str) {
     for tag in &tags {
         git(&["tag", tag]);
     }
+    // The run lists the release remote's tags; reading the checkout in place
+    // of github.com keeps that listing on the machine and its tags listed.
+    let checkout = format!("url.{}.insteadOf", dir.display());
+    git(&["config", &checkout, "https://github.com/o/demo.git"]);
 }
 
 /// A dry run of every stage that writes a file leaves only `config.yaml`

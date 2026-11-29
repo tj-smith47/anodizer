@@ -155,6 +155,7 @@ fn ctx_entry(version: &str, commit: &str) -> PreservedDistContext {
         targets: vec![],
         version: version.to_string(),
         commit: commit.to_string(),
+        selection: vec![],
     }
 }
 

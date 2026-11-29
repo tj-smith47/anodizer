@@ -220,6 +220,12 @@ pub struct ContextOptions {
     /// byte-identical to the standalone formats: the single-track predicate
     /// lives in exactly one place and cannot drift.
     pub changelog_aggregate_set: Option<Vec<crate::config::CrateConfig>>,
+    /// The operator split the release by crate on purpose: an explicit
+    /// `--crate` / `--workspace` selection, or a publish run of a dist such
+    /// a run wrote. A run carrying only part of a shared tag then leaves the
+    /// root `after:` lane to the run that carries the tag's owner
+    /// (`crate_scope::root_after_lane_held`).
+    pub split_selection: bool,
 }
 
 impl Default for ContextOptions {
@@ -264,6 +270,7 @@ impl Default for ContextOptions {
             notify: false,
             allow_snapshot_publish: false,
             changelog_aggregate_set: None,
+            split_selection: false,
         }
     }
 }

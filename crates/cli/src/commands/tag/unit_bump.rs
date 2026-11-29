@@ -213,7 +213,8 @@ impl UnitBumps {
             ..Default::default()
         };
         let base = ResolvedConfig::from_config(config, &opts);
-        let remote = git::RemoteTags::read(root, &super::push_remote(None, root, config));
+        let remote =
+            git::RemoteTags::read(root, &super::push_remote(None, root, config, log, true));
         if let Some(warning) = remote.unreadable_warning() {
             log.verbose(&warning);
         }

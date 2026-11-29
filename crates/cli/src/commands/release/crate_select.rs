@@ -20,11 +20,15 @@ pub(crate) fn resolve_selected_crates(
                 crate::commands::helpers::project_root_for(opts.config_override.as_deref())?;
             // A tag withdrawn on the remote for a re-cut, which this clone
             // still holds, is not a crate's last tag, as `tag` reads it.
-            let remote_tags = git::RemoteTags::read(
-                &workspace_root,
-                &git::release_remote_in(&workspace_root, config),
-            );
-            remote_tags.report_unreadable(log, opts.snapshot || opts.dry_run || opts.nightly);
+            let rehearsal = opts.snapshot || opts.dry_run || opts.nightly;
+            let choice = git::release_remote_choice_in(&workspace_root, config);
+            choice.report_fallback(log, rehearsal);
+            let remote_tags = if rehearsal {
+                git::RemoteTags::read_rehearsal(&workspace_root, &choice.name)
+            } else {
+                git::RemoteTags::read(&workspace_root, &choice.name)
+            };
+            remote_tags.report_unreadable(log, rehearsal);
             detect_changed_crates(
                 &workspace_root,
                 all_known_crates,
@@ -294,9 +298,15 @@ pub(crate) fn detect_changed_crates(
         }
     }
 
-    // Propagate changes transitively via depends_on: if crate B depends on
-    // changed crate A, include B too. Use a fixed-point loop.
-    changed = propagate_dependents(crates, changed);
+    // A crate depending on a changed crate, and a crate under a changed
+    // crate's tag, are selected too, until neither adds one.
+    loop {
+        let before = changed.len();
+        changed = expand_to_shared_tags(crates, propagate_dependents(crates, changed), log);
+        if changed.len() == before {
+            break;
+        }
+    }
 
     // Check workspace-level files against the oldest tag
     if let Some((_, ref tag)) = oldest_tag {
@@ -308,6 +318,32 @@ pub(crate) fn detect_changed_crates(
     }
 
     Ok(changed)
+}
+
+/// Every crate cut under the tag of a changed crate: crates sharing one tag
+/// family release as one unit, so a change to one of them releases all of
+/// them, as the tags at HEAD select them.
+pub(crate) fn expand_to_shared_tags(
+    crates: &[CrateConfig],
+    changed: Vec<String>,
+    log: &StageLogger,
+) -> Vec<String> {
+    let families: Vec<String> = crates
+        .iter()
+        .filter(|c| changed.contains(&c.name))
+        .map(|c| c.tag_family_template())
+        .collect();
+    let mut out = changed;
+    for c in crates {
+        if !out.contains(&c.name) && families.contains(&c.tag_family_template()) {
+            log.verbose(&format!(
+                "crate '{}' shares the tag of a changed crate, so it is selected",
+                c.name
+            ));
+            out.push(c.name.clone());
+        }
+    }
+    out
 }
 
 /// Transitively propagate changed crates via `depends_on`.

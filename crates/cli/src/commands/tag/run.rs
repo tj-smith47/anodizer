@@ -91,11 +91,14 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
 
     // `effective_push` per-path resolution is computed at each call site so the
     // per-crate path can carry its own (true) default.
-    let remote = super::push_remote(
-        opts.push_remote.as_deref(),
-        &workspace_root_path,
-        &loaded_config,
-    );
+    let remote_choice = match opts.push_remote.as_deref() {
+        Some(remote) => git::ReleaseRemote {
+            name: remote.to_string(),
+            unmatched: None,
+        },
+        None => git::release_remote_choice_in(&workspace_root_path, &loaded_config),
+    };
+    let remote = remote_choice.name.clone();
     let config_push = tag_config.push;
     // Signed-tag selection is workspace-global: resolved once here and threaded
     // to every tag-creation call site (single/lockstep closure, github-api
@@ -278,12 +281,12 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     // clone can be stale: a tag deleted on the remote for a re-cut can survive locally
     // (in this or another clone) and would otherwise silently create the NEXT
     // version when the SAME one should be cut again. One ls-remote call per
-    // invocation; every tag read below shares the result. A network failure
-    // reads local tags with a warning, so offline tagging still works.
-    let remote_tags = git::RemoteTags::read(&workspace_root_path, &remote);
-    if let Some(warning) = remote_tags.unreadable_warning() {
-        log.warn(&warning);
-    }
+    // invocation; every tag read below shares the result. A remote that does
+    // not answer stops a real run before any write; a dry run reads local
+    // tags with a warning.
+    remote_choice.report_fallback(&log, false);
+    let remote_tags =
+        git::RemoteTags::read_for_a_tag_run(&workspace_root_path, &remote, &log, opts.dry_run)?;
     let reads = TagReads {
         root: &workspace_root_path,
         git_config: git_config.as_ref(),
@@ -477,6 +480,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
                     &cwd,
                     tag,
                     &format!("Release {tag}"),
+                    &remote,
                     dry_run,
                     effective_sign,
                     &log,

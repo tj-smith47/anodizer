@@ -36,7 +36,7 @@ pub(crate) fn fetch_gitea_commits(
     let api = anodizer_core::gitea_url::gitea_api_base(gitea_urls.api.as_deref());
     let skip_tls = gitea_urls.skip_tls_verify.unwrap_or(false);
 
-    let cfg = ctx.config.release.as_ref().and_then(|r| r.gitea.as_ref());
+    let cfg = ctx.config.owner_release().and_then(|r| r.gitea.as_ref());
     let slug = resolve_repo_slug_in(
         cfg.map(|c| c.owner.as_str()),
         cfg.map(|c| c.name.as_str()),

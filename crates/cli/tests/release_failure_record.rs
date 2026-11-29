@@ -581,6 +581,16 @@ fn repository(dir: &Path, mode: &Mode, api: SocketAddr) {
     for tag in mode.tags() {
         anodizer_core::test_helpers::git_test_ok(dir, &["tag", "-a", tag, "-m", tag]);
     }
+    // The run lists the release remote's tags; reading the checkout in place
+    // of github.com keeps that listing on the machine and its tags listed.
+    anodizer_core::test_helpers::git_test_ok(
+        dir,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", dir.display()),
+            "https://github.com/acme/widget.git",
+        ],
+    );
 }
 
 /// A preserved dist holding one archive per crate at HEAD, as a determinism
@@ -847,6 +857,10 @@ fn check(shape: &str, mode: &Mode) {
     let (ok, text) = run(dir, gh.path(), &release, Some(TOKEN));
     let requests = github.lock().unwrap().requests.clone();
     assert!(!ok, "{label}: every upload fails the release:\n{text}");
+    assert!(
+        !text.contains("could not list tags on remote"),
+        "{label}: the remote's tags are listed:\n{text}"
+    );
     assert!(
         requests
             .iter()

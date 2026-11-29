@@ -113,6 +113,8 @@ release:
     token: "{{ .Env.RELEASE_GITHUB_TOKEN }}"   # owner/name come from the origin remote
 ```
 
+A top-level `release:` block is every crate's release: it is folded into each crate's `release:` when the config loads, and a field a crate's own block writes wins over the top-level one, field by field. A crate with no `release:` block of its own takes the top-level block whole, so `--draft`, `--release-header` and `--release-footer` reach it too. A crate that must not release writes `release: { skip: true }`.
+
 A field written empty (`owner: ""`) counts as omitted and is inferred the same way. The block is filled only from a remote on GitHub's own host: github.com (`ssh.github.com` counts), or the host the top-level `github_urls.api` names, so a GitHub Enterprise remote (`git@github.mycorp.com:acme/widget.git`) is read once `github_urls.api` is `https://github.mycorp.com/api/v3`; a port on the remote or on the API base is ignored when the hosts are compared. A remote on any other host fills nothing, and the refusal names that host and the `github_urls.api` override. The same host rule holds for [`gitlab:`](@/docs/publish/scm/gitlab.md) and [`gitea:`](@/docs/publish/scm/gitea.md) blocks; a `gitlab:` block whose `name` is a numeric project id or a full path with an empty `owner` is left as written.
 
 The inference runs in the pipeline commands, in `anodizer check config` and in `anodizer promote`. Under `--snapshot` an unfilled block on any forge is a warning, since nothing publishes. With no `origin` remote to read, a block whose owner or name is still empty is refused before any API URL is built:

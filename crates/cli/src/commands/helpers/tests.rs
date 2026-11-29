@@ -3930,6 +3930,8 @@ fn the_release_blocks_pick_the_forge_only_when_no_forge_token_is_set() {
         provider: Some(ForceTokenKind::GitHub),
         ..Default::default()
     });
+    // Loading folds the top-level block into every crate's.
+    anodizer_core::defaults_merge::apply_root_release(&mut provider);
     assert_eq!(
         detect_forge(&provider, &empty, &none),
         ScmTokenType::GitHub,

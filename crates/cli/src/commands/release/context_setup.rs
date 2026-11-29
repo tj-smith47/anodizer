@@ -72,53 +72,56 @@ pub(crate) fn validate_strict_vs_allowlist(opts: &ReleaseOpts) -> Result<()> {
     Ok(())
 }
 
-/// Apply CLI overrides that mutate `config.release` (draft / header / footer
-/// and their `_tmpl` variants). `*_tmpl` flags override their plain
+/// Apply CLI overrides that mutate the release block (draft / header /
+/// footer and their `_tmpl` variants) to the top-level block and to every
+/// crate's resolved block, since a crate reads its own block once the
+/// top-level one is folded in at load. `*_tmpl` flags override their plain
 /// counterparts; the template stage renders the content later.
 pub(crate) fn apply_release_meta_overrides(config: &mut Config, opts: &ReleaseOpts) -> Result<()> {
-    if opts.draft {
-        let release = config.release.get_or_insert_with(Default::default);
-        release.draft = Some(true);
-    }
-    if let Some(ref header_path) = opts.release_header {
-        let header_content = std::fs::read_to_string(header_path).with_context(|| {
+    let read = |path: &std::path::Path, what: &str| {
+        std::fs::read_to_string(path).with_context(|| {
             format!(
-                "failed to read release header file: {}",
-                anodizer_core::path_util::display_as_typed(header_path)
+                "failed to read release {what} file: {}",
+                anodizer_core::path_util::display_as_typed(path)
             )
-        })?;
-        let release = config.release.get_or_insert_with(Default::default);
-        release.header = Some(anodizer_core::config::ContentSource::Inline(header_content));
+        })
+    };
+    let header = match (&opts.release_header_tmpl, &opts.release_header) {
+        (Some(p), _) => Some(read(p, "header template")?),
+        (None, Some(p)) => Some(read(p, "header")?),
+        (None, None) => None,
+    };
+    let footer = match (&opts.release_footer_tmpl, &opts.release_footer) {
+        (Some(p), _) => Some(read(p, "footer template")?),
+        (None, Some(p)) => Some(read(p, "footer")?),
+        (None, None) => None,
+    };
+    if !opts.draft && header.is_none() && footer.is_none() {
+        return Ok(());
     }
-    if let Some(ref header_tmpl_path) = opts.release_header_tmpl {
-        let raw = std::fs::read_to_string(header_tmpl_path).with_context(|| {
-            format!(
-                "failed to read release header template file: {}",
-                anodizer_core::path_util::display_as_typed(header_tmpl_path)
-            )
-        })?;
-        let release = config.release.get_or_insert_with(Default::default);
-        release.header = Some(anodizer_core::config::ContentSource::Inline(raw));
-    }
-    if let Some(ref footer_path) = opts.release_footer {
-        let footer_content = std::fs::read_to_string(footer_path).with_context(|| {
-            format!(
-                "failed to read release footer file: {}",
-                anodizer_core::path_util::display_as_typed(footer_path)
-            )
-        })?;
-        let release = config.release.get_or_insert_with(Default::default);
-        release.footer = Some(anodizer_core::config::ContentSource::Inline(footer_content));
-    }
-    if let Some(ref footer_tmpl_path) = opts.release_footer_tmpl {
-        let raw = std::fs::read_to_string(footer_tmpl_path).with_context(|| {
-            format!(
-                "failed to read release footer template file: {}",
-                anodizer_core::path_util::display_as_typed(footer_tmpl_path)
-            )
-        })?;
-        let release = config.release.get_or_insert_with(Default::default);
-        release.footer = Some(anodizer_core::config::ContentSource::Inline(raw));
+    let apply = |release: &mut anodizer_core::config::ReleaseConfig| {
+        if opts.draft {
+            release.draft = Some(true);
+        }
+        if let Some(h) = &header {
+            release.header = Some(anodizer_core::config::ContentSource::Inline(h.clone()));
+        }
+        if let Some(f) = &footer {
+            release.footer = Some(anodizer_core::config::ContentSource::Inline(f.clone()));
+        }
+    };
+    apply(config.release.get_or_insert_with(Default::default));
+    let crates = config.crates.iter_mut().chain(
+        config
+            .workspaces
+            .iter_mut()
+            .flatten()
+            .flat_map(|w| w.crates.iter_mut()),
+    );
+    for crate_cfg in crates {
+        if let Some(release) = crate_cfg.release.as_mut() {
+            apply(release);
+        }
     }
     Ok(())
 }
@@ -579,5 +582,6 @@ pub(crate) fn build_context_options(
         allow_snapshot_publish: opts.allow_snapshot_publish,
         publisher_allowlist: opts.publishers.clone(),
         changelog_aggregate_set,
+        split_selection: !opts.crate_names.is_empty() || opts.workspace.is_some(),
     }
 }

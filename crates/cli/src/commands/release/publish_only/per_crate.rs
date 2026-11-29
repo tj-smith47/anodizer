@@ -360,6 +360,9 @@ pub(super) fn run_one_crate_dist(
 
     let preserved_contexts = discover_preserved_contexts(&dist)?;
     let preserved = merge_preserved_contexts(&preserved_contexts)?;
+    if !preserved.selection.is_empty() {
+        ctx.options.split_selection = true;
+    }
     let shard_count = preserved_contexts.len();
 
     log.status(&format!(

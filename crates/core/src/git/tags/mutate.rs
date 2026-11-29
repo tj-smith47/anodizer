@@ -57,6 +57,7 @@ pub fn create_and_push_tag_in(
     git_output_in(cwd, &["tag", tag_create_flag(sign), tag, "-m", message])?;
 
     if super::has_remote_in(cwd, "origin") {
+        super::RemoteTags::forget(cwd);
         git_output_in(cwd, &["push", "origin", tag])?;
     } else if strict {
         anyhow::bail!("no 'origin' remote found, cannot push tag (strict mode)");
@@ -71,11 +72,14 @@ pub fn create_and_push_tag_in(
 /// Writes `git tag -a <tag> -m <message>` in `cwd` (or `git tag -s …` when
 /// `sign` is true, taking the signing key/method from the user's git config).
 /// Does NOT push. The caller is responsible for pushing all tags (typically
-/// atomically via [`push_branch_and_tags_atomic_in`]).
+/// atomically via [`push_branch_and_tags_atomic_in`]). `remote` is the
+/// remote the run pushes to, which the refusal of a tag left at another
+/// commit names in its push remedy.
 pub fn create_tag_local_only(
     cwd: &Path,
     tag: &str,
     message: &str,
+    remote: &str,
     dry_run: bool,
     sign: bool,
     log: &crate::log::StageLogger,
@@ -117,11 +121,9 @@ pub fn create_tag_local_only(
             }
             anyhow::bail!(
                 "tag {} already exists in this clone at a commit other than HEAD; if it \
-                 is a release, push it (git push <remote> {}); if it was withdrawn or left \
-                 by a run that failed, delete it (git tag -d {}, or anodizer tag rollback) \
+                 is a release, push it (git push {remote} {tag}); if it was withdrawn or left \
+                 by a run that failed, delete it (git tag -d {tag}, or anodizer tag rollback) \
                  and re-run",
-                tag,
-                tag,
                 tag
             );
         }
@@ -166,6 +168,7 @@ pub fn delete_local_tag_in(cwd: &Path, tag: &str) -> Result<()> {
 /// locale-stable.
 pub fn delete_remote_tag_in(cwd: &Path, tag: &str) -> Result<()> {
     let refspec = format!(":refs/tags/{}", tag);
+    super::RemoteTags::forget(cwd);
     let out = crate::git::git_capture_in(cwd, &["push", "origin", &refspec])
         .map_err(|e| anyhow::anyhow!("failed to invoke git push origin {refspec}: {e:#}"))?;
     if !out.status.success() {
@@ -266,6 +269,8 @@ pub fn push_branch_and_tags_atomic_in(
         log.warn(&format!("skipped push — no '{remote}' remote found"));
         return Ok(());
     }
+
+    super::RemoteTags::forget(cwd);
 
     // Nothing to push atomically when the tags list is empty — fall back to a
     // plain branch push. --atomic with a single ref is valid git syntax but

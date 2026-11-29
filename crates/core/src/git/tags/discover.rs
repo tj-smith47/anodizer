@@ -373,7 +373,26 @@ pub fn get_branch_semver_tags_in(
 /// Errors (unreachable remote, auth failure, …) propagate so callers can
 /// decide whether to fall back to the local tag list.
 pub fn list_remote_tag_names_in(cwd: &Path, remote: &str) -> Result<Vec<String>> {
-    let output = git_output_in(cwd, &["ls-remote", "--tags", remote])?;
+    list_remote_tag_names_limited(cwd, remote, crate::git::GIT_REMOTE_READ_TIMEOUT)
+}
+
+/// [`list_remote_tag_names_in`] under `limit`. Off a terminal anodizer holds,
+/// ssh runs with `BatchMode=yes`, so a host key or password prompt nobody can
+/// answer fails at once instead of waiting out the limit.
+fn list_remote_tag_names_limited(
+    cwd: &Path,
+    remote: &str,
+    limit: std::time::Duration,
+) -> Result<Vec<String>> {
+    let args = ["ls-remote", "--tags", remote];
+    let ssh = crate::run::ToolLimit::bounds_a_terminal_prompt()
+        .then(|| batch_mode_ssh_command(cwd))
+        .flatten();
+    let envs: Vec<(&str, &str)> = ssh
+        .as_deref()
+        .map(|cmd| vec![("GIT_SSH_COMMAND", cmd)])
+        .unwrap_or_default();
+    let output = crate::git::git_output_limited_in(cwd, &args, limit, &envs)?;
     let mut seen = std::collections::HashSet::new();
     let mut names = Vec::new();
     for line in output.lines() {
@@ -390,6 +409,65 @@ pub fn list_remote_tag_names_in(cwd: &Path, remote: &str) -> Result<Vec<String>>
         }
     }
     Ok(names)
+}
+
+/// The ssh command git would run, with `-o BatchMode=yes` added:
+/// `GIT_SSH_COMMAND`, else `core.sshCommand`, else `ssh`. `None` when
+/// `GIT_SSH` names a program of its own, which takes no such option.
+fn batch_mode_ssh_command(cwd: &Path) -> Option<String> {
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    batch_mode_ssh_command_from(cwd, set("GIT_SSH_COMMAND"), set("GIT_SSH"))
+}
+
+/// [`batch_mode_ssh_command`] over the values of `GIT_SSH_COMMAND` and
+/// `GIT_SSH` as read, each `None` when unset or blank.
+pub(super) fn batch_mode_ssh_command_from(
+    cwd: &Path,
+    ssh_command: Option<String>,
+    git_ssh: Option<String>,
+) -> Option<String> {
+    let base = match ssh_command {
+        Some(cmd) => cmd,
+        None if git_ssh.is_some() => return None,
+        None => git_output_in(cwd, &["config", "--get", "core.sshCommand"])
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "ssh".to_string()),
+    };
+    Some(format!("{base} -o BatchMode=yes"))
+}
+
+/// Every listing this process made, keyed by the repository's canonical
+/// path, the remote and the URL it names, so each command lists a remote
+/// once however many readers ask, and a remote pointed elsewhere is listed
+/// again.
+type ListingMemo = std::collections::HashMap<(std::path::PathBuf, String, String), RemoteTags>;
+
+fn listing_memo() -> std::sync::MutexGuard<'static, ListingMemo> {
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<ListingMemo>> = std::sync::OnceLock::new();
+    MEMO.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Print `text` once per process: a verbose line on a rehearsal (a
+/// snapshot, a dry run, a nightly), a warning otherwise. A later call with
+/// the same text prints nothing.
+pub(crate) fn report_once(log: &crate::log::StageLogger, rehearsal: bool, text: &str) {
+    static PRINTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    let first = PRINTED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(text.to_string());
+    if first {
+        if rehearsal {
+            log.verbose(text);
+        } else {
+            log.warn(text);
+        }
+    }
 }
 
 /// `git -C <workspace_root> tag --list --sort=-v:refname '<prefix>*'` —
@@ -419,7 +497,7 @@ pub fn list_tags_with_prefix(
 
 /// What a repository's remote holds of its tags, read once by each command
 /// that reads a tag family's newest tag.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteTags {
     /// The repository has no remote of that name: this clone's tags are all
     /// there is.
@@ -431,18 +509,108 @@ pub enum RemoteTags {
 }
 
 impl RemoteTags {
-    /// List the tags of `remote` in the repository at `cwd`.
+    /// List the tags of `remote` in the repository at `cwd`, once per process:
+    /// a later read of the same remote returns the first listing.
     pub fn read(cwd: &Path, remote: &str) -> Self {
+        Self::read_limited(cwd, remote, crate::git::GIT_REMOTE_READ_TIMEOUT)
+    }
+
+    /// [`Self::read`] for a rehearsal, which waits at most
+    /// [`crate::git::GIT_REHEARSAL_READ_TIMEOUT`] for the remote.
+    pub fn read_rehearsal(cwd: &Path, remote: &str) -> Self {
+        Self::read_limited(cwd, remote, crate::git::GIT_REHEARSAL_READ_TIMEOUT)
+    }
+
+    fn memo_key(cwd: &Path, remote: &str) -> (std::path::PathBuf, String, String) {
+        let dir = crate::path_util::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let url = git_output_in(cwd, &["config", "--get", &format!("remote.{remote}.url")])
+            .unwrap_or_default();
+        (dir, remote.to_string(), url)
+    }
+
+    /// Drop every listing of the repository at `cwd`, so a read after this
+    /// process pushed to or deleted on one of its remotes lists it again.
+    pub(crate) fn forget(cwd: &Path) {
+        let dir = crate::path_util::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        listing_memo().retain(|(d, _, _), _| *d != dir);
+    }
+
+    fn read_limited(cwd: &Path, remote: &str, limit: std::time::Duration) -> Self {
+        let key = Self::memo_key(cwd, remote);
+        if let Some(listed) = listing_memo().get(&key) {
+            return listed.clone();
+        }
+        let listed = Self::list(cwd, remote, limit);
+        listing_memo().insert(key, listed.clone());
+        listed
+    }
+
+    fn list(cwd: &Path, remote: &str, limit: std::time::Duration) -> Self {
         if !has_remote_in(cwd, remote) {
             return Self::NoRemote;
         }
-        match list_remote_tag_names_in(cwd, remote) {
+        match list_remote_tag_names_limited(cwd, remote, limit) {
             Ok(names) => Self::Listed(names.into_iter().collect()),
             Err(e) => Self::Unreadable {
                 remote: remote.to_string(),
                 error: format!("{e:#}"),
             },
         }
+    }
+
+    /// The listing `anodizer tag` reads: a remote that cannot be listed is
+    /// asked again under the preflight retry policy, and when it still does
+    /// not answer the run stops before any write. A dry run reads this
+    /// clone's tags instead and warns once.
+    pub fn read_for_a_tag_run(
+        cwd: &Path,
+        remote: &str,
+        log: &crate::log::StageLogger,
+        dry_run: bool,
+    ) -> Result<Self> {
+        if dry_run {
+            let listed = Self::read_rehearsal(cwd, remote);
+            listed.report_unreadable(log, false);
+            return Ok(listed);
+        }
+        let first = Self::read(cwd, remote);
+        if !matches!(first, Self::Unreadable { .. }) {
+            return Ok(first);
+        }
+        let desc = format!("list tags on remote '{remote}'");
+        let listed = crate::retry::retry_sync(
+            crate::retry::RetryLog::new(&desc, log),
+            &crate::retry::RetryPolicy::PREFLIGHT,
+            |attempt| {
+                let listed = if attempt == 1 {
+                    first.clone()
+                } else {
+                    Self::list(cwd, remote, crate::git::GIT_REMOTE_READ_TIMEOUT)
+                };
+                match &listed {
+                    Self::Unreadable { error, .. } => {
+                        Err(std::ops::ControlFlow::Continue(error.clone()))
+                    }
+                    _ => Ok(listed),
+                }
+            },
+        );
+        match listed {
+            Ok(listed) => {
+                listing_memo().insert(Self::memo_key(cwd, remote), listed.clone());
+                Ok(listed)
+            }
+            Err(error) => Err(anyhow::anyhow!(Self::unlistable_refusal(remote, &error))),
+        }
+    }
+
+    /// The error a tag run stops with when the remote cannot be listed.
+    pub fn unlistable_refusal(remote: &str, error: &str) -> String {
+        format!(
+            "could not list tags on remote '{remote}' ({error}); nothing was written, since \
+             a tag only the remote holds would not be counted and a tag deleted there would \
+             be; run again once the remote answers, or preview with --dry-run"
+        )
     }
 
     /// The remote's tag names, when it was listed.
@@ -466,17 +634,13 @@ impl RemoteTags {
         }
     }
 
-    /// Print [`Self::unreadable_warning`] for a release run: a warning on a
+    /// Print [`Self::unreadable_warning`] once per process: a warning on a
     /// run that publishes, a verbose line on a snapshot, a dry run or a
     /// nightly (`rehearsal`), whose output must not change because the
     /// machine is offline.
     pub fn report_unreadable(&self, log: &crate::log::StageLogger, rehearsal: bool) {
         if let Some(warning) = self.unreadable_warning() {
-            if rehearsal {
-                log.verbose(&warning);
-            } else {
-                log.warn(&warning);
-            }
+            report_once(log, rehearsal, &warning);
         }
     }
 }

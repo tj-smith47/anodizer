@@ -152,6 +152,29 @@ pub fn apply_defaults(config: &mut Config) {
     apply_top_level_defaults(config, &defaults);
 }
 
+/// Fold the top-level `release:` block into the release block of every
+/// crate, top-level and in each workspace: a crate with no block takes the
+/// top-level one, a crate with one keeps each field it sets and takes the
+/// rest from the top-level block, and a crate whose block reads
+/// `skip: true` takes nothing. Every reader of a crate's release then reads
+/// one resolved block. A config with no `crates:` block has no crate to
+/// fold into and keeps the top-level block as it is.
+pub fn apply_root_release(config: &mut Config) {
+    let Some(root) = config.release.clone() else {
+        return;
+    };
+    let crates = config.crates.iter_mut().chain(
+        config
+            .workspaces
+            .iter_mut()
+            .flatten()
+            .flat_map(|w| w.crates.iter_mut()),
+    );
+    for crate_cfg in crates {
+        deep_merge_option(&mut crate_cfg.release, Some(&root));
+    }
+}
+
 /// Fold defaults into the top-level `Config` fields that path-mirror in
 /// `Defaults`. A field the top-level block sets keeps its value.
 ///
@@ -1939,5 +1962,93 @@ crates:
         };
         apply_to_crate(&defaults, &mut crate_cfg);
         assert_eq!(crate_cfg.version_files.as_deref(), Some(&[own][..]));
+    }
+
+    #[test]
+    fn the_root_release_folds_into_every_crate_and_the_crate_wins_field_by_field() {
+        use crate::config::{ReleaseConfig, ScmRepoConfig, WorkspaceConfig};
+        let repo = |owner: &str| ScmRepoConfig {
+            owner: owner.to_string(),
+            name: "proj".to_string(),
+            token: None,
+        };
+        let mut config = Config {
+            release: Some(ReleaseConfig {
+                github: Some(repo("acme")),
+                draft: Some(true),
+                name_template: Some("root".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let plain = CrateConfig {
+            name: "plain".to_string(),
+            ..Default::default()
+        };
+        let own = CrateConfig {
+            name: "own".to_string(),
+            release: Some(ReleaseConfig {
+                github: Some(repo("fork")),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let skipped = CrateConfig {
+            name: "skipped".to_string(),
+            release: Some(ReleaseConfig {
+                skip: Some(StringOrBool::Bool(true)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        config.crates = vec![plain, own, skipped];
+        config.workspaces = Some(vec![WorkspaceConfig {
+            name: "ws".to_string(),
+            crates: vec![CrateConfig {
+                name: "member".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }]);
+
+        apply_root_release(&mut config);
+
+        let release = |name: &str| {
+            config
+                .crate_universe()
+                .into_iter()
+                .find(|c| c.name == name)
+                .and_then(|c| c.release.clone())
+        };
+        let plain = release("plain").expect("a crate with no block takes the root block");
+        assert_eq!(
+            plain.github.as_ref().map(|g| g.owner.as_str()),
+            Some("acme")
+        );
+        assert_eq!(plain.draft, Some(true));
+        let own = release("own").expect("own block");
+        assert_eq!(own.github.as_ref().map(|g| g.owner.as_str()), Some("fork"));
+        assert_eq!(own.name_template.as_deref(), Some("root"));
+        let skipped = release("skipped").expect("skipped block");
+        assert!(
+            matches!(skipped.skip, Some(StringOrBool::Bool(true))),
+            "a crate opts out through its own release.skip, which the fold keeps"
+        );
+        let member = release("member").expect("a workspace crate takes the root block");
+        assert_eq!(member.draft, Some(true));
+    }
+
+    #[test]
+    fn a_config_with_no_crates_keeps_its_root_release_as_written() {
+        let mut config = Config {
+            release: Some(crate::config::ReleaseConfig {
+                draft: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        apply_root_release(&mut config);
+        assert!(config.crates.is_empty());
+        assert_eq!(config.release.and_then(|r| r.draft), Some(true));
     }
 }

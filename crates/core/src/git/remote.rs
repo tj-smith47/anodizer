@@ -210,12 +210,25 @@ pub fn remote_host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
+/// The `origin` URL as git expands it (`url.<base>.insteadOf`), then as
+/// written in the config; the first that `parse` reads is returned. A
+/// rewrite to a local mirror leaves the written URL naming the repository.
+/// Errors when the repository has no `origin`; `Ok(Err(url))` hands back the
+/// expanded URL when neither parses, for the caller's message.
+fn parse_origin<T>(cwd: &Path, parse: impl Fn(&str) -> Option<T>) -> Result<Result<T, String>> {
+    let expanded = git_output_in(cwd, &["remote", "get-url", "origin"])?;
+    let written = git_output_in(cwd, &["config", "--get", "remote.origin.url"]).ok();
+    let parsed = [Some(expanded.as_str()), written.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(&parse);
+    Ok(parsed.ok_or(expanded))
+}
+
 /// The host of the `origin` remote configured in `cwd`; `None` when there is
 /// no such remote or its URL names no host.
 pub fn detect_origin_remote_host_in(cwd: &Path) -> Option<String> {
-    git_output_in(cwd, &["remote", "get-url", "origin"])
-        .ok()
-        .and_then(|url| remote_host(&url))
+    parse_origin(cwd, remote_host).ok()?.ok()
 }
 
 /// Parse owner and repo name from a GitHub remote URL.
@@ -247,8 +260,7 @@ pub(crate) fn parse_github_remote(url: &str) -> Option<(String, String)> {
 /// (including tests against a temporary fixture repo) don't have to
 /// mutate the process-wide cwd.
 pub(crate) fn detect_github_repo_in(cwd: &Path) -> Result<(String, String)> {
-    let url = git_output_in(cwd, &["remote", "get-url", "origin"])?;
-    parse_github_remote(&url).ok_or_else(|| {
+    parse_origin(cwd, parse_github_remote)?.map_err(|url| {
         anyhow::anyhow!(
             "could not parse GitHub owner/repo from the origin remote {}",
             display_remote(&url)
@@ -321,8 +333,7 @@ pub fn parse_remote_web_base(url: &str) -> Option<String> {
 /// Path-taking helper used to build host-correct compare links (changelog
 /// footers) for self-hosted GitLab/Gitea as well as github.com.
 pub fn detect_remote_web_base_in(cwd: &Path) -> Result<String> {
-    let url = git_output_in(cwd, &["remote", "get-url", "origin"])?;
-    parse_remote_web_base(&url).ok_or_else(|| {
+    parse_origin(cwd, parse_remote_web_base)?.map_err(|url| {
         anyhow::anyhow!(
             "could not parse a web base from the origin remote {}",
             display_remote(&url)
@@ -336,8 +347,7 @@ pub fn detect_remote_web_base_in(cwd: &Path) -> Result<String> {
 /// Uses `parse_remote_owner_repo` which works with any git hosting provider
 /// (GitHub, GitLab, Gitea, etc.).
 pub(crate) fn detect_owner_repo_in(cwd: &Path) -> Result<(String, String)> {
-    let url = git_output_in(cwd, &["remote", "get-url", "origin"])?;
-    parse_remote_owner_repo(&url).ok_or_else(|| {
+    parse_origin(cwd, parse_remote_owner_repo)?.map_err(|url| {
         anyhow::anyhow!(
             "could not parse owner/repo from the origin remote {}",
             display_remote(&url)
@@ -347,24 +357,65 @@ pub(crate) fn detect_owner_repo_in(cwd: &Path) -> Result<(String, String)> {
 
 /// The remote a repository releases from, which every reader of a tag
 /// family's newest tag lists and `anodizer tag` pushes to and plans from
-/// unless `--push-remote` names another: the remote whose URL names the
-/// repository the release goes to (the `github`, `gitlab` or `gitea` block of
-/// the release owner crate's `release:`, else of the top-level `release:`)
-/// on that forge's host ([`release_forge_hosts`]), `origin` first when
-/// several do. A remote naming the same owner and name on another host (a
-/// GitLab mirror of a GitHub repository) is not it. `origin` when the config
-/// names no repository there (the release then infers it from `origin`) or
-/// no remote names it.
+/// unless `--push-remote` names another (see [`release_remote_choice_in`]).
 pub fn release_remote_in(cwd: &Path, config: &crate::config::Config) -> String {
+    release_remote_choice_in(cwd, config).name
+}
+
+/// The remote [`release_remote_in`] names, and the repository the config
+/// names when no remote matched it and `origin` stands in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseRemote {
+    /// The remote's name.
+    pub name: String,
+    /// `owner/name (host)` of the release repository no remote names; `None`
+    /// when a remote matched or the config names no repository.
+    pub unmatched: Option<String>,
+}
+
+impl ReleaseRemote {
+    /// The warning for a release repository no remote names, which every
+    /// command reading the release remote prints once.
+    pub fn fallback_warning(&self) -> Option<String> {
+        self.unmatched.as_ref().map(|repository| {
+            format!(
+                "no remote names the release repository {repository}, so tags are read from \
+                 '{name}'; add a remote for the repository, or name it with `anodizer tag \
+                 --push-remote <remote>`",
+                name = self.name
+            )
+        })
+    }
+
+    /// Print [`Self::fallback_warning`] once per process: a warning on a run
+    /// that publishes or pushes, a verbose line on a rehearsal.
+    pub fn report_fallback(&self, log: &crate::log::StageLogger, rehearsal: bool) {
+        if let Some(warning) = self.fallback_warning() {
+            super::tags::report_once(log, rehearsal, &warning);
+        }
+    }
+}
+
+/// Which remote names the repository the release goes to (the `github`,
+/// `gitlab` or `gitea` block of the release owner crate's `release:`, else of
+/// the top-level `release:`), `origin` first when several do:
+///
+/// 1. a remote on that forge's host ([`release_forge_hosts`]) whose path,
+///    after the forge's own base path (a `github_urls.download` of
+///    `https://corp.example/git/`), is the repository;
+/// 2. else an ssh remote written without a port whose host is no known
+///    forge host, which is how an ssh config `Host` alias
+///    (`git@github-work:acme/proj.git`) reads; a mirror on another forge
+///    (gitlab.com, a configured GitLab or Gitea host) is never it.
+///
+/// `origin` when the config names no repository (the release then infers it
+/// from `origin`), and `origin` with [`ReleaseRemote::unmatched`] set when no
+/// remote names it.
+pub fn release_remote_choice_in(cwd: &Path, config: &crate::config::Config) -> ReleaseRemote {
     use crate::scm::ScmTokenType;
     const ORIGIN: &str = "origin";
-    let owner = config.release_owner_crate_name();
     let named = config
-        .repository_universe()
-        .into_iter()
-        .find(|c| c.name == owner)
-        .and_then(|c| c.release.as_ref())
-        .or(config.release.as_ref())
+        .owner_release()
         .and_then(|r| {
             [
                 (&r.github, ScmTokenType::GitHub),
@@ -376,31 +427,130 @@ pub fn release_remote_in(cwd: &Path, config: &crate::config::Config) -> String {
         })
         .filter(|(repo, _)| !repo.owner.is_empty() && !repo.name.is_empty());
     let Some((repo, forge)) = named else {
-        return ORIGIN.to_string();
+        return ReleaseRemote {
+            name: ORIGIN.to_string(),
+            unmatched: None,
+        };
     };
     let hosts = release_forge_hosts(config, forge);
+    let base_path = forge_base_path(&crate::download_url::forge_download_base(config, forge));
+    let names_repo = |url: &str| {
+        parse_remote_owner_repo(url).is_some_and(|(owner, name)| {
+            let owner = base_path
+                .as_deref()
+                .and_then(|base| {
+                    owner
+                        .get(..base.len())
+                        .filter(|head| head.eq_ignore_ascii_case(base))
+                        .and_then(|_| owner[base.len()..].strip_prefix('/'))
+                })
+                .unwrap_or(&owner);
+            owner.eq_ignore_ascii_case(&repo.owner) && name.eq_ignore_ascii_case(&repo.name)
+        })
+    };
+    let other_forges = known_forge_hosts(config);
     let mut remotes = remote_names_in(cwd);
     remotes.sort_by_key(|r| r != ORIGIN);
-    remotes
+    // The URL as written and as git expands it (`url.<base>.insteadOf`) both
+    // name the repository; either one matching is enough.
+    let urls: Vec<(String, Vec<String>)> = remotes
         .into_iter()
-        .find(|remote| {
-            // The URL as written and as git expands it (`url.<base>.insteadOf`)
-            // both name the repository; either one matching is enough.
+        .map(|remote| {
             let key = format!("remote.{remote}.url");
-            [
+            let urls = [
                 git_output_in(cwd, &["config", "--get", &key]),
-                git_output_in(cwd, &["remote", "get-url", remote]),
+                git_output_in(cwd, &["remote", "get-url", &remote]),
             ]
             .into_iter()
             .flatten()
-            .any(|url| {
-                remote_host(&url).is_some_and(|host| hosts.contains(&host))
-                    && parse_remote_owner_repo(&url).is_some_and(|(o, n)| {
-                        o.eq_ignore_ascii_case(&repo.owner) && n.eq_ignore_ascii_case(&repo.name)
-                    })
-            })
+            .collect();
+            (remote, urls)
         })
-        .unwrap_or_else(|| ORIGIN.to_string())
+        .collect();
+    let on_forge = |url: &String| {
+        remote_host(url).is_some_and(|host| hosts.contains(&host)) && names_repo(url)
+    };
+    let through_alias = |url: &String| {
+        ssh_alias_host(url).is_some_and(|host| !other_forges.contains(&host)) && names_repo(url)
+    };
+    let found = urls
+        .iter()
+        .find(|(_, urls)| urls.iter().any(on_forge))
+        .or_else(|| urls.iter().find(|(_, urls)| urls.iter().any(through_alias)));
+    // With no `origin` the clone's own tags are all a reader has, which no
+    // warning about another remote would change.
+    let has_origin = urls.iter().any(|(remote, _)| remote == ORIGIN);
+    match found {
+        Some((remote, _)) => ReleaseRemote {
+            name: remote.clone(),
+            unmatched: None,
+        },
+        None if !has_origin => ReleaseRemote {
+            name: ORIGIN.to_string(),
+            unmatched: None,
+        },
+        None => ReleaseRemote {
+            name: ORIGIN.to_string(),
+            unmatched: Some(format!(
+                "{}/{} ({})",
+                repo.owner,
+                repo.name,
+                hosts.first().map_or("its forge", String::as_str)
+            )),
+        },
+    }
+}
+
+/// The path of a forge's web base (`git` for `https://corp.example/git/`),
+/// `None` when it sits at the host's root.
+fn forge_base_path(base: &str) -> Option<String> {
+    let (_, path) = split_scheme_url(base.trim().trim_end_matches('/'))?;
+    let path = path.trim_matches('/');
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+/// The host of an ssh remote that may be an ssh config `Host` alias: a
+/// scp-style `[user@]host:path`, or an `ssh://` URL with no port, its host
+/// lower-cased; `None` for any other remote.
+fn ssh_alias_host(url: &str) -> Option<String> {
+    let url = url.trim();
+    let host = match split_scheme(url) {
+        Some(("ssh://", rest)) => {
+            let authority = rest.split('/').next()?;
+            let host = authority.rsplit('@').next().unwrap_or(authority);
+            if host != strip_port(host) {
+                return None;
+            }
+            host
+        }
+        Some(_) => return None,
+        None => scp_parts(url)?.0,
+    };
+    (!host.is_empty()).then(|| ssh_web_host(&host.to_ascii_lowercase()).to_string())
+}
+
+/// Every host a forge is known to serve from: github.com, gitlab.com and the
+/// default Gitea instance, and each forge's configured web and API hosts.
+fn known_forge_hosts(config: &crate::config::Config) -> Vec<String> {
+    use crate::scm::ScmTokenType;
+    let mut hosts: Vec<String> = [
+        crate::github_host::GITHUB_WEB,
+        "https://gitlab.com",
+        crate::gitea_url::DEFAULT_GITEA_INSTANCE,
+    ]
+    .into_iter()
+    .filter_map(remote_host)
+    .collect();
+    for forge in [
+        ScmTokenType::GitHub,
+        ScmTokenType::GitLab,
+        ScmTokenType::Gitea,
+    ] {
+        hosts.extend(release_forge_hosts(config, forge));
+    }
+    hosts.sort();
+    hosts.dedup();
+    hosts
 }
 
 /// The hosts a remote of the release repository on `forge` may name, each

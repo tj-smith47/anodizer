@@ -103,6 +103,12 @@ pub struct PreservedDistContext {
     /// from its `Harness::commit` field so the manifest is
     /// self-contained (no need to re-resolve from git).
     pub commit: String,
+    /// The crates an explicit `--crate` / `--workspace` run selected when it
+    /// built this dist, empty for a run over every crate. A publish run of
+    /// such a dist carries only part of a shared tag, so it leaves the root
+    /// `after:` lane to the run that carries the tag's owner.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selection: Vec<String>,
 }
 
 /// Bail before wiping a `dest` that looks like real user data rather
@@ -521,6 +527,9 @@ pub(super) struct ContextInputs<'a> {
     /// fixture/local runs that don't care about the manifest's
     /// `version` field.
     pub version_hint: &'a str,
+    /// The crates the run selected by `--crate` (see
+    /// [`PreservedDistContext::selection`]); empty for every crate.
+    pub selection: &'a [String],
 }
 
 /// Write `<dest>/context.json` describing the preserved artifact set.
@@ -550,6 +559,7 @@ pub(super) fn write_preserved_dist_context(
         &inputs.report.commit,
         inputs.harness_targets,
         inputs.version_hint,
+        inputs.selection,
         log,
     )
 }
@@ -562,9 +572,10 @@ pub(crate) fn write_prepared_dist_context(
     dest: &Path,
     commit: &str,
     version: &str,
+    selection: &[String],
     log: &StageLogger,
 ) -> Result<()> {
-    write_dist_context(dest, &[], commit, None, version, log)
+    write_dist_context(dest, &[], commit, None, version, selection, log)
 }
 
 /// The writer behind [`write_preserved_dist_context`] and
@@ -576,6 +587,7 @@ fn write_dist_context(
     commit: &str,
     harness_targets: Option<&[String]>,
     version_hint: &str,
+    selection: &[String],
     log: &StageLogger,
 ) -> Result<()> {
     // dist/artifacts.json: rich per-artifact metadata
@@ -646,6 +658,7 @@ fn write_dist_context(
         targets,
         version,
         commit: commit.to_string(),
+        selection: selection.to_vec(),
     };
     let json =
         serde_json::to_string_pretty(&ctx).context("serializing PreservedDistContext to JSON")?;
@@ -913,6 +926,7 @@ mod tests {
                 report: &report,
                 harness_targets: None,
                 version_hint: "",
+                selection: &[],
             },
             &test_log(),
         )
@@ -953,6 +967,7 @@ mod tests {
                 report: &report,
                 harness_targets: Some(&harness_targets),
                 version_hint: "0.0.0-fixture",
+                selection: &[],
             },
             &test_log(),
         )
@@ -992,6 +1007,7 @@ mod tests {
                 report: &report,
                 harness_targets: Some(&harness_targets),
                 version_hint: "1.2.3-snapshot",
+                selection: &[],
             },
             &test_log(),
         )
@@ -1017,6 +1033,7 @@ mod tests {
                 report: &report,
                 harness_targets: None,
                 version_hint: "",
+                selection: &[],
             },
             &test_log(),
         )
@@ -1061,6 +1078,7 @@ mod tests {
                 report: &report,
                 harness_targets: None,
                 version_hint: "0.0.0-fixture",
+                selection: &[],
             },
             &test_log(),
         )
@@ -1542,6 +1560,7 @@ mod tests {
                 report: &report,
                 harness_targets: None,
                 version_hint: "0.0.0-fixture",
+                selection: &[],
             },
             &test_log(),
         )
@@ -1622,6 +1641,7 @@ mod tests {
                 report: &report,
                 harness_targets: None,
                 version_hint: "1.0.0",
+                selection: &[],
             },
             &test_log(),
         )
@@ -1658,6 +1678,7 @@ mod tests {
                 report: &report,
                 harness_targets: None,
                 version_hint: "2.0.0",
+                selection: &[],
             },
             &test_log(),
         )

@@ -488,7 +488,7 @@ fn infer_repository_from_release(ctx: &Context, mcp: &mut McpConfig) {
 fn resolve_repository_host(
     config: &anodizer_core::config::Config,
 ) -> Option<(&'static str, String, String)> {
-    let release = config.release.as_ref()?;
+    let release = config.owner_release()?;
     let (host, repo) = if let Some(r) = release.github.as_ref() {
         ("github", r)
     } else if let Some(r) = release.gitlab.as_ref() {
