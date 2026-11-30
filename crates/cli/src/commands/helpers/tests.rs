@@ -3314,7 +3314,7 @@ fn the_refusal_quoted_in_the_github_release_docs_is_what_the_inference_produces(
 }
 
 /// The project root is the directory of the config `-f` names, made
-/// absolute, even when a `Cargo.toml` sits above it: a crate `path:` is read
+/// canonical, even when a `Cargo.toml` sits above it: a crate `path:` is read
 /// from the config's directory in every command.
 #[test]
 fn the_project_root_is_the_config_directory_even_below_a_cargo_root() {
@@ -3325,7 +3325,10 @@ fn the_project_root_is_the_config_directory_even_below_a_cargo_root() {
     std::fs::create_dir_all(&sub).unwrap();
     let cfg = sub.join(".anodizer.yaml");
     std::fs::write(&cfg, "project_name: x\n").unwrap();
-    assert_eq!(project_root_for(Some(&cfg)).unwrap(), sub);
+    assert_eq!(
+        project_root_for(Some(&cfg)).unwrap(),
+        anodizer_core::path_util::canonicalize(&sub).unwrap()
+    );
 }
 
 fn scope_crate(name: &str) -> CrateConfig {

@@ -503,8 +503,12 @@ edition = "2024"
         );
 
         // The workspace root is no run root here, so the manifest prints as
-        // `display_resolved` names it.
-        let shown = anodizer_core::path_util::display_resolved(&root.join("app/Cargo.toml"));
+        // `display_resolved` names the canonical path cargo lists.
+        let shown = anodizer_core::path_util::display_resolved(
+            &anodizer_core::path_util::canonicalize(root)
+                .unwrap()
+                .join("app/Cargo.toml"),
+        );
         for (dry_run, expected) in [
             (
                 true,

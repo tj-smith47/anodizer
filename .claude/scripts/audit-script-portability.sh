@@ -11,6 +11,8 @@
 #   \n in a sed replacement         BSD sed writes a literal `n`
 #   readlink -f, date -d, stat -c   GNU-only options
 #   a newline in an awk -v value    BSD awk stops with "newline in string"
+#   /^.*(^|x)y/ in a regex          BSD awk never matches a ^ inside a group
+#                                   that follows a leading ^
 #   `bash <script>` in a script     the bash on PATH, macOS's /bin/bash 3.2
 #                                   when PATH has no newer one, and not the
 #                                   bash running the script; "$BASH" is that
@@ -99,6 +101,8 @@ run_scanner violations -f - "${FILES[@]}" <<'AWK'
             why = "date -d (GNU-only)"
         } else if (line ~ /(^|[^[:alnum:]_-])stat[[:space:]]([^|;&]*[[:space:]])?-c[[:space:]]/) {
             why = "stat -c (GNU-only)"
+        } else if (line ~ /\/\^[^\/]*[(]\^[|]/) {
+            why = "a ^ anchor in a group after a leading ^ (BSD awk never matches it; write /^(.*x)?y/)"
         } else if (!taskfile && line ~ /(^|[^[:alnum:]_\/.$"-])(bash|sh)[[:space:]]+(-[[:alpha:]]+[[:space:]]+)*("?\$|\.claude\/scripts\/|scripts\/|packaging\/|\.github\/actions\/)/) {
             why = "bash or sh running a script (the bash on PATH, not the one running this script; run it with \"$BASH\")"
         }

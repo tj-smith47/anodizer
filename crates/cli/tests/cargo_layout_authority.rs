@@ -146,15 +146,17 @@ fn a_workspace_above_the_repository_is_the_one_cargo_reads_in_every_config_mode(
         let (_sup, repo) = workspace_above_the_repository(mode);
         let head = git_out(&repo, &["rev-parse", "HEAD"]);
         // The workspace manifest is outside the repository, so it is named
-        // whole from any directory; the member manifest is named as the
-        // config's directory reads it, or whole from another directory.
+        // whole from any directory, in the canonical spelling cargo reports;
+        // the member manifest is named as the config's directory reads it,
+        // or from another directory joined under the config's directory as
+        // `-f` spelled it (`/var/…` on macOS, where cargo says `/private/var/…`).
         let real_repo = anodizer_core::path_util::canonicalize(&repo).unwrap();
         let outer = real_repo.parent().unwrap().join("Cargo.toml");
         let member_rel = match mode {
             "single crate" => "Cargo.toml".to_string(),
             _ => "r/Cargo.toml".to_string(),
         };
-        let member_abs = real_repo.join(&member_rel);
+        let member_abs = repo.join(&member_rel);
         let config = repo.join(".anodizer.yaml");
         let elsewhere = TempDir::new().unwrap();
         for (cwd, member, prefix) in [

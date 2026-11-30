@@ -172,7 +172,7 @@ run_scanner shadowed -v ENTRY_RE="$ENTRY_RE" \
         if (!(whole_file_is_test || in_test_region)) next
         if (!is_fn || was_marked) next
         name = code
-        sub(/^.*(^|[^A-Za-z0-9_])fn[ \t]+/, "", name)
+        sub(/^(.*[^A-Za-z0-9_])?fn[ \t]+/, "", name)
         sub(/[^A-Za-z0-9_].*$/, "", name)
         printf("%s:%d: %s\n", FILENAME, FNR, name)
     }

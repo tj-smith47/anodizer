@@ -40,9 +40,10 @@
 
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::ops::{Deref, DerefMut};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::env_source::PROXY_VARS;
@@ -69,17 +70,41 @@ pub struct Offline {
     cmd: Command,
     proxy: SocketAddr,
     seen: Arc<Mutex<Vec<String>>>,
+    _shutdown: ProxyShutdown,
+}
+
+/// Closes the recording proxy's listener when the guard holding it drops.
+///
+/// A test that runs the binary hundreds of times (one guard per run) would
+/// otherwise keep one listening socket per run open until the test ends,
+/// past macOS's default limit of 256 open files.
+struct ProxyShutdown {
+    proxy: SocketAddr,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for ProxyShutdown {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // The accept loop reads the flag only when a connection arrives.
+        let _ = TcpStream::connect(self.proxy);
+    }
 }
 
 /// A loopback proxy that records the first line of every request it gets
-/// and answers `502`.
-fn recording_proxy() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+/// and answers `502`, until its [`ProxyShutdown`] drops.
+fn recording_proxy() -> (SocketAddr, Arc<Mutex<Vec<String>>>, ProxyShutdown) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind the recording proxy");
     let proxy = listener.local_addr().expect("the proxy's address");
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = Arc::clone(&seen);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
+            if stopped.load(Ordering::SeqCst) {
+                return;
+            }
             let mut line = String::new();
             if let Ok(clone) = stream.try_clone() {
                 let _ = BufReader::new(clone).read_line(&mut line);
@@ -90,7 +115,7 @@ fn recording_proxy() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
             let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
         }
     });
-    (proxy, seen)
+    (proxy, seen, ProxyShutdown { proxy, stop })
 }
 
 /// The test process itself behind the recording proxy: every proxy
@@ -115,11 +140,12 @@ fn recording_proxy() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
 pub struct OfflineProcess {
     _vars: Vec<super::env::EnvGuard>,
     seen: Arc<Mutex<Vec<String>>>,
+    _shutdown: ProxyShutdown,
 }
 
 /// Puts this test process behind the recording proxy; see [`OfflineProcess`].
 pub fn offline_process() -> OfflineProcess {
-    let (proxy, seen) = recording_proxy();
+    let (proxy, seen, shutdown) = recording_proxy();
     let url = format!("http://{proxy}");
     let mut vars: Vec<super::env::EnvGuard> = PROXY_VARS
         .iter()
@@ -132,7 +158,11 @@ pub fn offline_process() -> OfflineProcess {
         "GIT_ALLOW_PROTOCOL",
         GIT_PROTOCOLS,
     ));
-    OfflineProcess { _vars: vars, seen }
+    OfflineProcess {
+        _vars: vars,
+        seen,
+        _shutdown: shutdown,
+    }
 }
 
 impl OfflineProcess {
@@ -158,11 +188,12 @@ impl Drop for OfflineProcess {
 
 /// `program` with the proxy variables pointed at a recording loopback proxy.
 pub fn offline(program: impl AsRef<OsStr>) -> Offline {
-    let (proxy, seen) = recording_proxy();
+    let (proxy, seen, shutdown) = recording_proxy();
     let mut guard = Offline {
         cmd: Command::new(program),
         proxy,
         seen,
+        _shutdown: shutdown,
     };
     guard.reapply();
     guard
@@ -301,6 +332,31 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         assert!(text.contains("api.github.com:443"), "{text}");
+    }
+
+    /// The proxy's listener closes when its guard drops, so a test running
+    /// the binary hundreds of times keeps no socket per run open.
+    #[test]
+    fn the_proxy_stops_listening_when_its_guard_drops() {
+        let process_proxy: SocketAddr = {
+            let _env = crate::test_helpers::env::env_mutex()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let _process = offline_process();
+            let url = std::env::var(PROXY_VARS[0]).unwrap();
+            url.trim_start_matches("http://").parse().unwrap()
+        };
+        let command_proxy = offline(env!("CARGO")).proxy;
+        for proxy in [command_proxy, process_proxy] {
+            let closed = (0..200).any(|_| {
+                if std::net::TcpStream::connect(proxy).is_err() {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            });
+            assert!(closed, "{proxy} still accepts after its guard dropped");
+        }
     }
 
     /// A reqwest client built while the process guard lives sends a request

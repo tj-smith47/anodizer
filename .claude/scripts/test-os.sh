@@ -116,13 +116,15 @@ launch_macos() {
   # hard-verify HEAD==$SHA; background ONLY the suite. The runner script ships
   # inside the bundle (it lives in-repo), so the checkout makes it available at
   # `.claude/scripts/test-os-suite.sh` — no separate copy. caffeinate holds the
-  # Mac awake; nohup detaches the build from this ssh. The suite runs under the
-  # bash the login profile puts first on PATH (Homebrew's), looked up inside
-  # the login shell: the outer `bash` and its $BASH are resolved on the
-  # non-login ssh PATH, where /bin/bash 3.2 comes first.
+  # Mac awake; nohup detaches the build from this ssh. The suite runs with
+  # Homebrew's prefixes first on PATH, as on the macos-latest runner: a login
+  # profile need not add them (mbp's does not), and without them the tests
+  # find no task, yq or gpg and the bash looked up is /bin/bash 3.2. The bash
+  # is looked up inside the login shell after that: the outer `bash` and its
+  # $BASH are resolved on the non-login ssh PATH.
   # SC2029: $SHA is MEANT to expand client-side (inject this commit into checkout).
   # shellcheck disable=SC2029
-  ssh "$host" "set -e; cd ~; [ -d anodizer/.git ] || git clone -q gate.bundle anodizer; cd anodizer; git fetch -q ~/gate.bundle HEAD; git checkout -q -f $SHA; [ \"\$(git rev-parse HEAD)\" = $SHA ]; rm -f mac_test_gate.rc; nohup caffeinate -is bash -lc 'cd ~/anodizer && CARGO_BUILD_JOBS=4 \"\$(command -v bash)\" .claude/scripts/test-os-suite.sh > mac_test_gate.log 2>&1; echo \$? > mac_test_gate.rc' >/dev/null 2>&1 &" >"$CACHE/launch-macos.err" 2>&1
+  ssh "$host" "set -e; cd ~; [ -d anodizer/.git ] || git clone -q gate.bundle anodizer; cd anodizer; git fetch -q ~/gate.bundle HEAD; git checkout -q -f $SHA; [ \"\$(git rev-parse HEAD)\" = $SHA ]; rm -f mac_test_gate.rc; nohup caffeinate -is bash -lc 'PATH=\"/opt/homebrew/bin:/usr/local/bin:\$PATH\"; cd ~/anodizer && CARGO_BUILD_JOBS=4 \"\$(command -v bash)\" .claude/scripts/test-os-suite.sh > mac_test_gate.log 2>&1; echo \$? > mac_test_gate.rc' >/dev/null 2>&1 &" >"$CACHE/launch-macos.err" 2>&1
 }
 poll_macos() { ssh "$1" "cat ~/anodizer/mac_test_gate.rc 2>/dev/null" 2>/dev/null | rc_of; }
 

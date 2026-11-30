@@ -412,8 +412,10 @@ awk -v y=\"${lines}\" 1
 awk -vz=\"$keys\" 1
 bash .claude/scripts/coverage-gate.sh
 sh \"$SCRIPT_DIR/x.sh\"
+awk '{ sub(/^.*(^|[^a-z])fn /, \"\", s) }' f
 ";
     let portable = "\
+awk '{ sub(/^(.*[^a-z])?fn /, \"\", s) }' f
 # grep -oP in a comment is prose
 rate=$(awk 'match($0, /line-rate=\"[^\"]*\"/) { print substr($0, RSTART + 11, RLENGTH - 12); exit }' f.xml)
 sed -i.bak 's/a/b/' f
@@ -488,6 +490,13 @@ bash -c 'echo hi'
         assert!(
             !out.contains(&format!("Taskfile.yml:{line}: ")),
             "Taskfile.yml:{line} must not be reported:\n{out}"
+        );
+    }
+    // A `^` inside a group after a leading `^`, which BSD awk never matches.
+    for root in roots.iter().chain(std::iter::once(&"Taskfile.yml")) {
+        assert!(
+            out.contains(&format!("{root}:18: a ^ anchor in a group")),
+            "{root}:18 must be reported:\n{out}"
         );
     }
     assert!(!out.contains("clean.sh"), "{out}");
