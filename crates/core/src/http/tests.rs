@@ -391,14 +391,17 @@ fn a_download_outlasts_the_clients_request_limit() {
 
 #[test]
 fn a_download_longer_than_its_request_limit_is_read_while_it_moves() {
+    use crate::test_helpers::responder::SLOW_BODY_READ_LIMIT;
+    // 4 KiB every 150 ms, the shared slow body's pace: 27 KiB/s, above the
+    // 10 KiB/s minimum, for 900 ms, longer than the read limit.
     let url = trickling(
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-        1024,
-        50,
-        Duration::from_millis(20),
+        4 * 1024,
+        6,
+        Duration::from_millis(150),
     );
     let client = SLOW_MINIMUM
-        .blocking_builder(Duration::from_millis(200))
+        .blocking_builder(SLOW_BODY_READ_LIMIT)
         .build()
         .unwrap();
     let started = Instant::now();
@@ -406,9 +409,9 @@ fn a_download_longer_than_its_request_limit_is_read_while_it_moves() {
         .download(client.get(&url))
         .unwrap()
         .bytes()
-        .expect("50 KiB/s is above the 10 KiB/s minimum");
-    assert_eq!(body.len(), 50 * 1024);
-    assert!(started.elapsed() > Duration::from_millis(400));
+        .expect("27 KiB/s is above the 10 KiB/s minimum");
+    assert_eq!(body.len(), 6 * 4 * 1024);
+    assert!(started.elapsed() > SLOW_BODY_READ_LIMIT);
 }
 
 #[test]
@@ -439,6 +442,7 @@ fn a_download_slower_than_the_minimum_rate_ends() {
 
 #[test]
 fn a_download_whose_body_stalls_ends_at_the_request_limit() {
+    use crate::test_helpers::responder::{SLOW_BODY_READ_LIMIT, STALLED_BODY_ENDS_WITHIN};
     let url = trickling(
         "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n",
         10,
@@ -446,7 +450,7 @@ fn a_download_whose_body_stalls_ends_at_the_request_limit() {
         Duration::from_secs(30),
     );
     let client = SLOW_MINIMUM
-        .blocking_builder(Duration::from_millis(200))
+        .blocking_builder(SLOW_BODY_READ_LIMIT)
         .build()
         .unwrap();
     let started = Instant::now();
@@ -456,7 +460,7 @@ fn a_download_whose_body_stalls_ends_at_the_request_limit() {
         .bytes()
         .expect_err("a body that stops moving ends");
     assert!(
-        started.elapsed() < Duration::from_millis(500),
+        started.elapsed() < STALLED_BODY_ENDS_WITHIN,
         "{:?}",
         started.elapsed()
     );

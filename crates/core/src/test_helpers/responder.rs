@@ -291,6 +291,11 @@ pub fn spawn_request_capturing_responder(
 /// than any one gap of the body, shorter than the whole of it.
 pub const SLOW_BODY_READ_LIMIT: Duration = Duration::from_millis(500);
 
+/// How soon a read under [`SLOW_BODY_READ_LIMIT`] of a body that stops
+/// moving ends: the limit, plus 300 ms for the host to wake the reader.
+pub const STALLED_BODY_ENDS_WITHIN: Duration =
+    Duration::from_millis(SLOW_BODY_READ_LIMIT.as_millis() as u64 + 300);
+
 /// A body of five `7` bytes, one every 150 ms behind `head`: it moves for
 /// 750 ms, longer than [`SLOW_BODY_READ_LIMIT`], while each read waits
 /// 150 ms plus the host's wake-up delay. The 350 ms left under the limit

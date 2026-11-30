@@ -774,6 +774,11 @@ mod tests {
     /// the code reads; `audit:test-live-host` holds the field.
     const CONFIGURED_LOOPBACK: &str = "the listener's 127.0.0.1 address is written into the config field or test hook the code reads (audit:test-live-host)";
 
+    /// A loopback forge, a listener, a function, type or `use` list reached
+    /// through a responder module's path (a constant read from it, such as
+    /// `responder::SLOW_BODY_READ_LIMIT`, is not a use), or a reqwest client.
+    const REACH: &str = r"git_forge::|\bspawn_\w*_listener\s*\(|responder::(?:[a-z_]|[A-Z]\w*[a-z]|\{[^}]*(?:\b[a-z_]\w*|\b[A-Z]\w*[a-z]\w*)\s*[,}])|reqwest::(?:blocking::)?Client\b|\bClient::builder\s*\(";
+
     /// The function bodies of a source's test code (the whole file for a
     /// test source, else the text after its production half) that reach a
     /// loopback forge, listener or responder, or build a reqwest client, and
@@ -787,9 +792,7 @@ mod tests {
         } else {
             &text[production_half(text).len()..]
         };
-        let reach = cached_regex(
-            r"git_forge::|\bspawn_\w*_listener\s*\(|responder::|reqwest::(?:blocking::)?Client\b|\bClient::builder\s*\(",
-        );
+        let reach = cached_regex(REACH);
         function_bodies(&without_comments(test_code))
             .iter()
             .filter(|body| {
@@ -849,7 +852,9 @@ mod tests {
         for body in [
             "fn t() { let forge = crate::test_helpers::git_forge::GitForge::start(); }",
             "fn t() { let addr = spawn_status_listener(404); }",
-            "fn t() { let r = responder::Responder::start(); }",
+            "fn t() { let a = responder::spawn_silent_listener(); }",
+            "fn t() { let a = crate::test_helpers::responder::spawn_slow_five_byte_body(H); }",
+            "fn t() { use x::scripted_responder::{ScriptedRoute, spawn_scripted_responder}; }",
             "fn t() { let c = reqwest::blocking::Client::new(); }",
             "fn t() { let c = Client::builder().build(); }",
         ] {
@@ -860,6 +865,26 @@ mod tests {
                 0,
                 "{guarded}"
             );
+        }
+        // Reading a constant of the responder module, by any path, is not a use.
+        for body in [
+            "fn t() { let l = responder::SLOW_BODY_READ_LIMIT; }",
+            "fn t() { let l = anodizer_core::test_helpers::responder::SLOW_BODY_READ_LIMIT; }",
+            "fn t() { use responder::{SLOW_BODY_READ_LIMIT, STALLED_BODY_ENDS_WITHIN}; }",
+        ] {
+            assert_eq!(unguarded_in_process_requests(path, body), 0, "{body}");
+        }
+        // Every spawning function the responder module offers is matched.
+        let responder = include_str!("responder.rs");
+        let spawners: Vec<&str> =
+            crate::test_helpers::test_sources::cached_regex(r"(?m)^pub fn (spawn_\w+)")
+                .captures_iter(responder)
+                .map(|c| c.get(1).map_or("", |m| m.as_str()))
+                .collect();
+        assert!(spawners.len() >= 8, "{spawners:?}");
+        for name in spawners {
+            let call = format!("fn t() {{ let a = responder::{name}(); }}");
+            assert_eq!(unguarded_in_process_requests(path, &call), 1, "{call}");
         }
         // A helper's own definition is not a use of it.
         assert_eq!(
