@@ -29,7 +29,8 @@ fn home_dir_with_env<E: EnvSource + ?Sized>(env: &E) -> Option<PathBuf> {
 /// process happened to resolve — an absolute path leaks a runner's scratch
 /// directory into logs a human reads and diffs. `root` is stripped when `path`
 /// is under it; a path outside the root has no relative spelling, so it is
-/// printed as-is. The repo root itself renders as `.`.
+/// printed as-is, in the platform's own separator. The repo root itself
+/// renders as `.`.
 ///
 /// The bump commit stages the manifests it rewrote by this same spelling, so
 /// the returned string is a git pathspec as well as a display string: any
@@ -53,6 +54,11 @@ pub fn display_under_root(root: &Path, path: &Path) -> String {
         .components()
         .filter(|c| !matches!(c, std::path::Component::CurDir))
         .collect();
+    // A path outside the root is no pathspec; it prints whole in the
+    // platform's own separator, as every other absolute path in a message.
+    if cleaned.is_absolute() {
+        return cleaned.display().to_string();
+    }
     let rendered = slash_display(&cleaned);
     if rendered.is_empty() {
         ".".to_string()
@@ -1711,6 +1717,24 @@ mod tests {
             !canonical.display().to_string().starts_with(r"\\?\"),
             "{}",
             canonical.display()
+        );
+    }
+
+    /// A path outside the project root prints whole with the separator
+    /// Windows writes, the spelling every other absolute path takes.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_outside_the_root_prints_whole_in_its_own_separator() {
+        assert_eq!(
+            display_under_root(Path::new(r"C:\work\repo"), Path::new(r"C:\work\Cargo.toml")),
+            r"C:\work\Cargo.toml"
+        );
+        assert_eq!(
+            display_under_root(
+                Path::new(r"C:\work\repo"),
+                Path::new(r"C:\work\repo\a\Cargo.toml")
+            ),
+            "a/Cargo.toml"
         );
     }
 
