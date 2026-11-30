@@ -285,9 +285,7 @@ pub(crate) fn query_open_version_pr(
     );
     let encoded = anodizer_core::url::percent_encode_unreserved(&q);
     let base = query.api_base;
-    // A page of 1 would hide an exact match behind an unrelated row that the
-    // word-level query also matched.
-    let url = format!("{}/search/issues?q={}&per_page=30", base, encoded);
+    let url = format!("{base}/search/issues?q={encoded}&per_page={SEARCH_PAGE_SIZE}");
     query_open_version_pr_at(
         query.publisher,
         query.expect_title,
@@ -320,7 +318,10 @@ pub(crate) fn query_merged_version_pr(
         query.upstream_owner, query.upstream_repo, query.package, query.version
     );
     let encoded = anodizer_core::url::percent_encode_unreserved(&q);
-    let url = format!("{}/search/issues?q={}&per_page=30", query.api_base, encoded);
+    let url = format!(
+        "{}/search/issues?q={encoded}&per_page={SEARCH_PAGE_SIZE}",
+        query.api_base
+    );
     query_open_version_pr_at(
         query.publisher,
         query.expect_title,
@@ -331,6 +332,15 @@ pub(crate) fn query_merged_version_pr(
         log,
     )
 }
+
+/// Rows asked for per search page: the most GitHub serves, so a query that
+/// reaches [`SEARCH_RESULT_CAP`] takes 10 requests, inside the search API's
+/// 30 requests a minute. A smaller page would also let unrelated rows the
+/// word-level query matched push an exact title onto a later page.
+pub(crate) const SEARCH_PAGE_SIZE: u64 = 100;
+
+/// The search API serves at most this many results across all pages.
+pub(crate) const SEARCH_RESULT_CAP: u64 = 1000;
 
 /// Variant of [`query_open_version_pr`] that takes a pre-built URL. Sole call
 /// site for the HTTP+parse plumbing — exposed so tests can substitute a local
@@ -346,8 +356,6 @@ pub(super) fn query_open_version_pr_at(
     deadline: Option<std::time::Instant>,
     log: &StageLogger,
 ) -> Result<OpenPrLookup> {
-    // The search API serves at most this many results across all pages.
-    const SEARCH_RESULT_CAP: u64 = 1000;
     let client = blocking_client(Duration::from_secs(15))?;
     let mut seen: u64 = 0;
     let mut page: u32 = 0;
@@ -436,12 +444,15 @@ fn search_page(
             b.send()
         },
         |status, body| {
-            format!(
-                "preflight: GitHub search API returned {} for {} PR check: {}",
-                status,
-                publisher,
-                anodizer_core::redact::redact_bearer_tokens(body)
-            )
+            let body = anodizer_core::redact::redact_bearer_tokens(body);
+            match refusal_message(status, &body) {
+                Some(why) => {
+                    format!("preflight: GitHub refused the {publisher} PR search ({status}): {why}")
+                }
+                None => format!(
+                    "preflight: GitHub search API returned {status} for {publisher} PR check: {body}"
+                ),
+            }
         },
     );
 
@@ -450,6 +461,27 @@ fn search_page(
     // `Null` it would be indistinguishable from "no PR".
     serde_json::from_str(&body)
         .map_err(|e| anyhow::anyhow!("malformed {} PR search response: {}", publisher, e))
+}
+
+/// GitHub's own words for a refused search (422): the top-level `message`
+/// and each `errors[].message`, which name the cause (a `repo:` the token
+/// cannot see reads "The listed users and repositories cannot be
+/// searched…").
+fn refusal_message(status: reqwest::StatusCode, body: &str) -> Option<String> {
+    if status != reqwest::StatusCode::UNPROCESSABLE_ENTITY {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let text = |m: &serde_json::Value| {
+        m.get("message")
+            .and_then(|m| m.as_str())
+            .map(str::to_string)
+    };
+    let mut parts: Vec<String> = text(&v).into_iter().collect();
+    if let Some(errors) = v.get("errors").and_then(|e| e.as_array()) {
+        parts.extend(errors.iter().filter_map(text));
+    }
+    (!parts.is_empty()).then(|| parts.join(": "))
 }
 
 // AUR checker

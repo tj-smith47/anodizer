@@ -2822,7 +2822,7 @@ mod tests {
             let q = format!("repo:upstream-org/bucket is:pr is:{state} mytool 1.2.3 in:title");
             Box::leak(
                 format!(
-                    "/search/issues?q={}&per_page=30",
+                    "/search/issues?q={}&per_page=100",
                     anodizer_core::url::percent_encode_unreserved(&q)
                 )
                 .into_boxed_str(),

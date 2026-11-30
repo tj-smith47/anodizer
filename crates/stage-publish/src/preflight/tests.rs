@@ -453,6 +453,88 @@ fn a_refused_pr_search_is_an_error_and_never_absent() {
     assert!(result.is_err(), "a 422 must be an error, got {result:?}");
 }
 
+/// A search GitHub refuses for a repository the token cannot see says so in
+/// GitHub's own words, so the Unknown row names the access cause.
+#[test]
+fn a_refused_pr_search_quotes_githubs_message() {
+    let body = r#"{"message":"Validation Failed","errors":[{"message":"The listed users and repositories cannot be searched either because the resources do not exist or you do not have permission to view them.","resource":"Search","field":"q","code":"invalid"}],"status":"422"}"#;
+    let response = format!(
+        "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let (addr, _calls) = spawn_oneshot_http_responder(vec![Box::leak(response.into_boxed_str())]);
+    let url = format!("http://{}/search/issues", addr);
+    let err = query_open_version_pr_at(
+        "homebrew",
+        Some("Update app formula to 1.0.0"),
+        &url,
+        None,
+        &fast_retry(),
+        None,
+        anodizer_core::test_helpers::test_logger(),
+    )
+    .expect_err("a 422 must be an error");
+    assert!(
+        format!("{err:#}").contains(
+            "GitHub refused the homebrew PR search (422 Unprocessable Entity): Validation Failed: The listed users and repositories cannot be searched either because the resources do not exist or you do not have permission to view them."
+        ),
+        "{err:#}"
+    );
+}
+
+/// Both searches ask for 100 rows a page, and a query matching more than
+/// the 1000 results the search API returns stops after 10 pages with an
+/// error naming the cap.
+#[test]
+fn the_pr_searches_ask_100_rows_a_page_and_stop_at_the_result_cap() {
+    use anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with;
+    let _env = anodizer_core::test_helpers::env::env_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
+    assert_eq!(SEARCH_PAGE_SIZE, 100);
+    assert_eq!(SEARCH_RESULT_CAP, 1000);
+    let page = format!(
+        r#"{{"total_count":5000,"incomplete_results":false,"items":[{}]}}"#,
+        unrelated_rows(100)
+    );
+    for merged in [false, true] {
+        let full = search_response(page.clone()).to_string();
+        let (addr, captured) = spawn_capturing_http_responder_with(|_| vec![full; 12]);
+        let base = format!("http://{addr}");
+        let query = OpenPrQuery {
+            publisher: "scoop",
+            api_base: &base,
+            upstream_owner: "o",
+            upstream_repo: "r",
+            package: "foo",
+            version: "1.2.3",
+            expect_title: Some("Update foo to 1.2.3"),
+        };
+        let log = anodizer_core::test_helpers::test_logger();
+        let result = if merged {
+            query_merged_version_pr(&query, None, &fast_retry(), None, log)
+        } else {
+            query_open_version_pr(&query, None, &fast_retry(), None, log)
+        };
+        let err = result.expect_err("past the cap is an error");
+        assert!(
+            err.to_string()
+                .contains("more than the 1000 the search API returns"),
+            "{err}"
+        );
+        let requests = captured.lock().unwrap().clone();
+        assert_eq!(requests.len(), 10, "merged={merged}: {requests:?}");
+        for (i, req) in requests.iter().enumerate() {
+            let line = req.lines().next().unwrap_or_default();
+            assert!(line.contains("per_page=100"), "{line}");
+            if i > 0 {
+                assert!(line.contains(&format!("page={}", i + 1)), "{line}");
+            }
+        }
+    }
+}
+
 fn search_response(body: String) -> &'static str {
     Box::leak(
         format!(
@@ -478,13 +560,13 @@ fn unrelated_rows(n: usize) -> String {
 #[test]
 fn an_exact_title_on_a_later_page_is_found() {
     let page1 = format!(
-        r#"{{"total_count":31,"incomplete_results":false,"items":[{}]}}"#,
-        unrelated_rows(30)
+        r#"{{"total_count":101,"incomplete_results":false,"items":[{}]}}"#,
+        unrelated_rows(100)
     );
-    let page2 = r#"{"total_count":31,"incomplete_results":false,"items":[{"html_url":"https://github.com/o/r/pull/99","title":"Update foo to 1.2.3"}]}"#.to_string();
+    let page2 = r#"{"total_count":101,"incomplete_results":false,"items":[{"html_url":"https://github.com/o/r/pull/99","title":"Update foo to 1.2.3"}]}"#.to_string();
     let (addr, calls) =
         spawn_oneshot_http_responder(vec![search_response(page1), search_response(page2)]);
-    let url = format!("http://{}/search/issues?q=foo&per_page=30", addr);
+    let url = format!("http://{}/search/issues?q=foo&per_page=100", addr);
     let result = query_open_version_pr_at(
         "scoop",
         Some("Update foo to 1.2.3"),

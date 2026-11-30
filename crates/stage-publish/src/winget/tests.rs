@@ -2510,7 +2510,7 @@ mod live_pr {
                 format!("repo:microsoft/winget-pkgs is:pr is:{state} AcmeCo.widget 1.0.0 in:title");
             let path: &'static str = Box::leak(
                 format!(
-                    "/search/issues?q={}&per_page=30",
+                    "/search/issues?q={}&per_page=100",
                     anodizer_core::url::percent_encode_unreserved(&q)
                 )
                 .into_boxed_str(),
