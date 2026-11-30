@@ -9,6 +9,9 @@ use serde_json::json;
 
 use super::{AiProvider, post_for_json};
 
+/// The Anthropic API host, used when `ANODIZER_ANTHROPIC_ENDPOINT` is unset.
+const ANTHROPIC_API_BASE: &str = "https://api.anthropic.com";
+
 /// Default model for the Anthropic provider.
 pub(crate) const DEFAULT_MODEL: &str = "claude-sonnet-4-6";
 
@@ -42,7 +45,7 @@ impl AnthropicProvider {
     pub(crate) fn from_env(env: Arc<dyn EnvSource>) -> Self {
         let base_url = env
             .var("ANODIZER_ANTHROPIC_ENDPOINT")
-            .unwrap_or_else(|| "https://api.anthropic.com".to_string());
+            .unwrap_or_else(|| ANTHROPIC_API_BASE.to_string());
         Self { base_url, env }
     }
 }

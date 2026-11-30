@@ -201,7 +201,7 @@ const CLI_PROOF_CKSUM: &str = "cf7192fb6786e29acf4191347eb2a75ced53e1c5410bf8420
 
 /// Fetch the published `.crate` tarball for `anodizer-<version>` and return its
 /// bytes. The static.crates.io CDN serves the immutable artifact directly.
-fn fetch_published_crate(version: &str) -> Vec<u8> {
+fn download_published_crate(version: &str) -> Vec<u8> {
     let url = format!(
         "https://static.crates.io/crates/{CLI_CRATE_NAME}/{CLI_CRATE_NAME}-{version}.crate"
     );
@@ -334,7 +334,7 @@ fn binstall_crate_guard_requires_the_prepublish_mutation() {
     // 2. Apply the SAME binstall table the release wrote (extracted verbatim
     //    from the published .crate's source manifest) and confirm the mutation
     //    is reproducible: packaging the mutated tree twice yields one cksum.
-    let crate_bytes = fetch_published_crate(CLI_PROOF_VERSION);
+    let crate_bytes = download_published_crate(CLI_PROOF_VERSION);
     let mutated_manifest = extract_orig_manifest(&crate_bytes, CLI_PROOF_VERSION);
     assert!(
         mutated_manifest.contains("[package.metadata.binstall"),

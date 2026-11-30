@@ -2676,6 +2676,21 @@ lib.workspace = true
 /// always-on polling cost.
 #[test]
 fn wait_for_workspace_deps_no_op_when_disabled() {
+    // The gate returns before it sends anything; were it to send, the index
+    // base is a refusing loopback port and any other host fails the test.
+    let _env = anodizer_core::test_helpers::env::env_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    use anodizer_core::test_helpers::env::EnvGuard;
+    let _harness = EnvGuard::set("ANODIZE_TEST_HARNESS", "1");
+    let _index = EnvGuard::set(
+        "ANODIZER_TEST_CRATES_IO_INDEX_BASE",
+        format!(
+            "http://{}",
+            anodizer_core::test_helpers::refusing_addr::refusing_addr()
+        ),
+    );
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let cfg = WaitForWorkspaceDepsConfig {
         enabled: Some(false),
         ..Default::default()
@@ -2692,6 +2707,21 @@ fn wait_for_workspace_deps_no_op_when_disabled() {
 /// crate even after deps have been filtered down to zero.
 #[test]
 fn wait_for_workspace_deps_no_op_when_no_deps() {
+    // The gate returns before it sends anything; were it to send, the index
+    // base is a refusing loopback port and any other host fails the test.
+    let _env = anodizer_core::test_helpers::env::env_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    use anodizer_core::test_helpers::env::EnvGuard;
+    let _harness = EnvGuard::set("ANODIZE_TEST_HARNESS", "1");
+    let _index = EnvGuard::set(
+        "ANODIZER_TEST_CRATES_IO_INDEX_BASE",
+        format!(
+            "http://{}",
+            anodizer_core::test_helpers::refusing_addr::refusing_addr()
+        ),
+    );
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let cfg = WaitForWorkspaceDepsConfig {
         enabled: Some(true),
         ..Default::default()

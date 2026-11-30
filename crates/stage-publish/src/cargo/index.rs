@@ -21,6 +21,9 @@ pub(crate) fn sparse_index_url(crate_name: &str) -> String {
     )
 }
 
+/// The crates.io sparse-index host.
+const CRATES_IO_INDEX: &str = "https://index.crates.io";
+
 /// The crates.io sparse-index base every index probe is built on.
 ///
 /// Twin of [`crates_io_api_base`]: unit tests and integration tests alike need
@@ -35,7 +38,7 @@ pub(crate) fn crates_io_index_base() -> String {
         Ok(base) if std::env::var("ANODIZE_TEST_HARNESS").as_deref() == Ok("1") => {
             base.trim_end_matches('/').to_string()
         }
-        _ => "https://index.crates.io".to_string(),
+        _ => CRATES_IO_INDEX.to_string(),
     }
 }
 
@@ -58,6 +61,9 @@ pub(crate) const CRATES_IO_AUTHENTICATED_DENIALS: &[&str] = &[
     "this token does not have the required permissions to perform this action",
 ];
 
+/// The crates.io web-API host.
+const CRATES_IO_API: &str = "https://crates.io";
+
 /// The crates.io web-API base for the token-validity probe (`/api/v1/me`).
 ///
 /// Mirrors the sparse-index base override in [`crates_io_index_base`]:
@@ -70,9 +76,12 @@ pub(crate) fn crates_io_api_base() -> String {
         Ok(base) if std::env::var("ANODIZE_TEST_HARNESS").as_deref() == Ok("1") => {
             base.trim_end_matches('/').to_string()
         }
-        _ => "https://crates.io".to_string(),
+        _ => CRATES_IO_API.to_string(),
     }
 }
+
+/// The crates.io download host.
+const CRATES_IO_STATIC: &str = "https://static.crates.io";
 
 /// The crates.io download host the content check fetches a published
 /// `.crate` from.
@@ -85,7 +94,7 @@ pub(crate) fn crates_io_static_base() -> String {
         Ok(base) if std::env::var("ANODIZE_TEST_HARNESS").as_deref() == Ok("1") => {
             base.trim_end_matches('/').to_string()
         }
-        _ => "https://static.crates.io".to_string(),
+        _ => CRATES_IO_STATIC.to_string(),
     }
 }
 

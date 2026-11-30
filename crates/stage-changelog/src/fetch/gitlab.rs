@@ -10,6 +10,9 @@ use anodizer_core::retry::{RetryLog, SuccessClass, retry_http_blocking_deadline}
 use super::push_with_squashed;
 use crate::group::{CommitInfo, extract_co_authors, parse_commit_message};
 
+/// The gitlab.com API, used when no `gitlab_urls.api` is set.
+const GITLAB_COM_API: &str = "https://gitlab.com/api/v4";
+
 /// Fetch commits via the GitLab Repository Compare API.
 ///
 /// Uses `GET {api}/projects/{project_id}/repository/compare?from={prev}&to={current}`
@@ -32,7 +35,7 @@ pub(crate) fn fetch_gitlab_commits(
     let gitlab_urls = ctx.config.gitlab_urls.clone().unwrap_or_default();
     let api_url = gitlab_urls
         .api
-        .unwrap_or_else(|| "https://gitlab.com/api/v4".to_string());
+        .unwrap_or_else(|| GITLAB_COM_API.to_string());
     let api = api_url.trim_end_matches('/');
     // Only send JOB-TOKEN when
     // CI_JOB_TOKEN is set, the flag is on, and the provided token equals

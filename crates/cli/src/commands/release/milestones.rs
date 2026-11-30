@@ -5,6 +5,11 @@ use anodizer_core::retry::{RetryPolicy, SuccessClass, retry_http_async_deadline}
 use anodizer_core::scm::ScmTokenType;
 use anyhow::{Context as _, Result};
 
+/// The gitlab.com API, used when no `gitlab_urls.api` is set.
+const GITLAB_COM_API: &str = "https://gitlab.com/api/v4";
+/// The gitea.com API, used when no `gitea_urls.api` is set.
+const GITEA_COM_API: &str = "https://gitea.com/api/v1";
+
 /// Resolved milestone target ready for closing.
 struct MilestoneTarget {
     name: String,
@@ -574,7 +579,7 @@ fn close_milestone_gitlab(
     }
     // Default to GitLab.com's API root; user-supplied api_url already
     // includes the `/api/vN` path, so only the resource path is appended.
-    let base = api_url.unwrap_or("https://gitlab.com/api/v4");
+    let base = api_url.unwrap_or(GITLAB_COM_API);
 
     rt.block_on(async {
         let project_path = format!("{}/{}", owner, repo);
@@ -667,7 +672,7 @@ fn close_milestone_gitea(
     }
     // Default to Gitea.com's API root; user-supplied api_url already
     // includes the `/api/vN` path, so only the resource path is appended.
-    let base = api_url.unwrap_or("https://gitea.com/api/v1");
+    let base = api_url.unwrap_or(GITEA_COM_API);
 
     rt.block_on(async {
         let url = format!(
@@ -1849,6 +1854,12 @@ mod tests {
     #[test]
     fn gitlab_close_empty_token_bails_before_http() {
         let rt = dummy_rt();
+        // A refusing loopback port, so a request sent past the token check
+        // fails here and never reaches the forge's default host.
+        let api = format!(
+            "http://{}",
+            anodizer_core::test_helpers::refusing_addr::refusing_addr()
+        );
         let err = close_milestone_gitlab(
             &rt,
             &milestone_client(),
@@ -1856,7 +1867,7 @@ mod tests {
             "o",
             "r",
             "v1.0.0",
-            None,
+            Some(&api),
             &default_policy(),
             None,
             anodizer_core::test_helpers::test_logger(),
@@ -1872,6 +1883,12 @@ mod tests {
     #[test]
     fn gitea_close_empty_token_bails_before_http() {
         let rt = dummy_rt();
+        // A refusing loopback port, so a request sent past the token check
+        // fails here and never reaches the forge's default host.
+        let api = format!(
+            "http://{}",
+            anodizer_core::test_helpers::refusing_addr::refusing_addr()
+        );
         let err = close_milestone_gitea(
             &rt,
             &milestone_client(),
@@ -1879,7 +1896,7 @@ mod tests {
             "o",
             "r",
             "v1.0.0",
-            None,
+            Some(&api),
             &default_policy(),
             None,
             anodizer_core::test_helpers::test_logger(),

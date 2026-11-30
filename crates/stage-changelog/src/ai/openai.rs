@@ -9,6 +9,9 @@ use serde_json::json;
 
 use super::{AiProvider, post_for_json};
 
+/// The OpenAI API host, used when `ANODIZER_OPENAI_ENDPOINT` is unset.
+const OPENAI_API_BASE: &str = "https://api.openai.com";
+
 /// Default model for the OpenAI provider.
 pub(crate) const DEFAULT_MODEL: &str = "gpt-4o-mini";
 
@@ -41,7 +44,7 @@ impl OpenAiProvider {
     pub(crate) fn from_env(env: Arc<dyn EnvSource>) -> Self {
         let base_url = env
             .var("ANODIZER_OPENAI_ENDPOINT")
-            .unwrap_or_else(|| "https://api.openai.com".to_string());
+            .unwrap_or_else(|| OPENAI_API_BASE.to_string());
         Self { base_url, env }
     }
 }

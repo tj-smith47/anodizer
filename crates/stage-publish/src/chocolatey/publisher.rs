@@ -242,7 +242,7 @@ impl anodizer_core::Publisher for ChocolateyPublisher {
                     ch.name.as_deref().unwrap_or(&c.name).to_string(),
                     ch.source_repo
                         .as_deref()
-                        .unwrap_or("https://push.chocolatey.org/")
+                        .unwrap_or(super::COMMUNITY_PUSH_SOURCE)
                         .to_string(),
                     ch.republish_in_moderation.clone(),
                 )
@@ -480,7 +480,7 @@ impl anodizer_core::Publisher for ChocolateyPublisher {
             let feed = ch
                 .source_repo
                 .as_deref()
-                .unwrap_or("https://push.chocolatey.org/");
+                .unwrap_or(super::COMMUNITY_PUSH_SOURCE);
             let shown_feed = anodizer_core::http::display_url(feed);
             let api_key = match crate::chocolatey::publish::resolve_api_key(ctx, ch) {
                 Ok(key) => key,

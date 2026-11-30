@@ -11,6 +11,9 @@ use crate::helpers::{DEFAULT_DISPLAY_NAME, is_enabled, render_message};
 
 use super::Announcer;
 
+/// The Discord API, used when `DISCORD_API` is unset.
+const DISCORD_API_BASE: &str = "https://discord.com/api";
+
 pub(super) struct DiscordAnnouncer;
 impl Announcer for DiscordAnnouncer {
     fn name(&self) -> &'static str {
@@ -47,7 +50,7 @@ impl Announcer for DiscordAnnouncer {
                 let base = ctx
                     .env_var("DISCORD_API")
                     .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "https://discord.com/api".to_string());
+                    .unwrap_or_else(|| DISCORD_API_BASE.to_string());
                 // Build the webhook URL via
                 // `url.URL.JoinPath(...)`, which percent-encodes path
                 // segments. Discord webhook IDs and tokens are

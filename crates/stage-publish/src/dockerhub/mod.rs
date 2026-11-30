@@ -14,6 +14,9 @@ use description::effective_description;
 pub use description::resolve_full_description;
 use restore::{RestoreOutcome, restore_dockerhub_target_with_env};
 
+/// The Docker Hub API host, used when `ANODIZER_DOCKERHUB_API_BASE` is unset.
+const DOCKERHUB_API_BASE: &str = "https://hub.docker.com";
+
 /// Serialized shape of a recorded DockerHub PATCH. One entry per
 /// `(entry, image)` cell that was actually mutated this run.
 ///
@@ -65,7 +68,7 @@ fn decode_dockerhub_targets(extra: &anodizer_core::PublishEvidenceExtra) -> Vec<
 /// `ANODIZER_GITHUB_API_BASE` override used by the GitHub release backend.
 fn dockerhub_api_base<E: anodizer_core::EnvSource + ?Sized>(env: &E) -> String {
     env.var("ANODIZER_DOCKERHUB_API_BASE")
-        .unwrap_or_else(|| "https://hub.docker.com".to_string())
+        .unwrap_or_else(|| DOCKERHUB_API_BASE.to_string())
         .trim_end_matches('/')
         .to_string()
 }

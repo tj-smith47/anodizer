@@ -102,6 +102,43 @@ fn an_unregistered_default_host_constant_stops_the_audit() {
     assert!(!out.contains("COMMUNITY_PUSH_SOURCE"), "{out}");
 }
 
+/// A default host written as a literal fallback in production is invisible to
+/// the constant scan, so the audit refuses it by line, in each spelling; a
+/// loopback fallback, one in prose and one in test code are not refused.
+#[test]
+fn a_default_host_written_as_a_literal_fallback_stops_the_audit() {
+    let dir = live_host_tree(false);
+    let prod = "fn base(e: Option<String>, k: u8) -> String {\n    \
+        let a = e.clone().unwrap_or_else(|| \"https://hub.demo.io\".to_string());\n    \
+        let b = e.as_deref().unwrap_or(\"https://api.demo.io/v1\");\n    \
+        let local = e.as_deref().unwrap_or(\"http://127.0.0.1:1\");\n    \
+        // falls back to unwrap_or(\"https://prose.demo.io\")\n    \
+        match k {\n        1 => a,\n        _ => \"https://rpc.demo.io\".to_string(),\n    }\n}\n";
+    let test = "#[test]\nfn t() { let x = None.unwrap_or(\"https://test.demo.io\"); }\n";
+    for (rel, body) in [
+        ("crates/demo/src/base.rs", prod),
+        ("crates/demo/src/base_tests.rs", test),
+    ] {
+        std::fs::write(dir.path().join(rel), body).expect("fixture file");
+    }
+    let (code, out) = run_audit("audit-test-live-host.sh", dir.path());
+
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("DEFAULT HOST WRITTEN AS A LITERAL FALLBACK"),
+        "{out}"
+    );
+    for (line, host) in [(2, "hub.demo.io"), (3, "api.demo.io"), (8, "rpc.demo.io")] {
+        assert!(
+            out.contains(&format!("crates/demo/src/base.rs:{line}:")) && out.contains(host),
+            "{host} at line {line}: {out}"
+        );
+    }
+    for host in ["127.0.0.1", "prose.demo.io", "test.demo.io"] {
+        assert!(!out.contains(host), "{host}: {out}");
+    }
+}
+
 /// A test proves it stays local by naming a loopback endpoint in its own body
 /// or in a same-file fixture helper it calls, or by stating in a comment what
 /// else keeps the run offline. A marker spelled inside a string literal is

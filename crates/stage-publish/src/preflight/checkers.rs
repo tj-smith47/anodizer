@@ -10,6 +10,9 @@ use crate::util;
 
 use super::*;
 
+/// The AUR host the package-state probe queries.
+const AUR_RPC_BASE: &str = "https://aur.archlinux.org";
+
 /// Abstraction over a single publisher's state query so tests can inject
 /// mock implementations without touching the network.
 pub trait PreflightChecker: Send + Sync {
@@ -548,7 +551,7 @@ fn aur_rpc_base() -> String {
         Ok(base) if std::env::var("ANODIZE_TEST_HARNESS").as_deref() == Ok("1") => {
             base.trim_end_matches('/').to_string()
         }
-        _ => "https://aur.archlinux.org".to_string(),
+        _ => AUR_RPC_BASE.to_string(),
     }
 }
 
@@ -792,7 +795,7 @@ fn run_preflight_inner(
             let source = choco_cfg
                 .source_repo
                 .as_deref()
-                .unwrap_or("https://push.chocolatey.org/")
+                .unwrap_or(crate::chocolatey::COMMUNITY_PUSH_SOURCE)
                 .to_string();
             let pkg_name = choco_cfg.name.as_deref().unwrap_or(&krate.name).to_string();
             let version = anodizer_core::git::normalized_version(&version);

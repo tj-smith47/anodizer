@@ -14,6 +14,9 @@ use crate::context::Context;
 use crate::scm::ScmTokenType;
 use anyhow::{Context as _, Result};
 
+/// The gitlab.com host release download URLs are built on when no `gitlab_urls.download` is set.
+const GITLAB_COM_DOWNLOAD: &str = "https://gitlab.com";
+
 /// Seed the derived download URL onto every url-less artifact of one crate,
 /// mirroring the release stage's derivation so a pre-release validation pass
 /// (emission-validate) checks the SAME URL a real release would stamp instead
@@ -198,7 +201,7 @@ pub fn forge_download_base(config: &crate::config::Config, forge: ScmTokenType) 
             .gitlab_urls
             .as_ref()
             .and_then(|u| u.download.clone())
-            .unwrap_or_else(|| "https://gitlab.com".to_string()),
+            .unwrap_or_else(|| GITLAB_COM_DOWNLOAD.to_string()),
         ScmTokenType::Gitea => config
             .gitea_urls
             .as_ref()

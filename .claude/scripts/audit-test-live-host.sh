@@ -51,28 +51,39 @@ declare -A HOST_CONST_ENTRY=(
     [ANODIZER_BUILDER_ID]='-'
     [ANODIZER_BUILD_TYPE]='-'
     [ANODIZER_URL]='-'
+    [ANTHROPIC_API_BASE]='make_provider'
     [API_BASE]='send_linkedin publish_to_gemfury'
+    [AUR_RPC_BASE]='query_aur_rpc'
     [CLOUDSMITH_API_BASE]='publish_to_cloudsmith'
     [COMMUNITY_PUSH_SOURCE]='publish_to_chocolatey'
+    [CRATES_IO_API]='probe_token_auth'
+    [CRATES_IO_INDEX]='publish_to_cargo is_already_published crate_exists_on_index published_on_crates_io poll_crates_io_index wait_for_workspace_deps_to_appear'
+    [CRATES_IO_STATIC]='publish_to_cargo fetch_published_crate'
     [CURRENT_SCHEMA_URL]='-'
     [DEFAULT_BASE_URL]='-'
     [DEFAULT_GITEA_INSTANCE]='run_gitea_backend gitea_release_access release_preflight'
+    [DEFAULT_GITHUB_SERVER_URL]='-'
     [DEFAULT_GITLAB_API]='run_gitlab_backend delete_forge_release gitlab_release_access release_preflight'
     [DEFAULT_GITLAB_DOWNLOAD]='-'
-    [DEFAULT_GITHUB_SERVER_URL]='-'
     [DEFAULT_KREW_RELEASE_BOT_WEBHOOK_URL]='publish_to_krew'
     [DEFAULT_PDS_URL]='send_bluesky'
     [DEFAULT_REGISTRY]='publish_with_registry'
     [DEFAULT_REGISTRY_URL]='publish_to_mcp'
     [DEFAULT_REPOSITORY]='publish_to_pypi'
     [DEFAULT_TIMESTAMP_URL]='-'
+    [DISCORD_API_BASE]='send_discord'
+    [DOCKERHUB_API_BASE]='publish_to_dockerhub_into restore_dockerhub_target_with_env'
+    [GITEA_COM_API]='close_milestones close_milestone_gitea'
     [GITHUB_API]='build_octocrab_client check_github_rate_limit_with_sleep close_pr_via_api_with_env create_pr_via_api_with_env fetch_default_branch_with_env github_release_access github_repo_check list_prs_for_head pull_request_token_check repo_push_check close_milestones_with is_plugin_in_krew_index'
     [GITHUB_OIDC_ISSUER]='-'
+    [GITHUB_RAW]='fetch_url_as_yaml probe_remote_all_noop_inner'
     [GITHUB_UPLOADS]='build_octocrab_client run_github_backend'
     [GITHUB_WEB]='clone_repo maybe_submit_pr_with_env sync_to_upstream'
-    [GITHUB_RAW]='fetch_url_as_yaml probe_remote_all_noop_inner'
+    [GITLAB_COM_API]='close_milestones close_milestone_gitlab fetch_gitlab_commits'
+    [GITLAB_COM_DOWNLOAD]='-'
     [GRAPHQL_URL]='do_mutation'
     [MINT_URL]='mint_trusted_publishing_token revoke_trusted_publishing_token'
+    [OPENAI_API_BASE]='make_provider'
     [PUSH_BASE]='publish_to_gemfury'
     [REDDIT_OAUTH_BASE]='send_reddit'
     [REDDIT_TOKEN_BASE]='send_reddit'
@@ -131,6 +142,37 @@ if [[ -n "$unregistered" ]]; then
     echo "bind a local responder first. If no request path reads the constant (it is"
     echo "rendered into a generated file, handed to a subprocess, or compared as an"
     echo "identity string), register it as '-'."
+    exit 1
+fi
+
+# Scan 1b: a default host written as a literal fallback (`_ => "https://…"`,
+# `unwrap_or("https://…")`, `unwrap_or_else(|| "https://…"…)`) is a default
+# host scan 1 cannot see, so it must be named as a constant and registered.
+collect_files FALLBACK_FILES -rlE --include='*.rs' --exclude-dir=target \
+    -- '(_[[:space:]]*=>|unwrap_or(_else)?[[:space:]]*\((\|\|)?)[[:space:]]*"https?://' crates
+inline_hosts=""
+if [[ ${#FALLBACK_FILES[@]} -gt 0 ]]; then
+    run_scanner inline_hosts -f "$LIB_DIR/rust-lex.awk" -f "$LIB_DIR/test-regions.awk" -f - \
+        "${FALLBACK_FILES[@]}" <<'AWK'
+    FNR == 1 { whole_file_is_test = is_test_file(FILENAME) }
+    {
+        if (whole_file_is_test || in_test_region) next
+        code = strip_code($0)
+        if (code ~ /^[ \t]*$/) next
+        if ($0 !~ /(_[ \t]*=>|unwrap_or(_else)?[ \t]*\((\|\|)?)[ \t]*"https?:\/\//) next
+        if ($0 ~ /"https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)/) next
+        if ($0 ~ /"https?:\/\/(example\.(com|org)|[A-Za-z0-9.-]*\.invalid)/) next
+        printf("%s:%d: %s\n", FILENAME, FNR, $0)
+    }
+AWK
+fi
+if [[ -n "$inline_hosts" ]]; then
+    echo "DEFAULT HOST WRITTEN AS A LITERAL FALLBACK — scan 1 reads only constants."
+    echo
+    echo "$inline_hosts"
+    echo
+    echo "Fix: name the host as a const and add a HOST_CONST_ENTRY row naming the"
+    echo "function that sends the request ('-' when no request reads it)."
     exit 1
 fi
 
