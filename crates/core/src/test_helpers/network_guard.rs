@@ -64,6 +64,32 @@ pub const REGISTRY_HOOKS: [&str; 4] = [
 /// The hosts a run may reach directly: the loopback stubs.
 pub const LOOPBACK_HOSTS: &str = "127.0.0.1,localhost,::1";
 
+/// The variables that hand a cargo build a compiler wrapper or a cache
+/// service, removed from every guarded run (with every `SCCACHE_*`
+/// variable): CI names sccache as the rustc wrapper with the GitHub Actions
+/// cache as its store, so a binary that builds a crate under the guard
+/// would send sccache's cache requests to the recording proxy.
+pub const COMPILER_CACHE_VARS: [&str; 9] = [
+    "RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+    "ACTIONS_CACHE_URL",
+    "ACTIONS_CACHE_SERVICE_V2",
+    "ACTIONS_RESULTS_URL",
+    "ACTIONS_RUNTIME_TOKEN",
+    "ACTIONS_RUNTIME_URL",
+];
+
+/// Whether `name` is one of [`COMPILER_CACHE_VARS`] or an `SCCACHE_*`
+/// variable.
+pub fn is_compiler_cache_var(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    // Windows reads its environment in any case.
+    let upper = name.to_ascii_uppercase();
+    upper.starts_with("SCCACHE_") || COMPILER_CACHE_VARS.contains(&upper.as_str())
+}
+
 /// A command whose every proxied request is recorded and fails the test on
 /// drop. Derefs to the [`Command`] it wraps.
 pub struct Offline {
@@ -213,6 +239,14 @@ impl Offline {
         // is refused them outright: a fixture's ssh remote fails at once
         // instead of reaching its host unseen.
         self.cmd.env("GIT_ALLOW_PROTOCOL", GIT_PROTOCOLS);
+        for var in COMPILER_CACHE_VARS {
+            self.cmd.env_remove(var);
+        }
+        for (name, _) in std::env::vars_os() {
+            if is_compiler_cache_var(&name) {
+                self.cmd.env_remove(name);
+            }
+        }
         &mut self.cmd
     }
 
@@ -398,6 +432,75 @@ mod tests {
             .unwrap_or_default();
         assert!(text.contains("api.github.com:443"), "{text}");
         assert_eq!(std::env::var_os("HTTPS_PROXY"), before);
+    }
+
+    /// CI names sccache as the rustc wrapper with the Actions cache as its
+    /// store; a cargo build under the guard must not start it, or its cache
+    /// requests reach the recording proxy (157 macOS failures).
+    #[test]
+    #[cfg(unix)]
+    #[serial_test::serial(path_env)]
+    fn a_guarded_build_runs_no_compiler_wrapper_the_host_names() {
+        let tools = crate::test_helpers::fake_tool::FakeToolDir::new();
+        tools.tool("sccache").exit(1).install();
+        let _path = tools.activate();
+        let _vars = [
+            ("RUSTC_WRAPPER", "sccache"),
+            ("CARGO_BUILD_RUSTC_WRAPPER", "sccache"),
+            ("SCCACHE_GHA_ENABLED", "true"),
+            ("ACTIONS_RESULTS_URL", "https://results.invalid/"),
+            ("ACTIONS_RUNTIME_TOKEN", "fixture"),
+        ]
+        // not-path: each name is one of the wrapper and cache variables above
+        .map(|(k, v)| crate::test_helpers::env::EnvGuard::set(k, v));
+        let krate = tempfile::tempdir().unwrap();
+        std::fs::write(
+            krate.path().join("Cargo.toml"),
+            "[package]\nname = \"w\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::create_dir(krate.path().join("src")).unwrap();
+        std::fs::write(krate.path().join("src/lib.rs"), "").unwrap();
+
+        let mut guard = offline(env!("CARGO"));
+        guard
+            .args(["build", "--offline", "--quiet", "--target-dir"])
+            .arg(krate.path().join("target"))
+            .current_dir(krate.path());
+        let out = guard.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!tools.was_called("sccache"), "{:?}", tools.calls("sccache"));
+        let removed: Vec<_> = guard
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for var in [
+            "RUSTC_WRAPPER",
+            "SCCACHE_GHA_ENABLED",
+            "ACTIONS_RUNTIME_TOKEN",
+        ] {
+            assert!(removed.iter().any(|r| r == var), "{var}: {removed:?}");
+        }
+    }
+
+    #[test]
+    fn every_compiler_wrapper_and_cache_variable_is_told_in_any_case() {
+        for name in [
+            "SCCACHE_GHA_ENABLED",
+            "sccache_dir",
+            "rustc_wrapper",
+            "ACTIONS_CACHE_URL",
+        ] {
+            assert!(is_compiler_cache_var(OsStr::new(name)), "{name}");
+        }
+        for name in ["RUSTC", "CARGO_HOME", "HTTPS_PROXY", "ACTIONS"] {
+            assert!(!is_compiler_cache_var(OsStr::new(name)), "{name}");
+        }
     }
 
     /// A command dropped with nothing recorded passes, and `reapply` puts the
