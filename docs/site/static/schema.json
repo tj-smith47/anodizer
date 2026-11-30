@@ -3884,7 +3884,7 @@
           ]
         },
         "api_key": {
-          "description": "Chocolatey API key for `choco push`. Falls back to `CHOCOLATEY_API_KEY` env var.",
+          "description": "Chocolatey API key the nupkg push sends. Falls back to `CHOCOLATEY_API_KEY` env var.",
           "default": null,
           "type": [
             "string",

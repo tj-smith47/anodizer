@@ -15,7 +15,7 @@ These flags are all **defaults-off**. Set them when you want anodizer to overwri
 |---|---|---|---|
 | GitHub Release (draft) | `release.replace_existing_draft` | DELETE the existing draft → create fresh draft | re-cutting a tag after a failed first attempt left a draft behind |
 | GitHub / Gitea / GitLab release assets | `release.replace_existing_artifacts` | DELETE the conflicting asset → re-upload | partial asset upload left stale bytes |
-| Chocolatey | `chocolatey.republish_in_moderation` | re-`choco push` over a version still in the community moderation queue | a prior version is stuck in moderation |
+| Chocolatey | `chocolatey.republish_in_moderation` | re-push the nupkg over a version still in the community moderation queue | a prior version is stuck in moderation |
 | Winget | `winget.update_existing_pr` | `git push --force-with-lease` over the stale PR branch | a prior release attempt left an open PR on `microsoft/winget-pkgs` |
 | Krew | `krew.update_existing_pr` | `git push --force-with-lease` over the stale PR branch | prior release left an open PR on `kubernetes-sigs/krew-index` |
 | Homebrew Cask | `homebrew_cask.update_existing_pr` | `git push --force-with-lease` over the stale PR branch | prior release left an open PR on the cask tap |
@@ -48,7 +48,7 @@ On GitHub the delete and the re-upload run inside the same attempt, so a conflic
 
 ### `chocolatey.republish_in_moderation`
 
-Anodizer queries the Chocolatey OData feed for the version being published. If `<d:PackageStatus>` is `Submitted` (in moderation queue), the default is to skip with a warning. With this flag set, anodizer falls through to `choco push` anyway. Chocolatey's [moderation policy](https://github.com/chocolatey/choco-wiki/blob/master/Moderation.md) documents same-version resubmission during review ("make the required changes and resubmit the **exact** same version") — but the community-feed API may still reject the push with a 409 Conflict depending on queue state. If the push fails, the warning + dispatch summary reports it.
+Anodizer queries the Chocolatey OData feed for the version being published. If `<d:PackageStatus>` is `Submitted` (in moderation queue), the default is to skip with a warning. With this flag set, anodizer pushes the nupkg anyway. Chocolatey's [moderation policy](https://github.com/chocolatey/choco-wiki/blob/master/Moderation.md) documents same-version resubmission during review ("make the required changes and resubmit the **exact** same version") — but the community-feed API may still reject the push with a 409 Conflict depending on queue state. If the push fails, the warning + dispatch summary reports it.
 
 ### `update_existing_pr` (winget, krew, homebrew cask)
 

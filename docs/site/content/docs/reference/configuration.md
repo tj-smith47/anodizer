@@ -1854,7 +1854,7 @@ Fields intentionally omitted because anodizer owns them:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
-| `api_key` | string | — | Chocolatey API key for `choco push`. Falls back to `CHOCOLATEY_API_KEY` env var. |
+| `api_key` | string | — | Chocolatey API key the nupkg push sends. Falls back to `CHOCOLATEY_API_KEY` env var. |
 | `authors` | string | — | Package authors displayed in the Chocolatey gallery. |
 | `bug_tracker_url` | string | — | Bug tracker URL (`<bugTrackerUrl>`). Defaults to `{repository}/issues` when unset. |
 | `copyright` | string | — | Copyright notice. |

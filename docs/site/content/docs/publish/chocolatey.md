@@ -145,6 +145,8 @@ Anodizer reads `api_key` first; when it is unset or renders blank (such as an un
 
 When `republish_in_moderation: true`, anodizer re-pushes a queued nupkg if the feed reports the version is in moderation. See [Recovery flags: chocolatey.republish_in_moderation](@/docs/advanced/recovery-flags.md#chocolatey-republish-in-moderation) for the full mechanism.
 
+A re-run of a version the feed already approved compares the local nupkg's hash with the feed's, and reports the version diverged when they differ. A nupkg packed on Windows by an anodizer older than the one that writes every entry as unix differs from the one packed now, so a re-run of a version approved that way reports it diverged; bump the version and release again.
+
 ## Chocolatey config fields
 
 | Field | Type | Default | Description |
@@ -172,9 +174,9 @@ When `republish_in_moderation: true`, anodizer re-pushes a queued nupkg if the f
 | `summary` | string | none | Short summary of the package (supports templates) |
 | `release_notes` | string | none | Release notes for this version (supports templates) |
 | `dependencies` | object[] | none | Package dependencies (see below) |
-| `api_key` | string | `$CHOCOLATEY_API_KEY` | Chocolatey API key for `choco push` (supports templates) |
+| `api_key` | string | `$CHOCOLATEY_API_KEY` | Chocolatey API key the nupkg push sends (supports templates) |
 | `source_repo` | string | `https://push.chocolatey.org/` | Push source URL |
-| `skip` | bool or string | `false` | Skip this publisher entirely: no nuspec, no `choco pack`, no push. Accepts a bool or a template string that renders `true` or `1`, in any letter case. `skip_publish:` is accepted as an older spelling. |
+| `skip` | bool or string | `false` | Skip this publisher entirely: no nuspec, no nupkg, no push. Accepts a bool or a template string that renders `true` or `1`, in any letter case. `skip_publish:` is accepted as an older spelling. |
 | `use` | string | `archive` | Artifact type to package, which also routes the install cmdlet: `archive` → `Install-ChocolateyZipPackage` (unpacked into `tools/`); `msi` → `Install-ChocolateyPackage -FileType 'msi'` with `-SilentArgs '/qn /norestart'` and MSI `-ValidExitCodes @(0, 1641, 3010)`; `nsis` → `Install-ChocolateyPackage -FileType 'exe'` with `-SilentArgs '/S'`. |
 | `amd64_variant` | enum | `v1` | amd64 microarchitecture variant filter — exactly one of `v1`, `v2`, `v3`, `v4` (any other value is rejected when the config is parsed) |
 | `republish_in_moderation` | bool or string | `false` | Re-push the nupkg when a version is already in the community moderation queue. See [Recovery flags](@/docs/advanced/recovery-flags.md#chocolatey-republish-in-moderation). |
@@ -195,14 +197,14 @@ When the publish stage runs for Chocolatey, Anodizer:
 1. **Finds Windows artifacts** from the build stage, filtering by `ids` and `amd64_variant` if configured. It looks for both 32-bit (i686/i386/x86) and 64-bit artifacts.
 2. **Generates a `.nuspec` XML manifest** containing all package metadata (name, version, authors, description, license, tags, dependencies, etc.). All XML special characters are properly escaped.
 3. **Generates a `chocolateyInstall.ps1` PowerShell script** placed in a `tools/` directory, with SHA-256 checksums. The install cmdlet is routed by the artifact's installer type (the `use:` selector): an archive is unpacked via `Install-ChocolateyZipPackage`; an msi or nsis exe is run silently via `Install-ChocolateyPackage` (`-FileType 'msi'` / `'exe'` with the matching silent switches, plus MSI's reboot-aware `-ValidExitCodes`). If both 32-bit and 64-bit artifacts are found, a dual-architecture script is generated that passes both URLs; otherwise a single-architecture script is produced.
-4. **Runs `choco pack`** to create the `.nupkg` file from the nuspec and tools directory.
-5. **Runs `choco push`** to upload the `.nupkg` to the configured source repository (defaults to `https://push.chocolatey.org/`).
+4. **Packs the `.nupkg`** itself (a zip of the nuspec, the tools directory and the OPC parts), so no `choco` install is needed and any host can build it. Every entry names unix as the system that wrote it, so the nupkg is the same byte for byte whichever host packs it.
+5. **Pushes the `.nupkg`** with an HTTP `PUT` to the configured source repository (defaults to `https://push.chocolatey.org/`).
 
 If no Windows artifact is found, the publisher fails at step 3 and nothing is packed or pushed. The [pre-publish validation](@/docs/publish/validation.md) runs the same artifact selection after the build, so on a build of every target a release stops with the same error before any publisher runs.
 
 ## `skip` behavior
 
-When `skip: true` (or `skip_publish: true`) is set, Anodizer skips the entire publish function early -- no nuspec is generated, no `choco pack` is run, and no push occurs. This is useful when you want to define the Chocolatey config for future use without actually publishing, or when another system handles the push step.
+When `skip: true` (or `skip_publish: true`) is set, Anodizer skips the entire publish function early -- no nuspec is generated, no nupkg is packed, and no push occurs. This is useful when you want to define the Chocolatey config for future use without actually publishing, or when another system handles the push step.
 
 In dry-run mode (`--dry-run`), Anodizer logs what it would do without generating any files or running any commands.
 

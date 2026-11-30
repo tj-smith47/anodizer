@@ -77,7 +77,7 @@ pub struct ChocolateyConfig {
     pub release_notes: Option<String>,
     /// Package dependencies with optional version constraints.
     pub dependencies: Option<Vec<ChocolateyDependency>>,
-    /// Chocolatey API key for `choco push`. Falls back to `CHOCOLATEY_API_KEY` env var.
+    /// Chocolatey API key the nupkg push sends. Falls back to `CHOCOLATEY_API_KEY` env var.
     pub api_key: Option<String>,
     /// Push source URL (default: `https://push.chocolatey.org/`).
     pub source_repo: Option<String>,
