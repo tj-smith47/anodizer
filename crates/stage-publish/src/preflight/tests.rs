@@ -1913,6 +1913,31 @@ mod publish_simulation {
         assert!(report.blockers.is_empty());
     }
 
+    /// The simulation's partial-publish check reads the answers the
+    /// publisher-state half already holds for a crate and version, so a
+    /// registry that is down is not asked the same question twice.
+    #[test]
+    fn the_simulation_reuses_the_state_halfs_crates_io_answers() {
+        let mut ctx = two_crate_ctx();
+        let version = "1.2.3".to_string();
+        for krate in ["anodizer-core", "anodizer-stage-blob"] {
+            ctx.planned_crate_versions
+                .insert(krate.to_string(), version.clone());
+        }
+        let log = quiet_log();
+        let mut report = PreflightReport::new();
+        for krate in ["anodizer-core", "anodizer-stage-blob"] {
+            report.push(anodizer_core::preflight::PreflightEntry {
+                publisher: "cargo".to_string(),
+                package: krate.to_string(),
+                version: version.clone(),
+                state: PublisherState::Published,
+            });
+        }
+        run_cargo_publish_simulation(&mut ctx, &log, &mut report, &PanicFactory, &panic_runner);
+        assert!(report.blockers.is_empty(), "{:?}", report.blockers);
+    }
+
     #[test]
     fn deselected_cargo_skips_simulation_entirely() {
         // `--publishers npm` (or `--skip cargo`) leaves the irreversible

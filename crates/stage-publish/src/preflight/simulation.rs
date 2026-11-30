@@ -83,9 +83,23 @@ pub(super) fn run_cargo_publish_simulation(
         return;
     }
 
+    // The publisher-state half asked crates.io about these crates moments
+    // ago with the same policy; asking again doubles the wait on a registry
+    // that is down.
+    let answered: std::collections::HashMap<(String, String), PublisherState> = report
+        .entries
+        .iter()
+        .filter(|e| e.publisher == "cargo")
+        .map(|e| ((e.package.clone(), e.version.clone()), e.state.clone()))
+        .collect();
     let policy = RetryPolicy::PREFLIGHT;
     let checker = factory.cargo(policy, ctx.retry_deadline());
-    let index_query = |krate: &str, version: &str| checker.check(krate, version, log);
+    let index_query = |krate: &str, version: &str| {
+        answered
+            .get(&(krate.to_string(), version.to_string()))
+            .cloned()
+            .unwrap_or_else(|| checker.check(krate, version, log))
+    };
 
     // The crates whose workspace's `skip:` leaves them out of cargo are not
     // simulated, as the cargo publisher leaves them out.

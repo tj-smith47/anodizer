@@ -6495,8 +6495,11 @@ retry:
             .unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
+    // Windows takes two seconds to report each refused loopback connect, and
+    // the run makes five (three preflight probes, two reconcile attempts);
+    // the default retry would hold the run for minutes.
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(10),
+        started.elapsed() < std::time::Duration::from_secs(60),
         "the refused registry ends the run at once, took {:?}",
         started.elapsed()
     );
