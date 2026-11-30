@@ -990,7 +990,8 @@ mod tests {
         let msi = MsiConfig {
             hooks: Some(BuildHooksConfig {
                 pre: Some(vec![HookEntry::Structured(StructuredHook {
-                    cmd: tools.tool_path("slow-hook").display().to_string(),
+                    cmd: anodizer_core::test_helpers::shell_script::HookShell::on_this_host()
+                        .path(&tools.tool_path("slow-hook")),
                     timeout: Some(HumanDuration(std::time::Duration::from_millis(300))),
                     ..Default::default()
                 })]),

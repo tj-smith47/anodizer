@@ -1596,7 +1596,9 @@ mod tests {
         let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
         dir.tool("slow-hook").sleeps(30).install();
         let hooks = vec![HookEntry::Structured(StructuredHook {
-            cmd: dir.tool_path("slow-hook").display().to_string(),
+            // A Windows path read by `sh` loses its backslashes.
+            cmd: crate::test_helpers::shell_script::HookShell::on_this_host()
+                .path(&dir.tool_path("slow-hook")),
             timeout: Some(crate::config::HumanDuration(
                 std::time::Duration::from_millis(300),
             )),

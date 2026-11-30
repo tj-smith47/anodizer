@@ -46,7 +46,8 @@ fn a_docker_post_hook_past_its_timeout_names_its_full_key() {
     tools.tool("slow-hook").sleeps(30).install();
     let slow = vec![HookEntry::Structured(
         anodizer_core::config::StructuredHook {
-            cmd: tools.tool_path("slow-hook").display().to_string(),
+            cmd: anodizer_core::test_helpers::shell_script::HookShell::on_this_host()
+                .path(&tools.tool_path("slow-hook")),
             timeout: Some(anodizer_core::config::HumanDuration(
                 std::time::Duration::from_millis(300),
             )),

@@ -4124,7 +4124,8 @@ fn a_universal_binary_hook_past_its_timeout_names_its_full_key() {
     tools.tool("slow-hook").sleeps(30).install();
     let _path = tools.activate();
     let slow = vec![HookEntry::Structured(StructuredHook {
-        cmd: tools.tool_path("slow-hook").display().to_string(),
+        cmd: anodizer_core::test_helpers::shell_script::HookShell::on_this_host()
+            .path(&tools.tool_path("slow-hook")),
         timeout: Some(HumanDuration(std::time::Duration::from_millis(300))),
         ..Default::default()
     })];
