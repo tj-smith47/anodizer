@@ -323,6 +323,26 @@ mod tests {
         assert!(!TOOLS.is_empty(), "TOOLS list should not be empty");
     }
 
+    /// A healthcheck run probes every tool on the operator's machine, and
+    /// some tools phone home on `--version`; each row names its quiet probe
+    /// in the one table.
+    #[test]
+    fn every_healthcheck_tool_has_a_quiet_version_probe() {
+        let missing: Vec<_> = TOOLS
+            .iter()
+            .map(|t| t.name)
+            .filter(|n| {
+                !anodizer_core::tool_detect::VERSION_PROBES
+                    .iter()
+                    .any(|p| p.name == *n)
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "add a tool_detect::VERSION_PROBES row for: {missing:?}"
+        );
+    }
+
     #[test]
     fn test_healthcheck_run_succeeds() {
         // healthcheck should never fail -- it just reports status

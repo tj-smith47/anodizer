@@ -598,20 +598,90 @@ fn shell_name_on(
     }
 }
 
-/// The version flag `<name>` answers with a zero exit. `--version` for
-/// almost everything; OpenSSH's `ssh` rejects `--version` (exit 255,
-/// usage text) and only supports `-V`; cosign rejects `--version`
-/// (exit 1, "unknown flag") and only supports the `version` subcommand.
-fn version_flag(name: &str) -> &'static str {
-    match name {
-        "ssh" => "-V",
-        "cosign" => "version",
-        _ => "--version",
-    }
+/// How a version probe asks one tool for its version: the arguments, and
+/// the environment that keeps the probe off the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VersionProbe {
+    /// The tool's name as it is looked up on `PATH`.
+    pub name: &'static str,
+    /// The arguments the probe passes.
+    pub args: &'static [&'static str],
+    /// Variables set on the probe's child.
+    pub env: &'static [(&'static str, &'static str)],
 }
 
-/// Probe `<name> --version` (or the tool's own version flag, see
-/// `version_flag`) and report the tri-state outcome.
+const fn probe(
+    name: &'static str,
+    args: &'static [&'static str],
+    env: &'static [(&'static str, &'static str)],
+) -> VersionProbe {
+    VersionProbe { name, args, env }
+}
+
+/// Every tool anodizer probes by name, with the probe that answers with a
+/// zero exit and sends no request.
+///
+/// OpenSSH's `ssh` rejects `--version` (exit 255) and takes `-V`; cosign
+/// rejects `--version` (exit 1, "unknown flag") and takes `version`.
+/// `az --version` asks azcliprod.blob.core.windows.net whether a newer CLI
+/// exists and sends usage telemetry to dc.services.visualstudio.com; `az
+/// version` reads only the installed modules, and
+/// `AZURE_CORE_COLLECT_TELEMETRY=no` (the `core.collect_telemetry` setting)
+/// turns the telemetry off. gh checks for a newer release in the background
+/// unless `GH_NO_UPDATE_NOTIFIER` is set.
+pub const VERSION_PROBES: &[VersionProbe] = &[
+    probe("aws", &["--version"], &[]),
+    probe(
+        "az",
+        &["version"],
+        &[("AZURE_CORE_COLLECT_TELEMETRY", "no")],
+    ),
+    probe("bash", &["--version"], &[]),
+    probe("cargo", &["--version"], &[]),
+    probe("cargo-zigbuild", &["--version"], &[]),
+    probe("cosign", &["version"], &[]),
+    probe("cross", &["--version"], &[]),
+    probe("docker", &["--version"], &[]),
+    probe("dpkg-deb", &["--version"], &[]),
+    probe("gh", &["--version"], &[("GH_NO_UPDATE_NOTIFIER", "1")]),
+    probe("git", &["--version"], &[]),
+    probe("gpg", &["--version"], &[]),
+    probe("gsutil", &["--version"], &[]),
+    probe("nfpm", &["--version"], &[]),
+    probe("nix-instantiate", &["--version"], &[]),
+    probe("podman", &["--version"], &[]),
+    probe("rpm", &["--version"], &[]),
+    probe("ruby", &["--version"], &[]),
+    probe("ssh", &["-V"], &[]),
+    probe("wixl", &["--version"], &[]),
+    probe("xmllint", &["--version"], &[]),
+    probe("zig", &["version"], &[]),
+];
+
+/// The probe for `name`: its [`VERSION_PROBES`] row, else `--version`.
+pub fn version_probe(name: &str) -> VersionProbe {
+    VERSION_PROBES
+        .iter()
+        .copied()
+        .find(|p| p.name == name)
+        .unwrap_or(VersionProbe {
+            name: "",
+            args: &["--version"],
+            env: &[],
+        })
+}
+
+fn probe_command(name: &str) -> Command {
+    let probe = version_probe(name);
+    let mut cmd = command(name);
+    cmd.args(probe.args)
+        .envs(probe.env.iter().copied())
+        .current_dir(crate::path_util::probe_dir());
+    cmd
+}
+
+/// Probe `<name> --version` (or the tool's own probe, see
+/// [`VERSION_PROBES`]) and report the tri-state outcome.
 ///
 /// A missing-on-`PATH` binary (spawn `NotFound`) is folded together with a
 /// ran-but-exited-non-zero probe into [`ToolProbe::Unavailable`] — the one
@@ -619,9 +689,7 @@ fn version_flag(name: &str) -> &'static str {
 /// [`ToolProbe::ProbeFailed`] and must be reported by the caller.
 /// stdout/stderr are silenced so a missing tool doesn't pollute the log.
 pub fn runs(name: &str) -> ToolProbe {
-    match command(name)
-        .arg(version_flag(name))
-        .current_dir(crate::path_util::probe_dir())
+    match probe_command(name)
         // A version probe reads nothing; `status()` would still hand the child
         // this process's stdin, so a stub that consumes stdin blocks forever.
         .stdin(std::process::Stdio::null())
@@ -659,7 +727,7 @@ fn extract_version_line(stdout: &str, stderr: &str) -> Option<String> {
     versionish(stdout).or_else(|| versionish(stderr))
 }
 
-/// Run the tool's version probe (see `version_flag`) and return a
+/// Run the tool's version probe (see [`VERSION_PROBES`]) and return a
 /// version-looking output line.
 ///
 /// `Ok(Some(line))` — tool ran, exited zero, and one of the leading
@@ -670,10 +738,7 @@ fn extract_version_line(stdout: &str, stderr: &str) -> Option<String> {
 ///   callers can log why the probe itself failed at trace level rather
 ///   than collapsing every failure to "tool missing".
 pub fn tool_version(name: &str) -> io::Result<Option<String>> {
-    let output = command(name)
-        .arg(version_flag(name))
-        .current_dir(crate::path_util::probe_dir())
-        .recorded_output()?;
+    let output = probe_command(name).recorded_output()?;
     if output.status.success() {
         Ok(extract_version_line(
             &String::from_utf8_lossy(&output.stdout),
@@ -731,8 +796,58 @@ mod tests {
     /// the default flag would report an installed ssh as missing.
     #[test]
     fn version_flag_maps_ssh_to_dash_v() {
-        assert_eq!(version_flag("ssh"), "-V");
-        assert_eq!(version_flag("git"), "--version");
+        assert_eq!(version_probe("ssh").args, ["-V"]);
+        assert_eq!(version_probe("git").args, ["--version"]);
+        assert_eq!(version_probe("not-in-the-table").args, ["--version"]);
+    }
+
+    /// `az --version` asks Azure's blob store for the newest release and
+    /// sends telemetry; the probe must run `az version` with telemetry off.
+    #[test]
+    #[cfg(unix)]
+    #[serial_test::serial(path_env)]
+    fn the_az_probe_asks_the_installed_cli_only_with_telemetry_off() {
+        let tools = crate::test_helpers::fake_tool::FakeToolDir::new();
+        let seen = tools.bin_dir().join("telemetry");
+        tools
+            .tool("az")
+            .script(format!(
+                "printf '%s' \"$AZURE_CORE_COLLECT_TELEMETRY\" > '{}'\necho '{{\"azure-cli\": \"2.70.0\"}}'",
+                seen.display()
+            ))
+            .install();
+        let _g = tools.activate();
+
+        assert!(matches!(runs("az"), ToolProbe::Available));
+        assert_eq!(
+            tool_version("az").unwrap().as_deref(),
+            Some("{\"azure-cli\": \"2.70.0\"}")
+        );
+        assert_eq!(tools.calls("az"), vec![vec!["version".to_string()]; 2]);
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), "no");
+    }
+
+    /// Every tool a production body probes by a literal name has its row,
+    /// so its quiet form is decided in the one table.
+    #[test]
+    fn every_tool_probed_by_name_has_a_version_probe_row() {
+        let re = regex::Regex::new(r#"tool_detect::(?:runs|tool_version)\(\s*"([^"]+)""#).unwrap();
+        let mut missing = Vec::new();
+        let mut seen = 0;
+        for src in crate::test_helpers::test_sources::production_corpus() {
+            for cap in re.captures_iter(&src.text) {
+                seen += 1;
+                let name = &cap[1];
+                if !VERSION_PROBES.iter().any(|p| p.name == name) {
+                    missing.push(format!("{}: {name}", src.path.display()));
+                }
+            }
+        }
+        assert!(seen >= 5, "the scan read only {seen} probes");
+        assert!(
+            missing.is_empty(),
+            "add a VERSION_PROBES row for: {missing:#?}"
+        );
     }
 
     #[test]
