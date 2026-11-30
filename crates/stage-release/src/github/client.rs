@@ -226,7 +226,15 @@ impl<T: hyper::rt::Write + Unpin> hyper::rt::Write for CappedIo<T> {
     ) -> std::task::Poll<std::io::Result<usize>> {
         // The leading slices that fit hand over unchanged, so no list is
         // built per call; a first slice longer than the cap goes as a
-        // capped plain write.
+        // capped plain write. Leading empty slices are passed over first:
+        // counted as fitting, they would hand the connection only empty
+        // slices, and its `Ok(0)` reads to hyper as a connection that
+        // wrote nothing.
+        let start = bufs.iter().take_while(|buf| buf.is_empty()).count();
+        let bufs = &bufs[start..];
+        if bufs.is_empty() {
+            return std::task::Poll::Ready(Ok(0));
+        }
         let mut total = 0;
         let fit = bufs
             .iter()
@@ -235,7 +243,7 @@ impl<T: hyper::rt::Write + Unpin> hyper::rt::Write for CappedIo<T> {
                 total <= MAX_WRITE
             })
             .count();
-        if fit == 0 && !bufs.is_empty() {
+        if fit == 0 {
             return self.poll_write(cx, &bufs[0]);
         }
         std::pin::Pin::new(&mut self.0).poll_write_vectored(cx, &bufs[..fit])
@@ -702,5 +710,26 @@ mod tests {
             Some(&(40 * 1024)),
             "the slice straddling the cap waits for the next call"
         );
+    }
+
+    /// A write handed empty slices before one longer than the cap writes
+    /// the capped part of that slice, and one handed only empty slices
+    /// writes nothing and reaches no connection.
+    #[test]
+    fn leading_empty_slices_are_passed_over_before_the_cap_is_applied() {
+        let body: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let mut io = CappedIo(Recorder::default());
+        let slices = [
+            std::io::IoSlice::new(&[]),
+            std::io::IoSlice::new(&[]),
+            std::io::IoSlice::new(&body),
+        ];
+        assert_eq!(written(&mut io, &slices, true), MAX_WRITE);
+        assert_eq!(io.0.bytes, body[..MAX_WRITE]);
+
+        let mut idle = CappedIo(Recorder::default());
+        let empty = [std::io::IoSlice::new(&[]), std::io::IoSlice::new(&[])];
+        assert_eq!(written(&mut idle, &empty, true), 0);
+        assert!(idle.0.calls.is_empty(), "{:?}", idle.0.calls);
     }
 }
