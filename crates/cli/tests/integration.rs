@@ -7115,9 +7115,22 @@ crates:
         .env("HOME", home)
         // The release reads the Cargo workspace through `$CARGO`; with HOME
         // moved, rustup's `cargo` on PATH finds no toolchain.
-        .env("CARGO", env!("CARGO"))
-        .output()
-        .unwrap()
+        .env("CARGO", env!("CARGO"));
+    // cargo runs `rustc` through rustup's proxy on PATH, which reads
+    // RUSTUP_HOME, else `$HOME/.rustup`: with HOME moved it found no
+    // toolchain and downloaded one from static.rust-lang.org.
+    let host_home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    for (var, default) in [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")] {
+        if let Some(dir) =
+            std::env::var_os(var).or_else(|| host_home.as_ref().map(|h| h.join(default).into()))
+        {
+            cmd.env(var, dir);
+        }
+    }
+    if let Some(toolchain) = std::env::var_os("RUSTUP_TOOLCHAIN") {
+        cmd.env("RUSTUP_TOOLCHAIN", toolchain);
+    }
+    cmd.output().unwrap()
 }
 
 fn stopped_at_the_token_check(output: &std::process::Output) -> bool {
