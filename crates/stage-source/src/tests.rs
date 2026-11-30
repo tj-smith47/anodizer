@@ -2293,3 +2293,109 @@ static TEST_LIMIT: std::sync::LazyLock<anodizer_core::run::ToolLimit> =
             anodizer_core::config::SourceConfig::DEFAULT_TIMEOUT,
         )
     });
+
+/// A source zip that `source.files` appends to, built by the stage over
+/// [`two_family_repo`](anodizer_core::test_helpers::tag_families::two_family_repo)
+/// in `mode` after `layout` adds and commits files at HEAD (the tags moved
+/// with it); each entry's name mapped to its unix mode and bytes.
+fn rewritten_source_zip_in_mode(
+    mode: &str,
+    layout: impl Fn(&std::path::Path),
+) -> std::collections::BTreeMap<String, (u32, Vec<u8>)> {
+    use anodizer_core::config::{SourceConfig, SourceFileEntry};
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::stage::Stage;
+    use anodizer_core::test_helpers::git_test_ok;
+    use anodizer_core::test_helpers::tag_families::{
+        scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+    use std::io::Read as _;
+
+    let repo = two_family_repo();
+    let dir = repo.path();
+    layout(dir);
+    git_test_ok(dir, &["add", "-A"]);
+    git_test_ok(dir, &["commit", "-q", "-m", "files"]);
+    for tag in ["core-v1.0.0", "app-v2.0.0", "v1.0.0"] {
+        git_test_ok(dir, &["tag", "-f", tag]);
+    }
+    let extras = TempDir::new().unwrap();
+    let extra = extras.path().join("EXTRA.txt");
+    std::fs::write(&extra, "extra\n").unwrap();
+
+    let mut config = scope_mode_config(mode, |_| {});
+    config.dist = dir.join("dist");
+    config.source = Some(SourceConfig {
+        timeout: None,
+        enabled: Some(true),
+        format: Some("zip".to_string()),
+        name_template: Some("src".to_string()),
+        prefix_template: Some("demo/".to_string()),
+        files: vec![SourceFileEntry {
+            src: extra.to_string_lossy().into_owned(),
+            dst: None,
+            strip_parent: Some(true),
+            info: None,
+        }],
+    });
+    std::fs::create_dir_all(&config.dist).unwrap();
+    let mut ctx = scope_mode_ctx(dir, config, ContextOptions::default());
+    SourceStage
+        .run(&mut ctx)
+        .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+
+    let file = std::fs::File::open(dir.join("dist/src.zip")).expect(mode);
+    let mut zip = zip::ZipArchive::new(file).expect(mode);
+    let mut entries = std::collections::BTreeMap::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mode_bits = entry.unix_mode().unwrap_or(0);
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        entries.insert(name, (mode_bits, data));
+    }
+    assert!(
+        entries.contains_key("demo/EXTRA.txt"),
+        "{mode}: the extra file was appended, so the archive was rewritten: {:?}",
+        entries.keys()
+    );
+    entries
+}
+
+const S_IFMT: u32 = 0o170000;
+
+#[test]
+fn a_directory_entry_stays_a_directory_through_the_zip_rewrite_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::SCOPE_MODES;
+    for mode in SCOPE_MODES {
+        let entries = rewritten_source_zip_in_mode(mode, |dir| {
+            std::fs::create_dir_all(dir.join("docs")).unwrap();
+            std::fs::write(dir.join("docs/guide.md"), "guide\n").unwrap();
+        });
+        let (bits, _) = entries
+            .get("demo/docs/")
+            .unwrap_or_else(|| panic!("{mode}: no directory entry in {:?}", entries.keys()));
+        assert_eq!(bits & S_IFMT, 0o040000, "{mode}: mode {bits:o}");
+        let (bits, data) = &entries["demo/docs/guide.md"];
+        assert_eq!(bits & S_IFMT, 0o100000, "{mode}: mode {bits:o}");
+        assert_eq!(data, b"guide\n", "{mode}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_symlink_entry_stays_a_symlink_through_the_zip_rewrite_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::SCOPE_MODES;
+    for mode in SCOPE_MODES {
+        let entries = rewritten_source_zip_in_mode(mode, |dir| {
+            std::fs::write(dir.join("README.md"), "readme\n").unwrap();
+            std::os::unix::fs::symlink("README.md", dir.join("README")).unwrap();
+        });
+        let (bits, data) = entries
+            .get("demo/README")
+            .unwrap_or_else(|| panic!("{mode}: no symlink entry in {:?}", entries.keys()));
+        assert_eq!(bits & S_IFMT, 0o120000, "{mode}: mode {bits:o}");
+        assert_eq!(data, b"README.md", "{mode}: the link keeps its target");
+    }
+}

@@ -224,7 +224,9 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
             for i in 0..archive.len() {
                 let mut entry = archive.by_index(i).context("source: read zip entry")?;
                 let entry_method = entry.compression();
-                if source_compression.is_none() && !entry.is_dir() {
+                // A directory or symlink entry is always stored, whatever the
+                // archive's method.
+                if source_compression.is_none() && !entry.is_dir() && !entry.is_symlink() {
                     source_compression = Some(entry_method);
                 }
                 let mut options = zip::write::SimpleFileOptions::default()
@@ -232,7 +234,9 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
                     .compression_method(entry_method);
                 // An executable committed to the repo must stay executable
                 // after the rewrite; the default options reset every entry to
-                // 0o644.
+                // 0o644. `unix_permissions` keeps only the permission bits, so
+                // the entry type is written back below by `add_directory` and
+                // `add_symlink`.
                 if let Some(mode) = entry.unix_mode() {
                     options = options.unix_permissions(mode);
                 }
@@ -244,13 +248,27 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
                     .context("source: read zip entry name")?
                     .into_owned();
                 written.insert(entry_name.clone());
-                zip_writer
-                    .start_file(entry_name, options)
-                    .context("source: start zip entry")?;
+                if entry.is_dir() {
+                    zip_writer
+                        .add_directory(entry_name, options)
+                        .context("source: add zip directory entry")?;
+                    continue;
+                }
                 let mut data = Vec::new();
                 entry
                     .read_to_end(&mut data)
                     .context("source: read zip entry data")?;
+                if entry.is_symlink() {
+                    let target = String::from_utf8(data)
+                        .with_context(|| format!("source: symlink {entry_name} target"))?;
+                    zip_writer
+                        .add_symlink(entry_name, target, options)
+                        .context("source: add zip symlink entry")?;
+                    continue;
+                }
+                zip_writer
+                    .start_file(entry_name, options)
+                    .context("source: start zip entry")?;
                 zip_writer
                     .write_all(&data)
                     .context("source: write zip entry")?;
