@@ -651,7 +651,7 @@ mod tests {
         ("cli/tests/publish_only.rs", 1, BINARY_STUB),
         ("cli/tests/preflight_integration.rs", 9, BINARY_STUB),
         ("cli/tests/tag_rollback_integration.rs", 2, BINARY_STUB),
-        ("core/src/http/tests.rs", 9, HELPER_URL),
+        ("core/src/http/tests.rs", 10, HELPER_URL),
         ("core/src/retry/tests.rs", 29, HELPER_URL),
         ("core/src/context/tests.rs", 1, CONFIGURED_LOOPBACK),
         ("core/src/git/tests.rs", 1, CONFIGURED_LOOPBACK),

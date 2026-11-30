@@ -454,6 +454,7 @@ fn download_sha256(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anodizer_core::test_helpers::responder::SLOW_BODY_READ_LIMIT;
 
     /// A release asset of 5 bytes whose body moves for longer than
     /// [`short_client`]'s read limit.
@@ -466,7 +467,7 @@ mod tests {
 
     fn short_client() -> AssetClient {
         anodizer_core::http::UPLOAD_POLICY
-            .blocking_builder(anodizer_core::test_helpers::responder::SLOW_BODY_READ_LIMIT)
+            .blocking_builder(SLOW_BODY_READ_LIMIT)
             .build()
             .unwrap()
     }
@@ -507,9 +508,7 @@ mod tests {
         )
         .expect_err("a body that stops moving ends");
         assert!(
-            started.elapsed()
-                < anodizer_core::test_helpers::responder::SLOW_BODY_READ_LIMIT
-                    + std::time::Duration::from_millis(300),
+            started.elapsed() < SLOW_BODY_READ_LIMIT + std::time::Duration::from_millis(300),
             "{:?}",
             started.elapsed()
         );
