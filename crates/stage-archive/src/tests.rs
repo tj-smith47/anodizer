@@ -7641,29 +7641,89 @@ fn a_zip_entry_keeps_its_unix_mode_whatever_host_writes_it() {
     assert_eq!(entry.unix_mode().map(|m| m & 0o777), Some(0o755));
 }
 
+/// The zip options built or zip entries started in one function body
+/// that do not name unix as their system: each `…FileOptions…::default()`
+/// whose statement leaves out `.system(…System::Unix)`, plus one for a body
+/// that starts an entry (`start_file`, `add_directory`, `add_symlink`, their
+/// `_from_path` forms) or names a `FileOptions` type without naming unix at
+/// all. Read with comments left out and whitespace squeezed; the second
+/// count is the options and entry calls read.
+fn zip_writes_without_unix(body: &str) -> (usize, usize) {
+    use anodizer_core::test_helpers::test_sources::{cached_regex, without_comments};
+    let squeezed: String = without_comments(body).split_whitespace().collect();
+    let unix = cached_regex(r"\.system\((zip::)?(write::)?System::Unix\)");
+    let built = cached_regex(r"\w*FileOptions(::<[^>]*>)?::default\(\)");
+    let mut missing = 0;
+    let mut read = 0;
+    for m in built.find_iter(&squeezed) {
+        read += 1;
+        let statement = squeezed[m.end()..].split(';').next().unwrap_or_default();
+        if !unix.is_match(statement) {
+            missing += 1;
+        }
+    }
+    let entry = cached_regex(
+        r"\.(start_file|add_directory|add_symlink)(_from_path)?\(|\bFileOptions\b|\w+FileOptions\b",
+    );
+    let entries = entry.find_iter(&squeezed).count();
+    read += entries;
+    if entries > 0 && !unix.is_match(&squeezed) {
+        missing += 1;
+    }
+    (missing, read)
+}
+
+#[test]
+fn the_zip_system_scan_reads_every_spelling_of_an_options_build_and_an_entry() {
+    for body in [
+        "fn f() { let o = SimpleFileOptions::default().unix_permissions(0o644); }",
+        "fn f() { let o = zip::write::FullFileOptions::default(); }",
+        "fn f() { let o = FileOptions::<()>::default(); }",
+        "fn f() { let o = zip::write::SimpleFileOptions::default() // .system(zip::System::Unix)\n; }",
+        "fn f(o: zip::write::SimpleFileOptions) { zip.start_file(n, o)?; }",
+        "fn f(o: O) { zip.add_directory(n, o)?; }",
+        "fn f(o: O) { zip.add_symlink(n, t, o)?; }",
+        "fn f(o: O) { zip.start_file_from_path(p, o)?; }",
+        "fn f() { let o: FileOptions<'_, ()> = Default::default(); }",
+    ] {
+        assert!(zip_writes_without_unix(body).0 > 0, "not read: {body}");
+    }
+    for body in [
+        "fn f() { let o = SimpleFileOptions::default().system(zip::System::Unix); zip.start_file(n, o)?; }",
+        "fn f() { let o = FullFileOptions::default()\n  .system(System::Unix)\n  .compression_method(m); zip.add_symlink(n, t, o)?; }",
+        "fn f() { let a = 1; }",
+    ] {
+        assert_eq!(zip_writes_without_unix(body).0, 0, "misread: {body}");
+    }
+}
+
 /// Every zip the workspace writes names unix as its system, so the bytes and
 /// the entry modes do not depend on the host (the test above, through one
-/// writer). A new `SimpleFileOptions::default()` without it fails here.
+/// writer). Options built in any spelling, and a function body starting an
+/// entry or naming an options type, are read.
 #[test]
 fn every_zip_writer_names_unix_as_its_system() {
-    let mut writers = 0;
+    let mut read = 0;
     let mut missing = Vec::new();
     for source in anodizer_core::test_helpers::test_sources::production_corpus() {
-        let squeezed: String = source.text.split_whitespace().collect();
-        for statement in squeezed.split("SimpleFileOptions::default()").skip(1) {
-            writers += 1;
-            let statement = statement.split(';').next().unwrap_or_default();
-            if !statement.contains(".system(zip::System::Unix)") {
-                missing.push(anodizer_core::path_util::display_path(&source.path));
+        for body in &source.bodies {
+            let (here, seen) = zip_writes_without_unix(body);
+            read += seen;
+            if here > 0 {
+                missing.push(format!(
+                    "{}: {}",
+                    anodizer_core::path_util::display_path(&source.path),
+                    body.lines().next().unwrap_or_default().trim()
+                ));
             }
         }
     }
     assert!(
         missing.is_empty(),
-        "a zip writer without .system(zip::System::Unix): {missing:?}"
+        "a zip writer without .system(zip::System::Unix): {missing:#?}"
     );
     assert!(
-        writers >= 6,
-        "the scan reads every zip writer, found {writers}"
+        read >= 24,
+        "the scan reads every zip options build and entry, found {read}"
     );
 }
