@@ -248,10 +248,18 @@ fn docker_oci_tar_is_byte_stable_on_minimal_dockerfile() {
         "FROM scratch\nLABEL anodizer.fixture=det-harness\n",
     )
     .unwrap();
+    // The harness builds only the images the crate configures.
+    let config = repo.join(".anodizer.yaml");
+    let mut yaml = fs::read_to_string(&config).unwrap();
+    yaml.push_str(
+        "    dockers_v2:\n      - images: [\"anodizer/det-fixture\"]\n        tags: [\"{{ .Version }}\"]\n        dockerfile: Dockerfile\n",
+    );
+    fs::write(&config, yaml).unwrap();
     let _ = anodizer_core::test_helpers::output_with_spawn_retry(
         || {
             let mut cmd = Command::new("git");
-            cmd.args(["add", "Dockerfile"]).current_dir(repo);
+            cmd.args(["add", "Dockerfile", ".anodizer.yaml"])
+                .current_dir(repo);
             cmd
         },
         "git",
@@ -259,7 +267,7 @@ fn docker_oci_tar_is_byte_stable_on_minimal_dockerfile() {
     let _ = anodizer_core::test_helpers::output_with_spawn_retry(
         || {
             let mut cmd = Command::new("git");
-            cmd.args(["commit", "-q", "-m", "add Dockerfile"])
+            cmd.args(["commit", "-q", "-m", "add Dockerfile and its image"])
                 .current_dir(repo);
             cmd
         },
