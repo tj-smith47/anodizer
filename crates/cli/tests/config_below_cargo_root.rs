@@ -10,6 +10,7 @@
     )
 )]
 
+#[macro_use]
 mod common;
 use common::*;
 
@@ -257,161 +258,182 @@ fn a_lockstep_config_below_its_cargo_root_bumps_the_shared_version() {
 /// `[workspace.package].version` from the Cargo root above: `tag`, `bump`
 /// and `check config` give one line naming both manifests by path, for a
 /// single crate and for a lockstep pair, and monorepo.md quotes it.
-#[test]
-fn a_crate_inheriting_a_version_above_its_config_is_refused_alike_by_tag_bump_and_check() {
+fn a_crate_inheriting_a_version_above_its_config_is_refused_alike_by_tag_bump_and_check(
+    lockstep: bool,
+) {
     assert!(tool_on_path("git"), "this test runs git");
     let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/monorepo.md");
-    for lockstep in [false, true] {
-        let repo = TempDir::new().unwrap();
-        let dir = repo.path();
-        let members = if lockstep {
-            "[\"crates/x\", \"crates/x/y\"]"
-        } else {
-            "[\"crates/x\"]"
-        };
+    let repo = TempDir::new().unwrap();
+    let dir = repo.path();
+    let members = if lockstep {
+        "[\"crates/x\", \"crates/x/y\"]"
+    } else {
+        "[\"crates/x\"]"
+    };
+    write(
+        &dir.join("Cargo.toml"),
+        &format!(
+            "[workspace]\nmembers = {members}\nresolver = \"2\"\n\n[workspace.package]\nversion = \"1.0.0\"\n"
+        ),
+    );
+    let x = dir.join("crates/x");
+    write(
+        &x.join("Cargo.toml"),
+        &package("x", "version.workspace = true"),
+    );
+    write(&x.join("src/main.rs"), "fn main() {}\n");
+    let mut config = "crates:\n  - name: x\n    path: .\n".to_string();
+    if lockstep {
         write(
-            &dir.join("Cargo.toml"),
-            &format!(
-                "[workspace]\nmembers = {members}\nresolver = \"2\"\n\n[workspace.package]\nversion = \"1.0.0\"\n"
-            ),
+            &x.join("y/Cargo.toml"),
+            &package("y", "version.workspace = true"),
         );
-        let x = dir.join("crates/x");
-        write(
-            &x.join("Cargo.toml"),
-            &package("x", "version.workspace = true"),
-        );
-        write(&x.join("src/main.rs"), "fn main() {}\n");
-        let mut config = "crates:\n  - name: x\n    path: .\n".to_string();
-        if lockstep {
-            write(
-                &x.join("y/Cargo.toml"),
-                &package("y", "version.workspace = true"),
-            );
-            write(&x.join("y/src/main.rs"), "fn main() {}\n");
-            config.push_str("  - name: y\n    path: y\n");
-        }
-        write(&x.join(".anodizer.yaml"), &config);
-        git(dir, &["init", "-q", "-b", "master"]);
-        commit(dir, "feat: init");
-        git(dir, &["tag", "v1.0.0"]);
-        write(&x.join("NOTE"), "x\n");
-        commit(dir, "feat: x change");
+        write(&x.join("y/src/main.rs"), "fn main() {}\n");
+        config.push_str("  - name: y\n    path: y\n");
+    }
+    write(&x.join(".anodizer.yaml"), &config);
+    git(dir, &["init", "-q", "-b", "master"]);
+    commit(dir, "feat: init");
+    git(dir, &["tag", "v1.0.0"]);
+    write(&x.join("NOTE"), "x\n");
+    commit(dir, "feat: x change");
 
-        // Run in the config's directory, the crate's own manifest is
-        // `Cargo.toml` there, and the workspace manifest above it is named
-        // whole.
-        let outer = anodizer_core::path_util::canonicalize(dir)
-            .unwrap()
-            .join("Cargo.toml");
-        let reason = format!(
-            "Cargo.toml takes its version from [workspace.package].version (1.0.0) in {} \
+    // Run in the config's directory, the crate's own manifest is
+    // `Cargo.toml` there, and the workspace manifest above it is named
+    // whole.
+    let outer = anodizer_core::path_util::canonicalize(dir)
+        .unwrap()
+        .join("Cargo.toml");
+    let reason = format!(
+        "Cargo.toml takes its version from [workspace.package].version (1.0.0) in {} \
              through `version.workspace = true`, so a bump of this crate alone cannot change \
              the version cargo builds; write the crate's own `version = \"1.0.0\"` in Cargo.toml",
-            outer.display()
-        );
-        let (ok, out) = anodizer(&x, &["tag", "--dry-run"]);
-        assert!(!ok, "lockstep={lockstep}: {out}");
-        assert!(
-            out.contains(&format!("Error cannot tag crate 'x': {reason}")),
-            "lockstep={lockstep}: {out}"
-        );
-        let (ok, out) = anodizer(&x, &["bump", "--dry-run", "--workspace"]);
-        assert!(!ok, "lockstep={lockstep}: {out}");
-        assert!(
-            out.contains(&format!("Error cannot bump crate 'x': {reason}")),
-            "lockstep={lockstep}: {out}"
-        );
-        let (ok, out) = anodizer(&x, &["check", "config"]);
-        assert!(ok, "lockstep={lockstep}: {out}");
-        let warning = format!("Warning cannot tag or bump crate 'x': {reason}");
-        assert!(out.contains(&warning), "lockstep={lockstep}: {out}");
-        let quoted: Vec<&str> = page
-            .lines()
-            .filter_map(|line| line.trim_start().strip_prefix("Warning "))
-            .collect();
-        // The page's other `Warning ` line is the untagged-crate gate's, held by
-        // `the_untagged_crate_warning_quoted_in_the_monorepo_docs_is_what_the_gate_prints`.
-        assert_eq!(quoted.len(), 2, "advanced/monorepo.md quotes {quoted:?}");
-        let ours: Vec<&str> = quoted
-            .into_iter()
-            .filter(|l| l.starts_with("cannot tag or bump"))
-            .collect();
-        // The page writes the Cargo workspace root as /home/me/work.
-        let root = outer.parent().unwrap().display().to_string();
-        let shown = warning["Warning ".len()..].replace(&root, "/home/me/work");
-        assert_eq!(ours, [shown.as_str()]);
-        assert_eq!(git_out(dir, &["tag", "--list"]), "v1.0.0");
-    }
+        outer.display()
+    );
+    let (ok, out) = anodizer(&x, &["tag", "--dry-run"]);
+    assert!(!ok, "lockstep={lockstep}: {out}");
+    assert!(
+        out.contains(&format!("Error cannot tag crate 'x': {reason}")),
+        "lockstep={lockstep}: {out}"
+    );
+    let (ok, out) = anodizer(&x, &["bump", "--dry-run", "--workspace"]);
+    assert!(!ok, "lockstep={lockstep}: {out}");
+    assert!(
+        out.contains(&format!("Error cannot bump crate 'x': {reason}")),
+        "lockstep={lockstep}: {out}"
+    );
+    let (ok, out) = anodizer(&x, &["check", "config"]);
+    assert!(ok, "lockstep={lockstep}: {out}");
+    let warning = format!("Warning cannot tag or bump crate 'x': {reason}");
+    assert!(out.contains(&warning), "lockstep={lockstep}: {out}");
+    let quoted: Vec<&str> = page
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("Warning "))
+        .collect();
+    // The page's other `Warning ` line is the untagged-crate gate's, held by
+    // `the_untagged_crate_warning_quoted_in_the_monorepo_docs_is_what_the_gate_prints`.
+    assert_eq!(quoted.len(), 2, "advanced/monorepo.md quotes {quoted:?}");
+    let ours: Vec<&str> = quoted
+        .into_iter()
+        .filter(|l| l.starts_with("cannot tag or bump"))
+        .collect();
+    // The page writes the Cargo workspace root as /home/me/work.
+    let root = outer.parent().unwrap().display().to_string();
+    let shown = warning["Warning ".len()..].replace(&root, "/home/me/work");
+    assert_eq!(ours, [shown.as_str()]);
+    assert_eq!(git_out(dir, &["tag", "--list"]), "v1.0.0");
 }
+
+/// A single crate and a lockstep pair.
+fn inheriting_cases() -> Vec<(String, bool)> {
+    vec![
+        ("single".to_string(), false),
+        ("lockstep".to_string(), true),
+    ]
+}
+
+case_tests!(a_crate_inheriting_a_version_above_its_config_is_refused_alike_by_tag_bump_and_check:
+    inheriting_cases => a_crate_inheriting_a_version_above_its_config_is_refused_alike_by_tag_bump_and_check
+    { single, lockstep });
 
 /// A member whose `package.workspace` names the root, or that an inner
 /// `[workspace]` excludes, belongs to the workspace cargo resolves: the
 /// release at `v3.0.0` reads the root's `3.0.0`, `tag` plans `v3.1.0`, and
 /// both agree with `cargo metadata`.
-#[test]
-fn the_cargo_workspace_is_the_one_cargo_metadata_resolves() {
+fn the_cargo_workspace_is_the_one_cargo_metadata_resolves(explicit: bool) {
     assert!(tool_on_path("git"), "this test runs git");
     assert!(tool_on_path("cargo"), "this test runs cargo");
-    for explicit in [true, false] {
-        let repo = TempDir::new().unwrap();
-        let dir = repo.path();
-        write(
-            &dir.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"mid/c\"]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"3.0.0\"\nedition = \"2021\"\n",
-        );
-        write(
-            &dir.join("mid/Cargo.toml"),
-            "[workspace]\nmembers = []\nexclude = [\"c\"]\n\n[workspace.package]\nversion = \"9.9.9\"\n",
-        );
-        let pointer = if explicit {
-            "workspace = \"../..\"\n"
-        } else {
-            ""
-        };
-        write(
-            &dir.join("mid/c/Cargo.toml"),
-            &format!(
-                "[package]\nname = \"c\"\nversion.workspace = true\nedition.workspace = true\n{pointer}"
-            ),
-        );
-        write(&dir.join("mid/c/src/main.rs"), "fn main() {}\n");
-        write(
-            &dir.join(".anodizer.yaml"),
-            "project_name: c\ncrates:\n  - name: c\n    path: mid/c\n    tag_template: \"v{{ .Version }}\"\n",
-        );
-        write(&dir.join(".gitignore"), "target/\ndist/\n");
-        git(dir, &["init", "-q", "-b", "master"]);
-        commit(dir, "feat: c");
-        git(dir, &["tag", "v3.0.0"]);
+    let repo = TempDir::new().unwrap();
+    let dir = repo.path();
+    write(
+        &dir.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"mid/c\"]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"3.0.0\"\nedition = \"2021\"\n",
+    );
+    write(
+        &dir.join("mid/Cargo.toml"),
+        "[workspace]\nmembers = []\nexclude = [\"c\"]\n\n[workspace.package]\nversion = \"9.9.9\"\n",
+    );
+    let pointer = if explicit {
+        "workspace = \"../..\"\n"
+    } else {
+        ""
+    };
+    write(
+        &dir.join("mid/c/Cargo.toml"),
+        &format!(
+            "[package]\nname = \"c\"\nversion.workspace = true\nedition.workspace = true\n{pointer}"
+        ),
+    );
+    write(&dir.join("mid/c/src/main.rs"), "fn main() {}\n");
+    write(
+        &dir.join(".anodizer.yaml"),
+        "project_name: c\ncrates:\n  - name: c\n    path: mid/c\n    tag_template: \"v{{ .Version }}\"\n",
+    );
+    write(&dir.join(".gitignore"), "target/\ndist/\n");
+    git(dir, &["init", "-q", "-b", "master"]);
+    commit(dir, "feat: c");
+    git(dir, &["tag", "v3.0.0"]);
 
-        let metadata = Command::new("cargo")
-            .args(["metadata", "--no-deps", "--format-version", "1"])
-            .current_dir(dir.join("mid/c"))
-            .env_remove("CARGO_TARGET_DIR")
-            .output()
-            .unwrap();
-        let metadata = String::from_utf8_lossy(&metadata.stdout);
-        assert!(metadata.contains("\"version\":\"3.0.0\""), "{metadata}");
+    let metadata = Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(dir.join("mid/c"))
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap();
+    let metadata = String::from_utf8_lossy(&metadata.stdout);
+    assert!(metadata.contains("\"version\":\"3.0.0\""), "{metadata}");
 
-        let shape = format!("package.workspace={explicit}");
-        let (ok, out) = anodizer(
-            dir,
-            &[
-                "release",
-                "--dry-run",
-                "--skip=build,archive,checksum,sign,sbom,publish,announce,verify-release",
-            ],
-        );
-        assert!(ok, "{shape}: {out}");
-        assert!(!out.contains("9.9.9"), "{shape}: {out}");
+    let shape = format!("package.workspace={explicit}");
+    let (ok, out) = anodizer(
+        dir,
+        &[
+            "release",
+            "--dry-run",
+            "--skip=build,archive,checksum,sign,sbom,publish,announce,verify-release",
+        ],
+    );
+    assert!(ok, "{shape}: {out}");
+    assert!(!out.contains("9.9.9"), "{shape}: {out}");
 
-        write(&dir.join("mid/c/NOTE"), "x\n");
-        commit(dir, "feat: more");
-        let (ok, out) = anodizer(dir, &["tag", "--dry-run"]);
-        assert!(ok, "{shape}: {out}");
-        assert!(out.contains("new_tag=v3.1.0"), "{shape}: {out}");
-    }
+    write(&dir.join("mid/c/NOTE"), "x\n");
+    commit(dir, "feat: more");
+    let (ok, out) = anodizer(dir, &["tag", "--dry-run"]);
+    assert!(ok, "{shape}: {out}");
+    assert!(out.contains("new_tag=v3.1.0"), "{shape}: {out}");
 }
+
+/// A member whose `package.workspace` names the root, and one an inner
+/// `[workspace]` excludes with no pointer.
+fn member_cases() -> Vec<(String, bool)> {
+    vec![
+        ("package_workspace".to_string(), true),
+        ("inner_exclude".to_string(), false),
+    ]
+}
+
+case_tests!(the_cargo_workspace_is_the_one_cargo_metadata_resolves:
+    member_cases => the_cargo_workspace_is_the_one_cargo_metadata_resolves
+    { package_workspace, inner_exclude });
 
 /// Where the Cargo workspace of the configured crates comes from.
 #[derive(Clone, Copy, Debug)]
@@ -587,151 +609,166 @@ fn cargo_layout(outer: &Path, layout: Layout, mode: Mode) -> std::path::PathBuf 
 /// crates, each stops with cargo's refusal and writes nothing. Lockstep needs a
 /// `[workspace.package].version`, so the layouts without a workspace run the
 /// single-crate and per-crate modes.
-#[test]
-fn every_command_reads_the_cargo_workspace_cargo_resolves_in_every_layout_and_mode() {
+fn every_command_reads_the_cargo_workspace_cargo_resolves_in_every_layout_and_mode(
+    (layout, mode): (Layout, Mode),
+) {
     assert!(tool_on_path("git"), "this test runs git");
     assert!(tool_on_path("cargo"), "this test runs cargo");
-    let layouts = [
+    let outer = TempDir::new().unwrap();
+    let dir = cargo_layout(outer.path(), layout, mode);
+    let shape = format!("{layout:?} {mode:?}");
+    let expected = if mode == Mode::PerCrate {
+        "a-v1.1.0"
+    } else {
+        "v1.1.0"
+    };
+    let a_rel = layout.crate_dir(mode, "a");
+
+    // A single crate writes its manifest only when the tag names it.
+    let tag_args: &[&str] = if mode == Mode::Single {
+        &["tag", "--crate", "a"]
+    } else {
+        &["tag"]
+    };
+    if matches!(layout, Layout::UnlistedAncestor) {
+        unlisted_ancestor_stops_every_command(outer.path(), &dir, mode, tag_args, &shape);
+        return;
+    }
+    let mut dry = tag_args.to_vec();
+    dry.push("--dry-run");
+    let (ok, out) = anodizer(&dir, &dry);
+    assert!(ok, "{shape}: {out}");
+    assert!(out.contains(expected), "{shape}: {out}");
+    assert!(!out.contains("9.9.9"), "{shape}: {out}");
+
+    let (ok, out) = anodizer(&dir, &["bump", "--dry-run", "--workspace"]);
+    if layout.has_workspace() || mode == Mode::Single {
+        assert!(ok, "{shape}: {out}");
+        let row = out
+            .lines()
+            .find(|l| l.trim_start().starts_with("a "))
+            .unwrap_or("");
+        assert!(
+            row.contains("1.0.0") && row.contains("1.1.0"),
+            "{shape}: {out}"
+        );
+    } else {
+        assert!(!ok, "{shape}: {out}");
+        assert!(out.contains("no Cargo workspace at"), "{shape}: {out}");
+    }
+    assert!(!out.contains("9.9.9"), "{shape}: {out}");
+
+    let (ok, out) = anodizer(&dir, &["check", "config"]);
+    assert!(ok && !out.contains("Warning"), "{shape}: {out}");
+
+    let mut release = vec![
+        "release",
+        "--dry-run",
+        "--skip=build,archive,checksum,sign,sbom,publish,announce,verify-release",
+    ];
+    if mode == Mode::PerCrate {
+        release.extend(["--crate", "a"]);
+    }
+    let (ok, out) = anodizer(&dir, &release);
+    assert!(ok, "{shape}: {out}");
+    assert!(!out.contains("9.9.9"), "{shape}: {out}");
+
+    let (ok, out) = anodizer(&dir, tag_args);
+    assert!(ok, "{shape}: {out}");
+    assert!(
+        git_out(&dir, &["tag", "--list"])
+            .lines()
+            .any(|t| t == expected),
+        "{shape}: {out}"
+    );
+    assert_eq!(
+        git_out(&dir, &["status", "--porcelain"]),
+        "",
+        "{shape}: {out}"
+    );
+    let manifest = if mode == Mode::Lockstep {
+        dir.join("Cargo.toml")
+    } else {
+        dir.join(&a_rel).join("Cargo.toml")
+    };
+    assert!(
+        std::fs::read_to_string(&manifest)
+            .unwrap()
+            .contains("version = \"1.1.0\""),
+        "{shape}: {}",
+        manifest.display()
+    );
+    // The lockfile cargo reads for crate a: the workspace's, or its own
+    // when it belongs to no workspace.
+    let lock_rel = if layout.has_workspace() || a_rel == "." {
+        "Cargo.lock".to_string()
+    } else {
+        format!("{a_rel}/Cargo.lock")
+    };
+    let changed = git_out(&dir, &["show", "--name-only", "--format=", "HEAD"]);
+    let lock = std::fs::read_to_string(dir.join(&lock_rel)).unwrap();
+    assert!(changed.lines().any(|l| l == lock_rel), "{shape}: {changed}");
+    assert!(
+        lock.contains("name = \"a\"\nversion = \"1.1.0\""),
+        "{shape}: {lock}"
+    );
+    let subject = git_out(&dir, &["log", "-1", "--format=%s"]);
+    assert!(
+        !subject.contains(" . ") && !subject.contains(" ./"),
+        "{shape}: {subject}"
+    );
+    for decoy in ["mid/Cargo.toml", "pkgs/Cargo.toml"] {
+        if let Ok(text) = std::fs::read_to_string(dir.join(decoy)) {
+            assert!(text.contains("9.9.9"), "{shape}: {decoy} {text}");
+        }
+    }
+    let report = outer.path().join("det.json");
+    let report_arg = report.to_str().unwrap();
+    let host = host_triple();
+    let det = [
+        "check",
+        "determinism",
+        "--runs",
+        "2",
+        "--stages",
+        "build",
+        "--targets",
+        &host,
+        "--report",
+        report_arg,
+    ];
+    let (ok, out) = anodizer(&dir, &det);
+    assert!(ok, "{shape}: {out}");
+    assert!(!out.contains("9.9.9"), "{shape}: {out}");
+}
+
+/// Every layout in each mode, but lockstep only where a
+/// `[workspace.package].version` exists.
+fn layout_cases() -> Vec<(String, (Layout, Mode))> {
+    [
         Layout::NestedExclude,
         Layout::UnlistedAncestor,
         Layout::PointerAbove,
         Layout::AncestorMemberPointer,
         Layout::NoWorkspace,
-    ];
-    for layout in layouts {
-        for mode in [Mode::Single, Mode::Lockstep, Mode::PerCrate] {
-            if mode == Mode::Lockstep && !layout.has_workspace() {
-                continue;
-            }
-            let outer = TempDir::new().unwrap();
-            let dir = cargo_layout(outer.path(), layout, mode);
-            let shape = format!("{layout:?} {mode:?}");
-            let expected = if mode == Mode::PerCrate {
-                "a-v1.1.0"
-            } else {
-                "v1.1.0"
-            };
-            let a_rel = layout.crate_dir(mode, "a");
-
-            // A single crate writes its manifest only when the tag names it.
-            let tag_args: &[&str] = if mode == Mode::Single {
-                &["tag", "--crate", "a"]
-            } else {
-                &["tag"]
-            };
-            if matches!(layout, Layout::UnlistedAncestor) {
-                unlisted_ancestor_stops_every_command(outer.path(), &dir, mode, tag_args, &shape);
-                continue;
-            }
-            let mut dry = tag_args.to_vec();
-            dry.push("--dry-run");
-            let (ok, out) = anodizer(&dir, &dry);
-            assert!(ok, "{shape}: {out}");
-            assert!(out.contains(expected), "{shape}: {out}");
-            assert!(!out.contains("9.9.9"), "{shape}: {out}");
-
-            let (ok, out) = anodizer(&dir, &["bump", "--dry-run", "--workspace"]);
-            if layout.has_workspace() || mode == Mode::Single {
-                assert!(ok, "{shape}: {out}");
-                let row = out
-                    .lines()
-                    .find(|l| l.trim_start().starts_with("a "))
-                    .unwrap_or("");
-                assert!(
-                    row.contains("1.0.0") && row.contains("1.1.0"),
-                    "{shape}: {out}"
-                );
-            } else {
-                assert!(!ok, "{shape}: {out}");
-                assert!(out.contains("no Cargo workspace at"), "{shape}: {out}");
-            }
-            assert!(!out.contains("9.9.9"), "{shape}: {out}");
-
-            let (ok, out) = anodizer(&dir, &["check", "config"]);
-            assert!(ok && !out.contains("Warning"), "{shape}: {out}");
-
-            let mut release = vec![
-                "release",
-                "--dry-run",
-                "--skip=build,archive,checksum,sign,sbom,publish,announce,verify-release",
-            ];
-            if mode == Mode::PerCrate {
-                release.extend(["--crate", "a"]);
-            }
-            let (ok, out) = anodizer(&dir, &release);
-            assert!(ok, "{shape}: {out}");
-            assert!(!out.contains("9.9.9"), "{shape}: {out}");
-
-            let (ok, out) = anodizer(&dir, tag_args);
-            assert!(ok, "{shape}: {out}");
-            assert!(
-                git_out(&dir, &["tag", "--list"])
-                    .lines()
-                    .any(|t| t == expected),
-                "{shape}: {out}"
-            );
-            assert_eq!(
-                git_out(&dir, &["status", "--porcelain"]),
-                "",
-                "{shape}: {out}"
-            );
-            let manifest = if mode == Mode::Lockstep {
-                dir.join("Cargo.toml")
-            } else {
-                dir.join(&a_rel).join("Cargo.toml")
-            };
-            assert!(
-                std::fs::read_to_string(&manifest)
-                    .unwrap()
-                    .contains("version = \"1.1.0\""),
-                "{shape}: {}",
-                manifest.display()
-            );
-            // The lockfile cargo reads for crate a: the workspace's, or its own
-            // when it belongs to no workspace.
-            let lock_rel = if layout.has_workspace() || a_rel == "." {
-                "Cargo.lock".to_string()
-            } else {
-                format!("{a_rel}/Cargo.lock")
-            };
-            let changed = git_out(&dir, &["show", "--name-only", "--format=", "HEAD"]);
-            let lock = std::fs::read_to_string(dir.join(&lock_rel)).unwrap();
-            assert!(changed.lines().any(|l| l == lock_rel), "{shape}: {changed}");
-            assert!(
-                lock.contains("name = \"a\"\nversion = \"1.1.0\""),
-                "{shape}: {lock}"
-            );
-            let subject = git_out(&dir, &["log", "-1", "--format=%s"]);
-            assert!(
-                !subject.contains(" . ") && !subject.contains(" ./"),
-                "{shape}: {subject}"
-            );
-            for decoy in ["mid/Cargo.toml", "pkgs/Cargo.toml"] {
-                if let Ok(text) = std::fs::read_to_string(dir.join(decoy)) {
-                    assert!(text.contains("9.9.9"), "{shape}: {decoy} {text}");
-                }
-            }
-            let report = outer.path().join("det.json");
-            let report_arg = report.to_str().unwrap();
-            let host = host_triple();
-            let det = [
-                "check",
-                "determinism",
-                "--runs",
-                "2",
-                "--stages",
-                "build",
-                "--targets",
-                &host,
-                "--report",
-                report_arg,
-            ];
-            let (ok, out) = anodizer(&dir, &det);
-            assert!(ok, "{shape}: {out}");
-            assert!(!out.contains("9.9.9"), "{shape}: {out}");
-        }
-    }
+    ]
+    .iter()
+    .flat_map(|&layout| {
+        [Mode::Single, Mode::Lockstep, Mode::PerCrate]
+            .into_iter()
+            .filter(move |&mode| mode != Mode::Lockstep || layout.has_workspace())
+            .map(move |mode| (case_label(&[&layout, &mode]), (layout, mode)))
+    })
+    .collect()
 }
+
+case_tests!(every_command_reads_the_cargo_workspace_cargo_resolves_in_every_layout_and_mode:
+    layout_cases => every_command_reads_the_cargo_workspace_cargo_resolves_in_every_layout_and_mode
+    { nested_exclude_single, nested_exclude_lockstep, nested_exclude_per_crate,
+      unlisted_ancestor_single, unlisted_ancestor_per_crate,
+      pointer_above_single, pointer_above_lockstep, pointer_above_per_crate,
+      ancestor_member_pointer_single, ancestor_member_pointer_lockstep, ancestor_member_pointer_per_crate,
+      no_workspace_single, no_workspace_per_crate });
 
 /// In a layout cargo refuses, `tag` (dry and real), `bump`, `check config`,
 /// a release dry run and the determinism harness each stop with cargo's

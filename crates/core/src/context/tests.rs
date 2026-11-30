@@ -2468,13 +2468,22 @@ fn fn_name(body: &str) -> &str {
     &after[..end]
 }
 
-fn calls(body: &str, name: &str) -> bool {
-    body.match_indices(&format!("{name}(")).any(|(i, _)| {
-        !body[..i]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
-    })
+/// Every name `body` calls: each whole identifier written right before a
+/// `(`, with no identifier character before it.
+fn called_names(body: &str) -> BTreeSet<&str> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    body.match_indices('(')
+        .filter_map(|(i, _)| {
+            let head = &body[..i];
+            let start = head
+                .char_indices()
+                .rev()
+                .take_while(|&(_, c)| ident(c))
+                .last()
+                .map(|(j, _)| j)?;
+            Some(&head[start..])
+        })
+        .collect()
 }
 
 /// The findings of the implied-skip scan over `(path, bodies)` pairs: a body
@@ -2488,18 +2497,25 @@ fn implied_skip_findings(
     consts: &BTreeMap<String, String>,
     readers: &[(&str, &str, &str)],
 ) -> Vec<String> {
-    let mut reach: BTreeSet<&str> = sources
+    // Each body's called names are read once: asking `calls` for every name
+    // reached so far, on every body, every round, took most of a minute.
+    let graph: Vec<(&str, BTreeSet<&str>)> = sources
         .iter()
         .flat_map(|(_, bodies)| bodies)
-        .filter(|b| calls(b, "workspace_leaves_out"))
-        .map(|b| fn_name(b))
+        .map(|b| (fn_name(b), called_names(b)))
+        .collect();
+    let mut reach: BTreeSet<&str> = graph
+        .iter()
+        .filter(|(_, called)| called.contains("workspace_leaves_out"))
+        .map(|(name, _)| *name)
         .collect();
     loop {
-        let more: Vec<&str> = sources
+        let more: Vec<&str> = graph
             .iter()
-            .flat_map(|(_, bodies)| bodies)
-            .filter(|b| !reach.contains(fn_name(b)) && reach.iter().any(|n| calls(b, n)))
-            .map(|b| fn_name(b))
+            .filter(|(name, called)| {
+                !reach.contains(name) && called.iter().any(|n| reach.contains(n))
+            })
+            .map(|(name, _)| *name)
             .collect();
         if more.is_empty() {
             break;

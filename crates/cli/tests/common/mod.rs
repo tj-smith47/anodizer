@@ -134,6 +134,94 @@ path = "src/main.rs"
     run_git(dir, &["commit", "-q", "-m", "init"]);
 }
 
+/// A module of tests named `$module`, one `#[test]` per case of the table
+/// `$cases()` returns (`Vec<(String, T)>`, each case under its label), each
+/// running `$body(case)`, and `every_case_has_a_test_of_its_name`, which
+/// fails when a label has no test or a test no label. A case table looped
+/// inside one test runs every case's binary runs, builds and git fixtures
+/// in series under the nextest kill limit; one test per case runs them in
+/// parallel and names the case that failed.
+///
+/// ```ignore
+/// fn modes() -> Vec<(String, Mode)> { … }   // ("single", Mode::Single), …
+/// fn every_config_mode(mode: Mode) { … }
+/// case_tests!(every_config_mode_test: modes => every_config_mode { single, lockstep, per_crate });
+/// ```
+#[allow(unused_macros)]
+macro_rules! case_tests {
+    ($module:ident: $cases:ident => $body:ident { $($case:ident),+ $(,)? }) => {
+        mod $module {
+            $(
+                #[test]
+                fn $case() {
+                    crate::common::run_case(stringify!($case), super::$cases(), super::$body);
+                }
+            )+
+
+            #[test]
+            fn every_case_has_a_test_of_its_name() {
+                crate::common::assert_case_tests(&[$(stringify!($case)),+], super::$cases());
+            }
+        }
+    };
+}
+
+/// The snake_case label of a case made of `parts`, each read from its
+/// `Debug` text and joined by `_`: `PerCrate` reads `per_crate`, `"publish-only"`
+/// reads `publish_only`.
+pub fn case_label(parts: &[&dyn std::fmt::Debug]) -> String {
+    let mut label = String::new();
+    for part in parts {
+        if !label.is_empty() {
+            label.push('_');
+        }
+        let start = label.len();
+        for c in format!("{part:?}").chars() {
+            if c.is_ascii_uppercase() {
+                if label.len() > start && !label.ends_with('_') {
+                    label.push('_');
+                }
+                label.push(c.to_ascii_lowercase());
+            } else if c.is_ascii_alphanumeric() {
+                label.push(c);
+            } else if (c == '-' || c == ' ' || c == '_') && !label.ends_with('_') {
+                label.push('_');
+            }
+        }
+    }
+    label
+}
+
+/// Run `body` on the case of `cases` labelled `name`.
+pub fn run_case<T>(name: &str, cases: Vec<(String, T)>, body: fn(T)) {
+    let labels: Vec<String> = cases.iter().map(|(label, _)| label.clone()).collect();
+    let mut found: Vec<T> = cases
+        .into_iter()
+        .filter(|(label, _)| label == name)
+        .map(|(_, case)| case)
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "the case table holds {} cases labelled {name}: {labels:?}",
+        found.len()
+    );
+    body(found.pop().unwrap());
+}
+
+/// The test names of a [`case_tests!`] module are the labels of its table,
+/// each once.
+pub fn assert_case_tests<T>(tests: &[&str], cases: Vec<(String, T)>) {
+    let mut labels: Vec<String> = cases.into_iter().map(|(label, _)| label).collect();
+    labels.sort();
+    let mut names: Vec<String> = tests.iter().map(|t| t.to_string()).collect();
+    names.sort();
+    assert_eq!(
+        names, labels,
+        "each case of the table has one test of its label in case_tests!, and each test a case"
+    );
+}
+
 /// Scan `<dir>` recursively and return a sorted list of `(relpath, abspath)`
 /// for every regular file. Sorted by relpath so iteration order is
 /// stable for assertion error messages.

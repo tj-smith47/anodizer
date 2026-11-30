@@ -4482,6 +4482,101 @@ fn every_lockstep_case_table_is_cut_into_parts_of_at_most_four_runs() {
     }
 }
 
+/// The loop over a case table that a `#[test]` in a `case_tests!` file may
+/// not hold.
+fn case_table_loop() -> &'static regex::Regex {
+    anodizer_core::test_helpers::test_sources::cached_regex(
+        r"for\s+[^{;]*?\bin\s+(&?MODES\b|&MODES\[|modes\(\)|&?\[\s*\(?\s*&?(Mode|Layout)::|\[\s*(true|false)\s*,)|for\s+(mode|shape|signer|layout|lockstep|explicit)\s+in\b",
+    )
+}
+
+/// A test file that cuts its case tables into one test per case through
+/// `case_tests!` (`tests/common/mod.rs`) has no `#[test]` that loops a case
+/// table: nextest runs each test as a process, so a looped table runs every
+/// case's builds, git fixtures and binary runs in series toward the
+/// 180-second kill limit of a hosted runner, where one test per case runs
+/// them side by side. The release-record and hook-lane tests reached it that
+/// way. A file with no `case_tests!` is not read.
+#[test]
+fn a_test_file_using_case_tests_has_no_test_looping_a_case_table() {
+    let loops = case_table_loop();
+    for (text, loops_a_table) in [
+        ("for mode in MODES {", true),
+        ("for mode in &MODES[..2] {", true),
+        ("for shape in [\"release\", \"merge\"] {", true),
+        (
+            "for (mode, layout) in [\n(Mode::Lockstep, Layout::A)] {",
+            true,
+        ),
+        ("for layout in [Layout::A, Layout::B] {", true),
+        ("for lockstep in [false, true] {", true),
+        ("for (name, ..) in mode.crates {", false),
+        ("for rel in mode.toolchain_dirs() {", false),
+        ("for args in runs {", false),
+    ] {
+        assert_eq!(loops.is_match(text), loops_a_table, "{text}");
+    }
+
+    let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut files = Vec::new();
+    let mut case_modules = 0;
+    let mut looping = Vec::new();
+    for path in anodizer_core::test_helpers::test_sources::workspace_sources() {
+        if path.parent() != Some(tests_dir.as_path()) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let uses = text
+            .lines()
+            .filter(|line| line.starts_with("case_tests!("))
+            .count();
+        if uses == 0 {
+            continue;
+        }
+        case_modules += uses;
+        files.push(path.file_name().unwrap().to_string_lossy().to_string());
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            if line.trim() != "#[test]" {
+                continue;
+            }
+            let rest = lines[i + 1..].join("\n");
+            let Some(body) = anodizer_core::test_helpers::test_sources::function_bodies(&rest)
+                .into_iter()
+                .next()
+            else {
+                continue;
+            };
+            if loops.is_match(&body) {
+                let name = body.lines().next().unwrap_or("").trim().to_string();
+                looping.push(format!("{}: {name}", path.display()));
+            }
+        }
+    }
+    files.sort();
+    for file in [
+        "config_below_cargo_root.rs",
+        "crate_hook_lanes.rs",
+        "determinism_toolchain_files.rs",
+        "integration.rs",
+        "release_failure_record.rs",
+    ] {
+        assert!(
+            files.iter().any(|f| f == file),
+            "{file} cuts its case tables through case_tests!: {files:?}"
+        );
+    }
+    assert!(
+        case_modules >= 28,
+        "{case_modules} case_tests! modules read in {files:?}"
+    );
+    assert!(
+        looping.is_empty(),
+        "a test loops a case table in a file that cuts its tables through case_tests!; give it a case table and a case_tests! module:\n{}",
+        looping.join("\n")
+    );
+}
+
 /// A publish-oidc.yml job that declares no `timeout-minutes` runs under
 /// GitHub's 360-minute default, which no waiter covers; the audit names the
 /// job and does not read the missing value as 0.

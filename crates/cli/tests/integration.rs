@@ -6,6 +6,9 @@
     )
 )]
 
+#[macro_use]
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -4932,64 +4935,73 @@ fn every_stage_fixture(dir: &Path, mode: &str) {
 
 /// A dry run of every stage that writes a file leaves only `config.yaml`
 /// in dist, so the next real run is not refused, in every config mode.
-#[test]
-fn a_dry_run_of_every_stage_leaves_only_config_yaml_in_dist_in_every_config_mode() {
-    for mode in ["single", "lockstep", "per-crate"] {
-        let tmp = TempDir::new().unwrap();
-        every_stage_fixture(tmp.path(), mode);
-        fs::write(tmp.path().join("notes.tmpl"), "notes for {{ Version }}\n").unwrap();
-        let output =
-            anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
-                .args([
-                    "release",
-                    "--dry-run",
-                    "--timeout",
-                    "5m",
-                    "--release-notes-tmpl",
-                    "notes.tmpl",
-                ])
-                .current_dir(tmp.path())
-                .env("GITHUB_TOKEN", "x")
-                .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
-                .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
-                .env("AWS_SECRET_ACCESS_KEY", "probe")
-                .env_remove("GH_TOKEN")
-                .env_remove("ANODIZER_GITHUB_TOKEN")
-                .output()
-                .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{mode}: dry run failed:\n{stderr}");
-        for ran in [
-            "would run: nfpm",
-            "would generate cyclonedx SBOM",
-            "combined checksums",
-            "would create GitHub Release",
-            "rel_1.0.0.txt",
-            "using custom release notes from notes.tmpl",
-        ] {
-            assert!(stderr.contains(ran), "{mode}: no `{ran}` in:\n{stderr}");
-        }
-        let dist = tmp.path().join("dist");
-        let mut left: Vec<String> = Vec::new();
-        let mut stack = vec![dist.clone()];
-        while let Some(at) = stack.pop() {
-            for entry in fs::read_dir(&at).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else {
-                    left.push(
-                        path.strip_prefix(&dist)
-                            .unwrap()
-                            .to_string_lossy()
-                            .replace('\\', "/"),
-                    );
-                }
+fn a_dry_run_of_every_stage_leaves_only_config_yaml_in_dist_in_every_config_mode(mode: &str) {
+    let tmp = TempDir::new().unwrap();
+    every_stage_fixture(tmp.path(), mode);
+    fs::write(tmp.path().join("notes.tmpl"), "notes for {{ Version }}\n").unwrap();
+    let output =
+        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+            .args([
+                "release",
+                "--dry-run",
+                "--timeout",
+                "5m",
+                "--release-notes-tmpl",
+                "notes.tmpl",
+            ])
+            .current_dir(tmp.path())
+            .env("GITHUB_TOKEN", "x")
+            .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
+            .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
+            .env("AWS_SECRET_ACCESS_KEY", "probe")
+            .env_remove("GH_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .output()
+            .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{mode}: dry run failed:\n{stderr}");
+    for ran in [
+        "would run: nfpm",
+        "would generate cyclonedx SBOM",
+        "combined checksums",
+        "would create GitHub Release",
+        "rel_1.0.0.txt",
+        "using custom release notes from notes.tmpl",
+    ] {
+        assert!(stderr.contains(ran), "{mode}: no `{ran}` in:\n{stderr}");
+    }
+    let dist = tmp.path().join("dist");
+    let mut left: Vec<String> = Vec::new();
+    let mut stack = vec![dist.clone()];
+    while let Some(at) = stack.pop() {
+        for entry in fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                left.push(
+                    path.strip_prefix(&dist)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
             }
         }
-        assert_eq!(left, vec!["config.yaml".to_string()], "{mode}:\n{stderr}");
     }
+    assert_eq!(left, vec!["config.yaml".to_string()], "{mode}:\n{stderr}");
 }
+
+/// The `every_stage_fixture` config modes, each under its case label.
+fn every_stage_modes() -> Vec<(String, &'static str)> {
+    ["single", "lockstep", "per-crate"]
+        .into_iter()
+        .map(|mode| (common::case_label(&[&mode]), mode))
+        .collect()
+}
+
+case_tests!(a_dry_run_of_every_stage_leaves_only_config_yaml_in_dist_in_every_config_mode:
+    every_stage_modes => a_dry_run_of_every_stage_leaves_only_config_yaml_in_dist_in_every_config_mode
+    { single, lockstep, per_crate });
 
 /// E2E #12: Check command with nested custom config path validates correctly.
 #[test]
@@ -7410,11 +7422,265 @@ fn spawn_upload_server() -> (
 /// nor written to the run report or any other file under `dist/`, in a
 /// single crate, a lockstep workspace and a per-crate `workspaces:` config.
 /// The rollback's DELETE reaches the URL the upload wrote, the token in it.
-#[test]
-fn a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed() {
+fn a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed(
+    (mode, crates): TokenProbeMode,
+) {
     const SECRET: &str = "ghp_PROBESECRETvalue0123456789";
     const PASSWORD: &str = "UPPASSsecret42";
-    let modes: [(&str, &[(&str, &str)]); 3] = [
+    let (addr, requests) = spawn_upload_server();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let members: Vec<String> = crates
+        .iter()
+        .map(|(name, _)| format!("\"crates/{name}\""))
+        .collect();
+    let mut manifest = format!(
+        "[workspace]\nresolver = \"2\"\nmembers = [{}]\n",
+        members.join(", ")
+    );
+    if mode == "lockstep" {
+        manifest.push_str("[workspace.package]\nversion = \"1.0.0\"\n");
+    }
+    fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+    let workspace = mode == "per-crate";
+    let indent = if workspace { "    " } else { "" };
+    let mut yaml =
+        String::from("project_name: demo\nretry:\n  attempts: 1\n  delay: 1ms\n  max_delay: 5ms\n");
+    if workspace {
+        yaml.push_str("workspaces:\n  - name: ws\n    crates:\n");
+    } else {
+        yaml.push_str("crates:\n");
+    }
+    let mut tags = Vec::new();
+    for (name, template) in crates {
+        fs::create_dir_all(dir.join(format!("crates/{name}/src"))).unwrap();
+        fs::write(
+            dir.join(format!("crates/{name}/src/main.rs")),
+            "fn main() {}\n",
+        )
+        .unwrap();
+        let version = if mode == "lockstep" {
+            "version.workspace = true"
+        } else {
+            "version = \"1.0.0\""
+        };
+        fs::write(
+            dir.join(format!("crates/{name}/Cargo.toml")),
+            format!("[package]\nname = \"{name}\"\n{version}\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        yaml.push_str(&format!(
+                "{indent}  - name: {name}\n{indent}    path: crates/{name}\n{indent}    tag_template: \"{template}\"\n{indent}    blobs:\n{indent}      - provider: s3\n{indent}        bucket: b\n{indent}        endpoint: \"http://127.0.0.1:1/{{{{ .Env.PROBE_TOKEN }}}}/ep?sig={{{{ .Env.PROBE_TOKEN }}}}\"\n"
+            ));
+        tags.push(template.replace("{{ Version }}", "1.0.0"));
+    }
+    yaml.push_str(&format!(
+            "uploads:\n  - name: probe\n    target: \"http://{addr}/up/{{{{ .Env.PROBE_TOKEN }}}}/{{{{ .Version }}}}/?token={{{{ .Env.PROBE_TOKEN }}}}\"\n    username: u\n    password: \"{{{{ .Env.UPLOAD_PROBE_SECRET }}}}\"\n",
+        ));
+    fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
+    fs::write(dir.join(".gitignore"), "target\ndist\n").unwrap();
+    anodizer_core::test_helpers::git_test_ok(dir, &["init", "-q"]);
+    anodizer_core::test_helpers::git_test_ok(
+        dir,
+        &["remote", "add", "origin", "https://github.com/o/demo.git"],
+    );
+    anodizer_core::test_helpers::git_test_ok(dir, &["add", "-A"]);
+    anodizer_core::test_helpers::git_test_ok(dir, &["commit", "-qm", "init"]);
+    tags.dedup();
+    for tag in &tags {
+        anodizer_core::test_helpers::git_test_ok(dir, &["tag", tag]);
+    }
+    let scope: &[&str] = if workspace {
+        &["--workspace", "ws"]
+    } else {
+        &[]
+    };
+    let release = |extra: &[&str]| -> Vec<String> {
+        let mut args = vec!["release"];
+        args.extend_from_slice(scope);
+        args.extend_from_slice(extra);
+        args.iter().map(|a| a.to_string()).collect()
+    };
+    let dry = ["--dry-run", "--skip=sign,sbom,announce,verify-release"];
+    let real = [
+        "--single-target",
+        "--skip=sign,sbom,announce,verify-release,preflight,release",
+        "--publishers=blob,uploads",
+        "--verbose",
+    ];
+    let runs: [Vec<String>; 6] = [
+        release(&dry),
+        release(&[dry[0], dry[1], "--verbose"]),
+        vec!["preflight".into()],
+        vec!["preflight".into(), "--verbose".into()],
+        release(&real),
+        ["tag", "rollback", "--no-push", "--force", "--verbose"]
+            .map(String::from)
+            .to_vec(),
+    ];
+    for args in runs {
+        requests.lock().unwrap().clear();
+        let output =
+            anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+                .git_remotes_refused()
+                .args(&args)
+                .env("PROBE_TOKEN", SECRET)
+                .env("UPLOAD_PROBE_SECRET", PASSWORD)
+                .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
+                .env("AWS_SECRET_ACCESS_KEY", "probe")
+                .env("GITHUB_TOKEN", "x")
+                .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
+                .env_remove("GH_TOKEN")
+                .env_remove("ANODIZER_GITHUB_TOKEN")
+                .current_dir(dir)
+                .output()
+                .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for secret in [SECRET, PASSWORD] {
+            assert!(
+                !text.contains(secret),
+                "{mode} {args:?}: `{secret}` printed in:\n{text}"
+            );
+        }
+        let seen = requests.lock().unwrap().clone();
+        let shown_target = format!("http://{addr}/up/{{{{ .Env.PROBE_TOKEN }}}}/");
+        match (args[0].as_str(), args.contains(&"--dry-run".to_string())) {
+            ("release", true) => {
+                assert!(output.status.success(), "{mode} {args:?} failed:\n{text}");
+                let expected = format!("would upload artifacts to 'probe' at {shown_target}");
+                assert!(
+                    text.contains(&expected),
+                    "{mode} {args:?}: no `{expected}` in:\n{text}"
+                );
+            }
+            ("preflight", _) => assert!(
+                text.contains("[needed by: stage:blob]"),
+                "{mode} {args:?}: the blob endpoint was not probed:\n{text}"
+            ),
+            ("release", false) => {
+                assert!(output.status.success(), "{mode} {args:?} failed:\n{text}");
+                // A per-crate run publishes each crate in its own pass, and the
+                // Summary labels each row with its crate.
+                let rows: Vec<&str> = if workspace {
+                    vec![
+                        "uploads (app)     Assets     optional  succeeded",
+                        "uploads (core)    Assets     optional  succeeded",
+                        "blob (app)        Assets     optional  failed",
+                        "blob (core)       Assets     optional  failed",
+                    ]
+                } else {
+                    vec![
+                        "uploads    Assets     optional  succeeded",
+                        "blob       Assets     optional  failed",
+                    ]
+                };
+                for line in std::iter::once(
+                        "Error performing PUT http://127.0.0.1:1/{{ .Env.PROBE_TOKEN }}/ep?sig=<redacted>/b/",
+                    )
+                    .chain(rows)
+                    {
+                        assert!(
+                            text.contains(line),
+                            "{mode} {args:?}: no `{line}` in:\n{text}"
+                        );
+                    }
+                let puts: Vec<&String> = seen.iter().filter(|r| r.starts_with("PUT ")).collect();
+                assert_eq!(puts.len(), crates.len(), "{mode}: {seen:?}");
+                for put in puts {
+                    assert!(
+                        put.starts_with(&format!("PUT /up/{SECRET}/1.0.0/"))
+                            && put.ends_with(&format!("?token={SECRET}")),
+                        "{mode}: the upload went to {put}"
+                    );
+                }
+            }
+            _ => {
+                assert!(
+                    !output.status.success() && text.contains("refusing to delete the tags"),
+                    "{mode} {args:?}: a refused DELETE must keep the tags:\n{text}"
+                );
+                let deletes: Vec<&String> =
+                    seen.iter().filter(|r| r.starts_with("DELETE ")).collect();
+                assert_eq!(deletes.len(), crates.len(), "{mode}: {seen:?}");
+                for delete in deletes {
+                    assert!(
+                        delete.starts_with(&format!("DELETE /up/{SECRET}/1.0.0/"))
+                            && delete.ends_with(&format!("?token={SECRET}")),
+                        "{mode}: the rollback deleted {delete}"
+                    );
+                }
+                let refused = format!("Warning DELETE {shown_target}1.0.0/");
+                assert!(
+                    text.contains(&refused) && text.contains("returned HTTP 500"),
+                    "{mode}: no `{refused}` in:\n{text}"
+                );
+                // A per-crate run unwinds one uploads row per crate, each named
+                // with its crate in the refusal.
+                let failures = if crates.len() == 1 || workspace {
+                    "1 failure"
+                } else {
+                    "2 failures"
+                };
+                let summary = format!(
+                    "uploads rollback deleted 0 artifacts, 0 artifacts already absent, {failures}"
+                );
+                assert!(
+                    text.contains(&summary),
+                    "{mode}: no `{summary}` in:\n{text}"
+                );
+                if workspace {
+                    for krate in ["app", "core"] {
+                        let row = format!("'uploads ({krate})' (rollback failed)");
+                        assert!(text.contains(&row), "{mode}: no `{row}` in:\n{text}");
+                    }
+                }
+            }
+        }
+    }
+    let mut records = 0;
+    let mut pending = vec![dir.join("dist")];
+    while let Some(path) = pending.pop() {
+        if path.is_dir() {
+            pending.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            continue;
+        }
+        let bytes = fs::read(&path).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        for secret in [SECRET, PASSWORD] {
+            assert!(
+                !text.contains(secret),
+                "{mode}: `{secret}` written to {}",
+                path.display()
+            );
+        }
+        if path
+            .file_name()
+            .is_some_and(|n| n == "report.json" || n == "rollback.json")
+        {
+            records += 1;
+            assert!(
+                text.contains("{{ .Env.PROBE_TOKEN }}/1.0.0/"),
+                "{mode}: {} does not record the target as written:\n{text}",
+                path.display()
+            );
+        }
+    }
+    assert!(
+        records >= 2,
+        "{mode}: no run report or rollback record under dist/"
+    );
+}
+
+/// A config mode and its crates, each with its tag template.
+type TokenProbeMode = (&'static str, &'static [(&'static str, &'static str)]);
+
+/// A single crate, a lockstep workspace and a per-crate `workspaces:` config.
+fn token_probe_modes() -> Vec<(String, TokenProbeMode)> {
+    let modes: [TokenProbeMode; 3] = [
         ("single", &[("app", "v{{ Version }}")]),
         (
             "lockstep",
@@ -7428,257 +7694,15 @@ fn a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed() 
             ],
         ),
     ];
-    let (addr, requests) = spawn_upload_server();
-    for (mode, crates) in modes {
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path();
-        let members: Vec<String> = crates
-            .iter()
-            .map(|(name, _)| format!("\"crates/{name}\""))
-            .collect();
-        let mut manifest = format!(
-            "[workspace]\nresolver = \"2\"\nmembers = [{}]\n",
-            members.join(", ")
-        );
-        if mode == "lockstep" {
-            manifest.push_str("[workspace.package]\nversion = \"1.0.0\"\n");
-        }
-        fs::write(dir.join("Cargo.toml"), manifest).unwrap();
-        let workspace = mode == "per-crate";
-        let indent = if workspace { "    " } else { "" };
-        let mut yaml = String::from(
-            "project_name: demo\nretry:\n  attempts: 1\n  delay: 1ms\n  max_delay: 5ms\n",
-        );
-        if workspace {
-            yaml.push_str("workspaces:\n  - name: ws\n    crates:\n");
-        } else {
-            yaml.push_str("crates:\n");
-        }
-        let mut tags = Vec::new();
-        for (name, template) in crates {
-            fs::create_dir_all(dir.join(format!("crates/{name}/src"))).unwrap();
-            fs::write(
-                dir.join(format!("crates/{name}/src/main.rs")),
-                "fn main() {}\n",
-            )
-            .unwrap();
-            let version = if mode == "lockstep" {
-                "version.workspace = true"
-            } else {
-                "version = \"1.0.0\""
-            };
-            fs::write(
-                dir.join(format!("crates/{name}/Cargo.toml")),
-                format!("[package]\nname = \"{name}\"\n{version}\nedition = \"2021\"\n"),
-            )
-            .unwrap();
-            yaml.push_str(&format!(
-                "{indent}  - name: {name}\n{indent}    path: crates/{name}\n{indent}    tag_template: \"{template}\"\n{indent}    blobs:\n{indent}      - provider: s3\n{indent}        bucket: b\n{indent}        endpoint: \"http://127.0.0.1:1/{{{{ .Env.PROBE_TOKEN }}}}/ep?sig={{{{ .Env.PROBE_TOKEN }}}}\"\n"
-            ));
-            tags.push(template.replace("{{ Version }}", "1.0.0"));
-        }
-        yaml.push_str(&format!(
-            "uploads:\n  - name: probe\n    target: \"http://{addr}/up/{{{{ .Env.PROBE_TOKEN }}}}/{{{{ .Version }}}}/?token={{{{ .Env.PROBE_TOKEN }}}}\"\n    username: u\n    password: \"{{{{ .Env.UPLOAD_PROBE_SECRET }}}}\"\n",
-        ));
-        fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
-        fs::write(dir.join(".gitignore"), "target\ndist\n").unwrap();
-        anodizer_core::test_helpers::git_test_ok(dir, &["init", "-q"]);
-        anodizer_core::test_helpers::git_test_ok(
-            dir,
-            &["remote", "add", "origin", "https://github.com/o/demo.git"],
-        );
-        anodizer_core::test_helpers::git_test_ok(dir, &["add", "-A"]);
-        anodizer_core::test_helpers::git_test_ok(dir, &["commit", "-qm", "init"]);
-        tags.dedup();
-        for tag in &tags {
-            anodizer_core::test_helpers::git_test_ok(dir, &["tag", tag]);
-        }
-        let scope: &[&str] = if workspace {
-            &["--workspace", "ws"]
-        } else {
-            &[]
-        };
-        let release = |extra: &[&str]| -> Vec<String> {
-            let mut args = vec!["release"];
-            args.extend_from_slice(scope);
-            args.extend_from_slice(extra);
-            args.iter().map(|a| a.to_string()).collect()
-        };
-        let dry = ["--dry-run", "--skip=sign,sbom,announce,verify-release"];
-        let real = [
-            "--single-target",
-            "--skip=sign,sbom,announce,verify-release,preflight,release",
-            "--publishers=blob,uploads",
-            "--verbose",
-        ];
-        let runs: [Vec<String>; 6] = [
-            release(&dry),
-            release(&[dry[0], dry[1], "--verbose"]),
-            vec!["preflight".into()],
-            vec!["preflight".into(), "--verbose".into()],
-            release(&real),
-            ["tag", "rollback", "--no-push", "--force", "--verbose"]
-                .map(String::from)
-                .to_vec(),
-        ];
-        for args in runs {
-            requests.lock().unwrap().clear();
-            let output =
-                anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
-                    .git_remotes_refused()
-                    .args(&args)
-                    .env("PROBE_TOKEN", SECRET)
-                    .env("UPLOAD_PROBE_SECRET", PASSWORD)
-                    .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
-                    .env("AWS_SECRET_ACCESS_KEY", "probe")
-                    .env("GITHUB_TOKEN", "x")
-                    .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
-                    .env_remove("GH_TOKEN")
-                    .env_remove("ANODIZER_GITHUB_TOKEN")
-                    .current_dir(dir)
-                    .output()
-                    .unwrap();
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            for secret in [SECRET, PASSWORD] {
-                assert!(
-                    !text.contains(secret),
-                    "{mode} {args:?}: `{secret}` printed in:\n{text}"
-                );
-            }
-            let seen = requests.lock().unwrap().clone();
-            let shown_target = format!("http://{addr}/up/{{{{ .Env.PROBE_TOKEN }}}}/");
-            match (args[0].as_str(), args.contains(&"--dry-run".to_string())) {
-                ("release", true) => {
-                    assert!(output.status.success(), "{mode} {args:?} failed:\n{text}");
-                    let expected = format!("would upload artifacts to 'probe' at {shown_target}");
-                    assert!(
-                        text.contains(&expected),
-                        "{mode} {args:?}: no `{expected}` in:\n{text}"
-                    );
-                }
-                ("preflight", _) => assert!(
-                    text.contains("[needed by: stage:blob]"),
-                    "{mode} {args:?}: the blob endpoint was not probed:\n{text}"
-                ),
-                ("release", false) => {
-                    assert!(output.status.success(), "{mode} {args:?} failed:\n{text}");
-                    // A per-crate run publishes each crate in its own pass, and the
-                    // Summary labels each row with its crate.
-                    let rows: Vec<&str> = if workspace {
-                        vec![
-                            "uploads (app)     Assets     optional  succeeded",
-                            "uploads (core)    Assets     optional  succeeded",
-                            "blob (app)        Assets     optional  failed",
-                            "blob (core)       Assets     optional  failed",
-                        ]
-                    } else {
-                        vec![
-                            "uploads    Assets     optional  succeeded",
-                            "blob       Assets     optional  failed",
-                        ]
-                    };
-                    for line in std::iter::once(
-                        "Error performing PUT http://127.0.0.1:1/{{ .Env.PROBE_TOKEN }}/ep?sig=<redacted>/b/",
-                    )
-                    .chain(rows)
-                    {
-                        assert!(
-                            text.contains(line),
-                            "{mode} {args:?}: no `{line}` in:\n{text}"
-                        );
-                    }
-                    let puts: Vec<&String> =
-                        seen.iter().filter(|r| r.starts_with("PUT ")).collect();
-                    assert_eq!(puts.len(), crates.len(), "{mode}: {seen:?}");
-                    for put in puts {
-                        assert!(
-                            put.starts_with(&format!("PUT /up/{SECRET}/1.0.0/"))
-                                && put.ends_with(&format!("?token={SECRET}")),
-                            "{mode}: the upload went to {put}"
-                        );
-                    }
-                }
-                _ => {
-                    assert!(
-                        !output.status.success() && text.contains("refusing to delete the tags"),
-                        "{mode} {args:?}: a refused DELETE must keep the tags:\n{text}"
-                    );
-                    let deletes: Vec<&String> =
-                        seen.iter().filter(|r| r.starts_with("DELETE ")).collect();
-                    assert_eq!(deletes.len(), crates.len(), "{mode}: {seen:?}");
-                    for delete in deletes {
-                        assert!(
-                            delete.starts_with(&format!("DELETE /up/{SECRET}/1.0.0/"))
-                                && delete.ends_with(&format!("?token={SECRET}")),
-                            "{mode}: the rollback deleted {delete}"
-                        );
-                    }
-                    let refused = format!("Warning DELETE {shown_target}1.0.0/");
-                    assert!(
-                        text.contains(&refused) && text.contains("returned HTTP 500"),
-                        "{mode}: no `{refused}` in:\n{text}"
-                    );
-                    // A per-crate run unwinds one uploads row per crate, each named
-                    // with its crate in the refusal.
-                    let failures = if crates.len() == 1 || workspace {
-                        "1 failure"
-                    } else {
-                        "2 failures"
-                    };
-                    let summary = format!(
-                        "uploads rollback deleted 0 artifacts, 0 artifacts already absent, {failures}"
-                    );
-                    assert!(
-                        text.contains(&summary),
-                        "{mode}: no `{summary}` in:\n{text}"
-                    );
-                    if workspace {
-                        for krate in ["app", "core"] {
-                            let row = format!("'uploads ({krate})' (rollback failed)");
-                            assert!(text.contains(&row), "{mode}: no `{row}` in:\n{text}");
-                        }
-                    }
-                }
-            }
-        }
-        let mut records = 0;
-        let mut pending = vec![dir.join("dist")];
-        while let Some(path) = pending.pop() {
-            if path.is_dir() {
-                pending.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
-                continue;
-            }
-            let bytes = fs::read(&path).unwrap();
-            let text = String::from_utf8_lossy(&bytes);
-            for secret in [SECRET, PASSWORD] {
-                assert!(
-                    !text.contains(secret),
-                    "{mode}: `{secret}` written to {}",
-                    path.display()
-                );
-            }
-            if path
-                .file_name()
-                .is_some_and(|n| n == "report.json" || n == "rollback.json")
-            {
-                records += 1;
-                assert!(
-                    text.contains("{{ .Env.PROBE_TOKEN }}/1.0.0/"),
-                    "{mode}: {} does not record the target as written:\n{text}",
-                    path.display()
-                );
-            }
-        }
-        assert!(
-            records >= 2,
-            "{mode}: no run report or rollback record under dist/"
-        );
-    }
+    modes
+        .into_iter()
+        .map(|case| (common::case_label(&[&case.0]), case))
+        .collect()
 }
+
+case_tests!(a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed:
+    token_probe_modes => a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed
+    { single, lockstep, per_crate });
 
 /// A server standing in for an S3 bucket and two HTTP upload targets: a
 /// `PUT` or `POST` is accepted with an `ETag`, a `DELETE` succeeds and

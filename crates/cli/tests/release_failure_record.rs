@@ -13,8 +13,10 @@
     )
 )]
 
+#[macro_use]
 mod common;
 
+use common::case_label;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -473,7 +475,7 @@ struct Mode {
     crates: &'static [(&'static str, &'static str, &'static str)],
 }
 
-const MODES: [Mode; 3] = [
+static MODES: [Mode; 3] = [
     Mode {
         name: "single",
         crates: &[("app", "v{{ Version }}", "v1.0.0")],
@@ -512,6 +514,27 @@ impl Mode {
             Vec::new()
         }
     }
+}
+
+/// Each config mode under its case label.
+fn modes() -> Vec<(String, &'static Mode)> {
+    MODES.iter().map(|m| (case_label(&[&m.name]), m)).collect()
+}
+
+/// A run shape and the config mode it runs in.
+type ShapeMode = (&'static str, &'static Mode);
+
+/// Each run shape of `shapes` in each config mode of `modes`, labelled
+/// `<shape>_<mode>`.
+fn shapes_and_modes(shapes: &[&'static str], modes: &'static [Mode]) -> Vec<(String, ShapeMode)> {
+    shapes
+        .iter()
+        .flat_map(|&shape| {
+            modes
+                .iter()
+                .map(move |m| (case_label(&[&shape, &m.name]), (shape, m)))
+        })
+        .collect()
 }
 
 /// A tagged repository of `mode`'s crates at version 1.0.0, each releasing
@@ -913,19 +936,25 @@ fn check(shape: &str, mode: &Mode) {
     }
 }
 
-#[test]
-fn a_release_whose_upload_fails_is_recorded_and_withdrawn_by_the_token_that_made_it() {
-    for mode in &MODES {
-        check("release", mode);
-    }
+fn a_release_whose_upload_fails_is_recorded_and_withdrawn_by_the_token_that_made_it(
+    mode: &'static Mode,
+) {
+    check("release", mode);
 }
 
-#[test]
-fn a_publish_only_run_whose_upload_fails_is_recorded_and_withdrawn_by_the_token_that_made_it() {
-    for mode in &MODES {
-        check("publish-only", mode);
-    }
+case_tests!(a_release_whose_upload_fails_is_recorded_and_withdrawn_by_the_token_that_made_it:
+    modes => a_release_whose_upload_fails_is_recorded_and_withdrawn_by_the_token_that_made_it
+    { single, lockstep, per_crate });
+
+fn a_publish_only_run_whose_upload_fails_is_recorded_and_withdrawn_by_the_token_that_made_it(
+    mode: &'static Mode,
+) {
+    check("publish-only", mode);
 }
+
+case_tests!(a_publish_only_run_whose_upload_fails_is_recorded_and_withdrawn_by_the_token_that_made_it:
+    modes => a_publish_only_run_whose_upload_fails_is_recorded_and_withdrawn_by_the_token_that_made_it
+    { single, lockstep, per_crate });
 
 /// Each crate's github-release row reads its own release: in a per-crate run
 /// where `core` published its release and `app`'s upload then failed, the
@@ -1017,14 +1046,21 @@ fn check_partial(shape: &str, mode: &Mode) {
     }
 }
 
-#[test]
-fn each_crates_release_row_reads_its_own_release_in_every_config_mode() {
-    for shape in ["release", "publish-only", "merge"] {
-        for mode in &MODES {
-            check_partial(shape, mode);
-        }
-    }
+fn each_crates_release_row_reads_its_own_release_in_every_config_mode(
+    (shape, mode): (&'static str, &'static Mode),
+) {
+    check_partial(shape, mode);
 }
+
+fn release_row_cases() -> Vec<(String, (&'static str, &'static Mode))> {
+    shapes_and_modes(&["release", "publish-only", "merge"], &MODES)
+}
+
+case_tests!(each_crates_release_row_reads_its_own_release_in_every_config_mode:
+    release_row_cases => each_crates_release_row_reads_its_own_release_in_every_config_mode
+    { release_single, release_lockstep, release_per_crate,
+      publish_only_single, publish_only_lockstep, publish_only_per_crate,
+      merge_single, merge_lockstep, merge_per_crate });
 
 /// A release ended by a signal while its upload runs leaves the run record
 /// naming the draft it made, written when the draft was made: `tag rollback`
@@ -1119,12 +1155,19 @@ fn check_signal(shape: &str, mode: &Mode) {
 /// The per-crate mode is the one whose second crate's upload can stall after
 /// the first crate's release: a single-crate and a lockstep run make one
 /// release, held by the record-on-failure tests above.
-#[test]
-fn a_release_ended_by_a_signal_while_it_uploads_leaves_its_draft_in_the_record() {
-    for shape in ["release", "publish-only"] {
-        check_signal(shape, &MODES[2]);
-    }
+fn a_release_ended_by_a_signal_while_it_uploads_leaves_its_draft_in_the_record(
+    (shape, mode): (&'static str, &'static Mode),
+) {
+    check_signal(shape, mode);
 }
+
+fn signal_cases() -> Vec<(String, (&'static str, &'static Mode))> {
+    shapes_and_modes(&["release", "publish-only"], &MODES[2..])
+}
+
+case_tests!(a_release_ended_by_a_signal_while_it_uploads_leaves_its_draft_in_the_record:
+    signal_cases => a_release_ended_by_a_signal_while_it_uploads_leaves_its_draft_in_the_record
+    { release_per_crate, publish_only_per_crate });
 
 /// What a second run over one live release does.
 enum Second {
@@ -1217,11 +1260,68 @@ fn check_rerun(
 
 const RELEASE_SKIP: &str = "--skip=sign,sbom,announce,verify-release,preflight,publish";
 
-#[test]
-fn a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_shape() {
+/// One run pair of the second-run test.
+#[derive(Clone, Copy)]
+enum SecondRun {
+    /// The same run again over its own release, as a release or a
+    /// `--publish-only` pass.
+    Again(&'static str, &'static Mode),
+    /// `--crate app` after `--crate core`, compared with one full run.
+    OneAtATime(&'static Mode),
+    /// `--workspace ws2` after `--workspace ws` on one tag.
+    Workspaces,
+    /// An asset the release holds with other bytes than this build.
+    OtherBytes,
+}
+
+fn second_run_cases() -> Vec<(String, (String, SecondRun))> {
+    let mut cases: Vec<(String, SecondRun)> =
+        shapes_and_modes(&["release", "publish-only"], &MODES[..2])
+            .into_iter()
+            .map(|(label, (shape, mode))| (format!("again_{label}"), SecondRun::Again(shape, mode)))
+            .collect();
+    cases.extend(MODES[1..].iter().map(|m| {
+        (
+            format!("one_at_a_time_{}", case_label(&[&m.name])),
+            SecondRun::OneAtATime(m),
+        )
+    }));
+    cases.push(("workspaces".to_string(), SecondRun::Workspaces));
+    cases.push(("other_bytes".to_string(), SecondRun::OtherBytes));
+    cases
+        .into_iter()
+        .map(|(label, case)| (label.clone(), (label, case)))
+        .collect()
+}
+
+/// The case of [`second_run_cases`] whose run prints `line`, a line the
+/// re-upload section of the GitHub page quotes; `None` for the lines other
+/// tests hold (the shared-release conflicts and the reappeared-asset upload
+/// error).
+fn second_run_case_printing(line: &str) -> Option<&'static str> {
+    if line.starts_with("release: ")
+        || (line.starts_with("Error ") && !line.contains(" already holds "))
+    {
+        None
+    } else if line.starts_with("crate 'app' shares the release")
+        || line.starts_with("skipped artifact uploads")
+    {
+        Some("again_release_lockstep")
+    } else if line.starts_with("uploading ") || line.starts_with("merged ") {
+        Some("one_at_a_time_lockstep")
+    } else if line.starts_with("Error ") {
+        Some("other_bytes")
+    } else {
+        panic!("no case of the second-run table is named as printing the quoted line {line}")
+    }
+}
+
+fn a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_shape(
+    (name, case): (String, SecondRun),
+) {
     let mut outputs = String::new();
-    for mode in &MODES[..2] {
-        for shape in ["release", "publish-only"] {
+    match case {
+        SecondRun::Again(shape, mode) => {
             let label = format!("{shape} {} again", mode.name);
             let tmp = TempDir::new().unwrap();
             let dir = tmp.path();
@@ -1249,182 +1349,200 @@ fn a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_
             );
             assert_checksums_list_the_release(&label, &github.lock().unwrap());
         }
-    }
 
-    // Crates released one at a time under the default names: the second
-    // run merges its checksums lines into the file the release holds, so
-    // each release ends with the file a run of every crate writes.
-    for mode in &MODES[1..] {
-        let full = {
+        // Crates released one at a time under the default names: the second
+        // run merges its checksums lines into the file the release holds, so
+        // each release ends with the file a run of every crate writes.
+        SecondRun::OneAtATime(mode) => {
+            let full = {
+                let tmp = TempDir::new().unwrap();
+                let (api, github) = spawn_github(Uploads::AcceptAll);
+                repository(tmp.path(), mode, api);
+                let gh = TempDir::new().unwrap();
+                install_gh(gh.path(), &gh.path().join("state"));
+                let mut args = vec!["release"];
+                args.extend(mode.scope());
+                args.extend(["--single-target", RELEASE_SKIP]);
+                let (ok, text) = run(tmp.path(), gh.path(), &args, Some(TOKEN));
+                assert!(ok, "{} full run:\n{text}", mode.name);
+                let github = github.lock().unwrap();
+                assert_checksums_list_the_release(mode.name, &github)
+            };
+            let label = format!("{} --crate app after --crate core", mode.name);
             let tmp = TempDir::new().unwrap();
+            let dir = tmp.path();
             let (api, github) = spawn_github(Uploads::AcceptAll);
-            repository(tmp.path(), mode, api);
-            let gh = TempDir::new().unwrap();
-            install_gh(gh.path(), &gh.path().join("state"));
-            let mut args = vec!["release"];
-            args.extend(mode.scope());
-            args.extend(["--single-target", RELEASE_SKIP]);
-            let (ok, text) = run(tmp.path(), gh.path(), &args, Some(TOKEN));
-            assert!(ok, "{} full run:\n{text}", mode.name);
+            repository(dir, mode, api);
+            let first = [
+                "release",
+                "--crate",
+                "core",
+                "--single-target",
+                RELEASE_SKIP,
+            ];
+            let second = [
+                "release",
+                "--crate",
+                "app",
+                "--single-target",
+                "--clean",
+                RELEASE_SKIP,
+            ];
+            if mode.name == "lockstep" {
+                outputs += &check_rerun(
+                    &label,
+                    dir,
+                    &github,
+                    &first,
+                    || {},
+                    &second,
+                    Second::Adds,
+                    &[],
+                );
+            } else {
+                let gh = TempDir::new().unwrap();
+                install_gh(gh.path(), &gh.path().join("state"));
+                for args in [&first[..], &second[..]] {
+                    let (ok, text) = run(dir, gh.path(), args, Some(TOKEN));
+                    assert!(ok, "{label}: {args:?}\n{text}");
+                }
+            }
             let github = github.lock().unwrap();
-            assert_checksums_list_the_release(mode.name, &github)
-        };
-        let label = format!("{} --crate app after --crate core", mode.name);
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path();
-        let (api, github) = spawn_github(Uploads::AcceptAll);
-        repository(dir, mode, api);
-        let first = [
-            "release",
-            "--crate",
-            "core",
-            "--single-target",
-            RELEASE_SKIP,
-        ];
-        let second = [
-            "release",
-            "--crate",
-            "app",
-            "--single-target",
-            "--clean",
-            RELEASE_SKIP,
-        ];
-        if mode.name == "lockstep" {
+            let one_at_a_time = assert_checksums_list_the_release(&label, &github);
+            assert_eq!(
+                one_at_a_time, full,
+                "{label}: the release holds the checksums a full run writes"
+            );
+        }
+
+        // Two workspaces whose crates both tag `v{{ Version }}` at 1.0.0 share
+        // the one release of that tag, each crate's archive named after it.
+        SecondRun::Workspaces => {
+            let tmp = TempDir::new().unwrap();
+            let dir = tmp.path();
+            let (api, github) = spawn_github(Uploads::AcceptAll);
+            two_workspaces_on_one_tag(dir, api);
             outputs += &check_rerun(
-                &label,
+                "workspace ws2 after workspace ws",
                 dir,
                 &github,
-                &first,
+                &[
+                    "release",
+                    "--workspace",
+                    "ws",
+                    "--single-target",
+                    RELEASE_SKIP,
+                ],
                 || {},
-                &second,
+                &[
+                    "release",
+                    "--workspace",
+                    "ws2",
+                    "--single-target",
+                    "--clean",
+                    RELEASE_SKIP,
+                ],
                 Second::Adds,
                 &[],
             );
-        } else {
-            let gh = TempDir::new().unwrap();
-            install_gh(gh.path(), &gh.path().join("state"));
-            for args in [&first[..], &second[..]] {
-                let (ok, text) = run(dir, gh.path(), args, Some(TOKEN));
-                assert!(ok, "{label}: {args:?}\n{text}");
+            let listed = assert_checksums_list_the_release("ws2 after ws", &github.lock().unwrap());
+            let names: Vec<&String> = listed.values().flatten().collect();
+            for name in ["core_1.0.0_", "app_1.0.0_"] {
+                assert!(
+                    names.iter().any(|n| n.starts_with(name)),
+                    "the merged checksums list {name}: {names:?}"
+                );
             }
         }
-        let github = github.lock().unwrap();
-        let one_at_a_time = assert_checksums_list_the_release(&label, &github);
-        assert_eq!(
-            one_at_a_time, full,
-            "{label}: the release holds the checksums a full run writes"
-        );
-    }
 
-    // Two workspaces whose crates both tag `v{{ Version }}` at 1.0.0 share
-    // the one release of that tag, each crate's archive named after it.
-    let tmp = TempDir::new().unwrap();
-    let dir = tmp.path();
-    let (api, github) = spawn_github(Uploads::AcceptAll);
-    two_workspaces_on_one_tag(dir, api);
-    outputs += &check_rerun(
-        "workspace ws2 after workspace ws",
-        dir,
-        &github,
-        &[
-            "release",
-            "--workspace",
-            "ws",
-            "--single-target",
-            RELEASE_SKIP,
-        ],
-        || {},
-        &[
-            "release",
-            "--workspace",
-            "ws2",
-            "--single-target",
-            "--clean",
-            RELEASE_SKIP,
-        ],
-        Second::Adds,
-        &[],
-    );
-    let listed = assert_checksums_list_the_release("ws2 after ws", &github.lock().unwrap());
-    let names: Vec<&String> = listed.values().flatten().collect();
-    for name in ["core_1.0.0_", "app_1.0.0_"] {
-        assert!(
-            names.iter().any(|n| n.starts_with(name)),
-            "the merged checksums list {name}: {names:?}"
-        );
+        // An asset the release holds with other bytes than this build stops the
+        // run naming it, before any upload.
+        SecondRun::OtherBytes => {
+            let tmp = TempDir::new().unwrap();
+            let dir = tmp.path();
+            let (api, github) = spawn_github(Uploads::AcceptAll);
+            repository(dir, &MODES[0], api);
+            let gh = TempDir::new().unwrap();
+            install_gh(gh.path(), &gh.path().join("state"));
+            let release = ["release", "--single-target", RELEASE_SKIP];
+            let (ok, text) = run(dir, gh.path(), &release, Some(TOKEN));
+            assert!(ok, "the release is made:\n{text}");
+            let archive = {
+                let mut github = github.lock().unwrap();
+                let key = github
+                    .bytes
+                    .keys()
+                    .find(|(_, n)| n.ends_with(".tar.gz"))
+                    .cloned()
+                    .expect("an archive");
+                let entry = github.bytes.get_mut(&key).unwrap();
+                entry.1 = format!("sha256:{}", "0".repeat(64));
+                // A second asset the release lacks: the check of every asset comes
+                // before any upload, so it is not uploaded ahead of the stop.
+                let id = key.0;
+                let missing = github.attached[&id]
+                    .iter()
+                    .find(|n| **n != key.1)
+                    .cloned()
+                    .expect("a second asset");
+                github
+                    .attached
+                    .get_mut(&id)
+                    .unwrap()
+                    .retain(|n| *n != missing);
+                github.bytes.remove(&(id, missing));
+                key.1
+            };
+            let before = github.lock().unwrap().requests.len();
+            let again = ["release", "--single-target", "--clean", RELEASE_SKIP];
+            let (ok, text) = run(dir, gh.path(), &again, Some(TOKEN));
+            assert!(!ok, "an asset with other bytes stops the run:\n{text}");
+            assert!(
+                !github.lock().unwrap().requests[before..]
+                    .iter()
+                    .any(|r| r.starts_with("POST /upload/") || r.starts_with("DELETE ")),
+                "nothing is uploaded or deleted"
+            );
+            outputs += &text.replace(&archive, "demo_1.0.0_linux_amd64.tar.gz");
+            // The section's `release: upload artifact …` line is the upload error
+            // after a reappeared asset, held by
+            // `an_asset_that_keeps_reappearing_fails_naming_the_reappearance`
+            // (`stage-release/src/github/upload.rs`).
+            let quoted: Vec<String> = reupload_section_lines()
+                .into_iter()
+                .filter(|l| !l.starts_with("Error ") && !l.starts_with("release: "))
+                .collect();
+            assert_eq!(quoted.len(), 4, "{quoted:#?}");
+            let refused: Vec<String> = reupload_section_lines()
+                .into_iter()
+                .filter(|l| l.starts_with("Error ") && l.contains(" already holds "))
+                .collect();
+            assert_eq!(refused.len(), 1, "{refused:#?}");
+            let labels: Vec<String> = second_run_cases().into_iter().map(|(l, _)| l).collect();
+            for line in quoted.iter().chain(&refused) {
+                let case = second_run_case_printing(line).expect("a case prints each counted line");
+                assert!(
+                    labels.iter().any(|l| l == case),
+                    "{case} is a case of the table"
+                );
+            }
+        }
     }
-
-    // An asset the release holds with other bytes than this build stops the
-    // run naming it, before any upload.
-    let tmp = TempDir::new().unwrap();
-    let dir = tmp.path();
-    let (api, github) = spawn_github(Uploads::AcceptAll);
-    repository(dir, &MODES[0], api);
-    let gh = TempDir::new().unwrap();
-    install_gh(gh.path(), &gh.path().join("state"));
-    let release = ["release", "--single-target", RELEASE_SKIP];
-    let (ok, text) = run(dir, gh.path(), &release, Some(TOKEN));
-    assert!(ok, "the release is made:\n{text}");
-    let archive = {
-        let mut github = github.lock().unwrap();
-        let key = github
-            .bytes
-            .keys()
-            .find(|(_, n)| n.ends_with(".tar.gz"))
-            .cloned()
-            .expect("an archive");
-        let entry = github.bytes.get_mut(&key).unwrap();
-        entry.1 = format!("sha256:{}", "0".repeat(64));
-        // A second asset the release lacks: the check of every asset comes
-        // before any upload, so it is not uploaded ahead of the stop.
-        let id = key.0;
-        let missing = github.attached[&id]
-            .iter()
-            .find(|n| **n != key.1)
-            .cloned()
-            .expect("a second asset");
-        github
-            .attached
-            .get_mut(&id)
-            .unwrap()
-            .retain(|n| *n != missing);
-        github.bytes.remove(&(id, missing));
-        key.1
-    };
-    let before = github.lock().unwrap().requests.len();
-    let again = ["release", "--single-target", "--clean", RELEASE_SKIP];
-    let (ok, text) = run(dir, gh.path(), &again, Some(TOKEN));
-    assert!(!ok, "an asset with other bytes stops the run:\n{text}");
-    assert!(
-        !github.lock().unwrap().requests[before..]
-            .iter()
-            .any(|r| r.starts_with("POST /upload/") || r.starts_with("DELETE ")),
-        "nothing is uploaded or deleted"
-    );
-    outputs += &text.replace(&archive, "demo_1.0.0_linux_amd64.tar.gz");
-    // The section's `release: upload artifact …` line is the upload error
-    // after a reappeared asset, held by
-    // `an_asset_that_keeps_reappearing_fails_naming_the_reappearance`
-    // (`stage-release/src/github/upload.rs`).
-    let quoted: Vec<String> = reupload_section_lines()
-        .into_iter()
-        .filter(|l| !l.starts_with("Error ") && !l.starts_with("release: "))
-        .collect();
-    assert_eq!(quoted.len(), 4, "{quoted:#?}");
-    for line in &quoted {
-        assert!(printed(&outputs, line), "the page quotes {line}\n{outputs}");
+    // Each line the page quotes is printed by the case that runs it.
+    for line in reupload_section_lines() {
+        if second_run_case_printing(&line) == Some(name.as_str()) {
+            assert!(
+                printed(&outputs, &line),
+                "{name}: the page quotes {line}\n{outputs}"
+            );
+        }
     }
-    let refused: Vec<String> = reupload_section_lines()
-        .into_iter()
-        .filter(|l| l.starts_with("Error ") && l.contains(" already holds "))
-        .collect();
-    assert_eq!(refused.len(), 1, "{refused:#?}");
-    assert!(
-        printed(&outputs, &refused[0]),
-        "the page quotes {}\n{outputs}",
-        refused[0]
-    );
 }
+
+case_tests!(a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_shape:
+    second_run_cases => a_second_run_over_a_live_release_uploads_only_what_it_does_not_hold_in_every_shape
+    { again_release_single, again_release_lockstep, again_publish_only_single, again_publish_only_lockstep,
+      one_at_a_time_lockstep, one_at_a_time_per_crate, workspaces, other_bytes });
 
 /// A repository of two workspaces, `ws` holding `core` and `ws2` holding
 /// `app`, whose crates both tag `v{{ Version }}` at 1.0.0, so they share
@@ -1457,200 +1575,211 @@ fn two_workspaces_on_one_tag(dir: &Path, api: SocketAddr) {
 /// fails, no temporary upload is left on the release, and the same run again
 /// converges on the checksums one run over both crates writes. A lockstep
 /// pair under `--crate`, and two workspaces sharing one tag.
-#[test]
-fn a_failed_upload_after_the_checksums_merge_leaves_the_live_checksums_unchanged() {
-    for shape in ["lockstep", "workspaces"] {
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path();
-        let (api, github) = spawn_github(Uploads::AcceptAll);
-        let (first, second): (Vec<&str>, Vec<&str>) = if shape == "lockstep" {
-            repository(dir, &MODES[1], api);
-            (
-                vec![
-                    "release",
-                    "--crate",
-                    "core",
-                    "--single-target",
-                    RELEASE_SKIP,
-                ],
-                vec![
-                    "release",
-                    "--crate",
-                    "app",
-                    "--single-target",
-                    "--clean",
-                    RELEASE_SKIP,
-                ],
-            )
-        } else {
-            two_workspaces_on_one_tag(dir, api);
-            (
-                vec![
-                    "release",
-                    "--workspace",
-                    "ws",
-                    "--single-target",
-                    RELEASE_SKIP,
-                ],
-                vec![
-                    "release",
-                    "--workspace",
-                    "ws2",
-                    "--single-target",
-                    "--clean",
-                    RELEASE_SKIP,
-                ],
-            )
-        };
-        let gh = TempDir::new().unwrap();
-        install_gh(gh.path(), &gh.path().join("state"));
-        let (ok, text) = run(dir, gh.path(), &first, Some(TOKEN));
-        assert!(ok, "{shape}: the first run releases:\n{text}");
-        let live = |github: &Github| -> (String, String) {
-            let name = github
-                .attached
-                .values()
-                .flatten()
-                .find(|n| n.ends_with("checksums.txt"))
-                .cloned()
-                .expect("a checksums file on the release");
-            let text = github.asset_text("v1.0.0", &name).unwrap();
-            (name, text)
-        };
-        let before = live(&github.lock().unwrap());
-        github.lock().unwrap().uploads = Uploads::RefuseAppAssets;
-        let (ok, text) = run(dir, gh.path(), &second, Some(TOKEN));
-        assert!(
-            !ok,
-            "{shape}: the refused archive upload fails the run:\n{text}"
-        );
-        {
-            let github = github.lock().unwrap();
-            assert_eq!(
-                live(&github),
-                before,
-                "{shape}: the live checksums file is the one the first run left\n{text}"
-            );
-            let attached: Vec<&String> = github.attached.values().flatten().collect();
-            assert!(
-                !attached.iter().any(|n| n.contains("anodizer-replace")),
-                "{shape}: no temporary upload is left: {attached:?}"
-            );
-        }
-        github.lock().unwrap().uploads = Uploads::AcceptAll;
-        let (ok, text) = run(dir, gh.path(), &second, Some(TOKEN));
-        assert!(ok, "{shape}: the same run again succeeds:\n{text}");
+fn a_failed_upload_after_the_checksums_merge_leaves_the_live_checksums_unchanged(
+    shape: &'static str,
+) {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, github) = spawn_github(Uploads::AcceptAll);
+    let (first, second): (Vec<&str>, Vec<&str>) = if shape == "lockstep" {
+        repository(dir, &MODES[1], api);
+        (
+            vec![
+                "release",
+                "--crate",
+                "core",
+                "--single-target",
+                RELEASE_SKIP,
+            ],
+            vec![
+                "release",
+                "--crate",
+                "app",
+                "--single-target",
+                "--clean",
+                RELEASE_SKIP,
+            ],
+        )
+    } else {
+        two_workspaces_on_one_tag(dir, api);
+        (
+            vec![
+                "release",
+                "--workspace",
+                "ws",
+                "--single-target",
+                RELEASE_SKIP,
+            ],
+            vec![
+                "release",
+                "--workspace",
+                "ws2",
+                "--single-target",
+                "--clean",
+                RELEASE_SKIP,
+            ],
+        )
+    };
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+    let (ok, text) = run(dir, gh.path(), &first, Some(TOKEN));
+    assert!(ok, "{shape}: the first run releases:\n{text}");
+    let live = |github: &Github| -> (String, String) {
+        let name = github
+            .attached
+            .values()
+            .flatten()
+            .find(|n| n.ends_with("checksums.txt"))
+            .cloned()
+            .expect("a checksums file on the release");
+        let text = github.asset_text("v1.0.0", &name).unwrap();
+        (name, text)
+    };
+    let before = live(&github.lock().unwrap());
+    github.lock().unwrap().uploads = Uploads::RefuseAppAssets;
+    let (ok, text) = run(dir, gh.path(), &second, Some(TOKEN));
+    assert!(
+        !ok,
+        "{shape}: the refused archive upload fails the run:\n{text}"
+    );
+    {
         let github = github.lock().unwrap();
-        let listed = assert_checksums_list_the_release(shape, &github);
-        let names: Vec<&String> = listed.values().flatten().collect();
-        for name in ["core_1.0.0_", "app_1.0.0_"] {
-            assert!(
-                names.iter().any(|n| n.starts_with(name)),
-                "{shape}: the merged checksums list {name}: {names:?}"
-            );
-        }
+        assert_eq!(
+            live(&github),
+            before,
+            "{shape}: the live checksums file is the one the first run left\n{text}"
+        );
         let attached: Vec<&String> = github.attached.values().flatten().collect();
         assert!(
             !attached.iter().any(|n| n.contains("anodizer-replace")),
             "{shape}: no temporary upload is left: {attached:?}"
         );
     }
+    github.lock().unwrap().uploads = Uploads::AcceptAll;
+    let (ok, text) = run(dir, gh.path(), &second, Some(TOKEN));
+    assert!(ok, "{shape}: the same run again succeeds:\n{text}");
+    let github = github.lock().unwrap();
+    let listed = assert_checksums_list_the_release(shape, &github);
+    let names: Vec<&String> = listed.values().flatten().collect();
+    for name in ["core_1.0.0_", "app_1.0.0_"] {
+        assert!(
+            names.iter().any(|n| n.starts_with(name)),
+            "{shape}: the merged checksums list {name}: {names:?}"
+        );
+    }
+    let attached: Vec<&String> = github.attached.values().flatten().collect();
+    assert!(
+        !attached.iter().any(|n| n.contains("anodizer-replace")),
+        "{shape}: no temporary upload is left: {attached:?}"
+    );
 }
+
+/// A lockstep pair under `--crate`, and two workspaces sharing one tag.
+fn checksums_merge_cases() -> Vec<(String, &'static str)> {
+    ["lockstep", "workspaces"]
+        .map(|s| (s.to_string(), s))
+        .to_vec()
+}
+
+case_tests!(a_failed_upload_after_the_checksums_merge_leaves_the_live_checksums_unchanged:
+    checksums_merge_cases => a_failed_upload_after_the_checksums_merge_leaves_the_live_checksums_unchanged
+    { lockstep, workspaces });
 
 /// The `curl | sh` installer names the archive the release holds: crate
 /// `app` builds a binary `demo`, and in a lockstep pair its archive is named
 /// after the crate, which the installer must name too. Every config mode.
-#[test]
-fn the_installer_names_an_archive_the_release_holds_in_every_config_mode() {
-    for mode in &MODES {
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path();
-        let (api, github) = spawn_github(Uploads::AcceptAll);
-        repository(dir, mode, api);
-        let manifest = dir.join("crates/app/Cargo.toml");
-        let text = std::fs::read_to_string(&manifest).unwrap();
-        std::fs::write(
-            &manifest,
-            format!("{text}[[bin]]\nname = \"demo\"\npath = \"src/main.rs\"\n"),
-        )
-        .unwrap();
-        amend_config(dir, mode, |yaml| {
-            let mut out = String::new();
-            for line in yaml.lines() {
-                out.push_str(line);
-                out.push('\n');
-                if let Some(name) = line.trim_start().strip_prefix("path: crates/") {
-                    let indent = &line[..line.len() - line.trim_start().len()];
-                    if name == "app" {
-                        out.push_str(&format!("{indent}builds:\n{indent}  - binary: demo\n"));
-                    }
-                    out.push_str(&format!(
-                        "{indent}archives:\n{indent}  - formats: [tar.gz]\n"
-                    ));
+fn the_installer_names_an_archive_the_release_holds_in_every_config_mode(mode: &'static Mode) {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, github) = spawn_github(Uploads::AcceptAll);
+    repository(dir, mode, api);
+    let manifest = dir.join("crates/app/Cargo.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        format!("{text}[[bin]]\nname = \"demo\"\npath = \"src/main.rs\"\n"),
+    )
+    .unwrap();
+    amend_config(dir, mode, |yaml| {
+        let mut out = String::new();
+        for line in yaml.lines() {
+            out.push_str(line);
+            out.push('\n');
+            if let Some(name) = line.trim_start().strip_prefix("path: crates/") {
+                let indent = &line[..line.len() - line.trim_start().len()];
+                if name == "app" {
+                    out.push_str(&format!("{indent}builds:\n{indent}  - binary: demo\n"));
                 }
-            }
-            format!("{out}install_scripts: {{}}\n")
-        });
-        let gh = TempDir::new().unwrap();
-        install_gh(gh.path(), &gh.path().join("state"));
-        let mut args = vec!["release"];
-        args.extend(mode.scope());
-        args.extend(["--single-target", RELEASE_SKIP]);
-        let (ok, text) = run(dir, gh.path(), &args, Some(TOKEN));
-        assert!(ok, "{}:\n{text}", mode.name);
-        let attached: Vec<String> = github
-            .lock()
-            .unwrap()
-            .attached
-            .values()
-            .flatten()
-            .cloned()
-            .collect();
-        let mut scripts = Vec::new();
-        let mut stack = vec![dir.join("dist")];
-        while let Some(d) = stack.pop() {
-            for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "sh") {
-                    scripts.push(path);
-                }
+                out.push_str(&format!(
+                    "{indent}archives:\n{indent}  - formats: [tar.gz]\n"
+                ));
             }
         }
-        assert!(
-            !scripts.is_empty(),
-            "{}: an installer is written",
-            mode.name
-        );
-        let mut named = 0;
-        for script in &scripts {
-            for line in std::fs::read_to_string(script).unwrap().lines() {
-                let Some(asset) = line.trim().strip_prefix("ARCHIVE=\"") else {
-                    continue;
-                };
-                let asset = asset.trim_end_matches('"').replace("${version}", "1.0.0");
-                if asset.is_empty() {
-                    continue;
-                }
-                named += 1;
-                assert!(
-                    attached.contains(&asset),
-                    "{}: {} names {asset}, which the release does not hold: {attached:?}",
-                    mode.name,
-                    script.display()
-                );
+        format!("{out}install_scripts: {{}}\n")
+    });
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+    let mut args = vec!["release"];
+    args.extend(mode.scope());
+    args.extend(["--single-target", RELEASE_SKIP]);
+    let (ok, text) = run(dir, gh.path(), &args, Some(TOKEN));
+    assert!(ok, "{}:\n{text}", mode.name);
+    let attached: Vec<String> = github
+        .lock()
+        .unwrap()
+        .attached
+        .values()
+        .flatten()
+        .cloned()
+        .collect();
+    let mut scripts = Vec::new();
+    let mut stack = vec![dir.join("dist")];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "sh") {
+                scripts.push(path);
             }
         }
-        assert!(named > 0, "{}: the installer names an archive", mode.name);
-        if mode.name == "lockstep" {
+    }
+    assert!(
+        !scripts.is_empty(),
+        "{}: an installer is written",
+        mode.name
+    );
+    let mut named = 0;
+    for script in &scripts {
+        for line in std::fs::read_to_string(script).unwrap().lines() {
+            let Some(asset) = line.trim().strip_prefix("ARCHIVE=\"") else {
+                continue;
+            };
+            let asset = asset.trim_end_matches('"').replace("${version}", "1.0.0");
+            if asset.is_empty() {
+                continue;
+            }
+            named += 1;
             assert!(
-                attached.iter().any(|a| a.starts_with("app_1.0.0_")),
-                "lockstep names app's archive after the crate: {attached:?}"
+                attached.contains(&asset),
+                "{}: {} names {asset}, which the release does not hold: {attached:?}",
+                mode.name,
+                script.display()
             );
         }
     }
+    assert!(named > 0, "{}: the installer names an archive", mode.name);
+    if mode.name == "lockstep" {
+        assert!(
+            attached.iter().any(|a| a.starts_with("app_1.0.0_")),
+            "lockstep names app's archive after the crate: {attached:?}"
+        );
+    }
 }
+
+case_tests!(the_installer_names_an_archive_the_release_holds_in_every_config_mode:
+    modes => the_installer_names_an_archive_the_release_holds_in_every_config_mode
+    { single, lockstep, per_crate });
 
 /// A gpg home holding one secret key with no passphrase, its agent ended
 /// when it drops.
@@ -1704,13 +1833,14 @@ impl Drop for GpgHome {
 /// holds, so its signature there stands, though gpg stamps a new time into
 /// every signature. A `--merge` run twice over one dist signs again over
 /// the signature the first left. Single crate and lockstep pair.
-#[test]
-fn a_release_that_signs_its_checksums_converges_on_a_rerun_and_a_second_merge() {
+fn a_release_that_signs_its_checksums_converges_on_a_rerun_and_a_second_merge(
+    (run_pair, mode): (&'static str, &'static Mode),
+) {
     const SIGN_SKIP: &str = "--skip=sbom,announce,verify-release,preflight,publish";
     let gpg = GpgHome::new();
     let envs = [("GNUPGHOME", gpg.0.path())];
     let signs = |yaml: String| format!("{yaml}signs:\n  - artifacts: checksum\n");
-    for mode in &MODES[..2] {
+    if run_pair == "rerun" {
         let label = format!("signed {} again", mode.name);
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path();
@@ -1738,8 +1868,7 @@ fn a_release_that_signs_its_checksums_converges_on_a_rerun_and_a_second_merge() 
             github.attached
         );
         assert_checksums_list_the_release(&label, &github);
-        drop(github);
-
+    } else {
         let label = format!("signed {} split and merged twice", mode.name);
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path();
@@ -1759,6 +1888,16 @@ fn a_release_that_signs_its_checksums_converges_on_a_rerun_and_a_second_merge() 
         assert_checksums_list_the_release(&label, &github.lock().unwrap());
     }
 }
+
+/// A `--clean` re-run and a split merged twice, each in a single crate and a
+/// lockstep pair.
+fn signed_checksums_cases() -> Vec<(String, (&'static str, &'static Mode))> {
+    shapes_and_modes(&["rerun", "merge"], &MODES[..2])
+}
+
+case_tests!(a_release_that_signs_its_checksums_converges_on_a_rerun_and_a_second_merge:
+    signed_checksums_cases => a_release_that_signs_its_checksums_converges_on_a_rerun_and_a_second_merge
+    { rerun_single, rerun_lockstep, merge_single, merge_lockstep });
 
 /// A `cosign` that writes a new signature and certificate on every run, as a
 /// keyless signer does, to the files its `--output-signature=` and
@@ -1802,118 +1941,130 @@ fn asset_writes(requests: &[String]) -> Vec<&String> {
 /// its checkout, as a CI job that downloads the preserved dist leaves it.
 /// gpg and a cosign that writes a certificate, in a single crate, a lockstep
 /// pair and per-crate tags.
-#[test]
-fn a_release_that_signs_its_binaries_converges_on_a_rerun_and_a_moved_publish_only_in_every_config_mode()
- {
+fn a_release_that_signs_its_binaries_converges_on_a_rerun_and_a_moved_publish_only_in_every_config_mode(
+    (signer, (shape, mode)): (&'static str, ShapeMode),
+) {
     const SIGN_SKIP: &str = "--skip=sbom,announce,verify-release,preflight,publish";
     let gpg = GpgHome::new();
     let tools = TempDir::new().unwrap();
     let cosign = install_cosign(tools.path());
     let envs = [("GNUPGHOME", gpg.0.path())];
-    for signer in ["gpg", "cosign"] {
-        let block = if signer == "gpg" {
-            "binary_signs:\n  - cmd: gpg\n    args: [\"--batch\", \"--yes\", \"--detach-sig\", \"--output\", \"${signature}\", \"${artifact}\"]\n".to_string()
+    let block = if signer == "gpg" {
+        "binary_signs:\n  - cmd: gpg\n    args: [\"--batch\", \"--yes\", \"--detach-sig\", \"--output\", \"${signature}\", \"${artifact}\"]\n".to_string()
+    } else {
+        format!(
+            "binary_signs:\n  - cmd: {}\n    args: [\"sign-blob\", \"--yes\", \"--output-signature=${{signature}}\", \"--output-certificate=${{certificate}}\", \"${{artifact}}\"]\n    certificate: \"{{{{ .Artifact }}}}.pem\"\n    verify:\n      enabled: false\n",
+            cosign.display()
+        )
+    };
+    let label = format!("{signer} {shape} {}", mode.name);
+    let outer = TempDir::new().unwrap();
+    let first = outer.path().join("a");
+    std::fs::create_dir_all(&first).unwrap();
+    let (api, github) = spawn_github(Uploads::AcceptAll);
+    repository(&first, mode, api);
+    amend_config(&first, mode, |yaml| format!("{yaml}{block}"));
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+    let scoped = |rest: &[&'static str]| {
+        let mut args = vec!["release"];
+        args.extend(mode.scope());
+        args.extend(rest);
+        args
+    };
+    let publish = scoped(&[
+        "--publish-only",
+        "--skip=preflight,sbom,announce,verify-release,publish",
+    ]);
+    let (ok, text) = run_with(
+        &first,
+        gh.path(),
+        &scoped(&["--single-target", SIGN_SKIP]),
+        Some(TOKEN),
+        &envs,
+    );
+    assert!(ok, "{label}: the first run succeeds:\n{text}");
+    let (dir, again) = if shape == "release" {
+        (
+            first.clone(),
+            scoped(&["--single-target", "--clean", SIGN_SKIP]),
+        )
+    } else {
+        // The determinism harness preserves the dist a CI
+        // publish job downloads into a checkout elsewhere: its
+        // binaries under `_preserved-bin`, recorded under
+        // another path than the run that signed them.
+        let preserved = outer.path().join("preserved");
+        preserve_dist(&first, &preserved, &envs);
+        std::fs::remove_dir_all(first.join("dist")).unwrap();
+        let moved = outer.path().join("b");
+        std::fs::rename(&first, &moved).unwrap();
+        std::fs::rename(&preserved, moved.join("dist")).unwrap();
+        (moved, publish)
+    };
+    let before = github.lock().unwrap().requests.len();
+    let (ok, text) = run_with(&dir, gh.path(), &again, Some(TOKEN), &envs);
+    assert!(ok, "{label}: the second run succeeds:\n{text}");
+    let github = github.lock().unwrap();
+    let writes = asset_writes(&github.requests[before..]);
+    assert!(
+        writes.is_empty(),
+        "{label}: the second run writes no asset: {writes:#?}\n{text}"
+    );
+    // The second run signs again, so its signatures differ from the
+    // live ones; only the subject read through the registry keeps
+    // them off the upload list.
+    assert!(
+        text.contains("signing "),
+        "{label}: the second run re-signs its binaries:\n{text}"
+    );
+    assert!(
+        text.contains("skipped artifact uploads — release already live with assets attached"),
+        "{label}:\n{text}"
+    );
+    let attached: Vec<&String> = github.attached.values().flatten().collect();
+    for (name, ..) in mode.crates {
+        let prefix = if mode.crates.len() == 1 {
+            "demo_".to_string()
         } else {
-            format!(
-                "binary_signs:\n  - cmd: {}\n    args: [\"sign-blob\", \"--yes\", \"--output-signature=${{signature}}\", \"--output-certificate=${{certificate}}\", \"${{artifact}}\"]\n    certificate: \"{{{{ .Artifact }}}}.pem\"\n    verify:\n      enabled: false\n",
-                cosign.display()
-            )
+            format!("{name}_")
         };
-        for mode in &MODES {
-            for shape in ["release", "publish-only"] {
-                let label = format!("{signer} {shape} {}", mode.name);
-                let outer = TempDir::new().unwrap();
-                let first = outer.path().join("a");
-                std::fs::create_dir_all(&first).unwrap();
-                let (api, github) = spawn_github(Uploads::AcceptAll);
-                repository(&first, mode, api);
-                amend_config(&first, mode, |yaml| format!("{yaml}{block}"));
-                let gh = TempDir::new().unwrap();
-                install_gh(gh.path(), &gh.path().join("state"));
-                let scoped = |rest: &[&'static str]| {
-                    let mut args = vec!["release"];
-                    args.extend(mode.scope());
-                    args.extend(rest);
-                    args
-                };
-                let publish = scoped(&[
-                    "--publish-only",
-                    "--skip=preflight,sbom,announce,verify-release,publish",
-                ]);
-                let (ok, text) = run_with(
-                    &first,
-                    gh.path(),
-                    &scoped(&["--single-target", SIGN_SKIP]),
-                    Some(TOKEN),
-                    &envs,
-                );
-                assert!(ok, "{label}: the first run succeeds:\n{text}");
-                let (dir, again) = if shape == "release" {
-                    (
-                        first.clone(),
-                        scoped(&["--single-target", "--clean", SIGN_SKIP]),
-                    )
-                } else {
-                    // The determinism harness preserves the dist a CI
-                    // publish job downloads into a checkout elsewhere: its
-                    // binaries under `_preserved-bin`, recorded under
-                    // another path than the run that signed them.
-                    let preserved = outer.path().join("preserved");
-                    preserve_dist(&first, &preserved, &envs);
-                    std::fs::remove_dir_all(first.join("dist")).unwrap();
-                    let moved = outer.path().join("b");
-                    std::fs::rename(&first, &moved).unwrap();
-                    std::fs::rename(&preserved, moved.join("dist")).unwrap();
-                    (moved, publish)
-                };
-                let before = github.lock().unwrap().requests.len();
-                let (ok, text) = run_with(&dir, gh.path(), &again, Some(TOKEN), &envs);
-                assert!(ok, "{label}: the second run succeeds:\n{text}");
-                let github = github.lock().unwrap();
-                let writes = asset_writes(&github.requests[before..]);
-                assert!(
-                    writes.is_empty(),
-                    "{label}: the second run writes no asset: {writes:#?}\n{text}"
-                );
-                // The second run signs again, so its signatures differ from the
-                // live ones; only the subject read through the registry keeps
-                // them off the upload list.
-                assert!(
-                    text.contains("signing "),
-                    "{label}: the second run re-signs its binaries:\n{text}"
-                );
-                assert!(
-                    text.contains(
-                        "skipped artifact uploads — release already live with assets attached"
-                    ),
-                    "{label}:\n{text}"
-                );
-                let attached: Vec<&String> = github.attached.values().flatten().collect();
-                for (name, ..) in mode.crates {
-                    let prefix = if mode.crates.len() == 1 {
-                        "demo_".to_string()
-                    } else {
-                        format!("{name}_")
-                    };
-                    assert!(
-                        attached
-                            .iter()
-                            .any(|a| a.starts_with(&prefix) && a.ends_with(".sig")),
-                        "{label}: {name}'s binary signature is on the release: {attached:?}"
-                    );
-                    if signer == "cosign" {
-                        assert!(
-                            attached
-                                .iter()
-                                .any(|a| a.starts_with(&prefix) && a.ends_with(".pem")),
-                            "{label}: {name}'s certificate is on the release: {attached:?}"
-                        );
-                    }
-                }
-            }
+        assert!(
+            attached
+                .iter()
+                .any(|a| a.starts_with(&prefix) && a.ends_with(".sig")),
+            "{label}: {name}'s binary signature is on the release: {attached:?}"
+        );
+        if signer == "cosign" {
+            assert!(
+                attached
+                    .iter()
+                    .any(|a| a.starts_with(&prefix) && a.ends_with(".pem")),
+                "{label}: {name}'s certificate is on the release: {attached:?}"
+            );
         }
     }
 }
+
+/// gpg and a cosign that writes a certificate, each as a `--clean` re-run
+/// and a moved `--publish-only` run, in every config mode.
+fn signed_binaries_cases() -> Vec<(String, (&'static str, ShapeMode))> {
+    ["gpg", "cosign"]
+        .iter()
+        .flat_map(|&signer| {
+            shapes_and_modes(&["release", "publish-only"], &MODES)
+                .into_iter()
+                .map(move |(label, case)| (format!("{signer}_{label}"), (signer, case)))
+        })
+        .collect()
+}
+
+case_tests!(a_release_that_signs_its_binaries_converges_on_a_rerun_and_a_moved_publish_only_in_every_config_mode:
+    signed_binaries_cases => a_release_that_signs_its_binaries_converges_on_a_rerun_and_a_moved_publish_only_in_every_config_mode
+    { gpg_release_single, gpg_release_lockstep, gpg_release_per_crate,
+      gpg_publish_only_single, gpg_publish_only_lockstep, gpg_publish_only_per_crate,
+      cosign_release_single, cosign_release_lockstep, cosign_release_per_crate,
+      cosign_publish_only_single, cosign_publish_only_lockstep, cosign_publish_only_per_crate });
 
 /// Read every combined checksums file the releases hold and assert each
 /// line's hash is the sha256 of the asset of that name on the same release,
@@ -1999,75 +2150,93 @@ fn amend_config(dir: &Path, mode: &Mode, edit: impl FnOnce(String) -> String) {
 /// name both crates produce from different files. Run for a lockstep pair
 /// and for the same pair as one `workspaces:` group; the page quotes the
 /// refusals.
-#[test]
-fn crates_sharing_a_release_that_disagree_are_refused_before_it_is_created() {
-    let shared_workspace = Mode {
-        name: "per-crate",
-        crates: &[
-            ("core", "v{{ Version }}", "v1.0.0"),
-            ("app", "v{{ Version }}", "v1.0.0"),
-        ],
-    };
+fn crates_sharing_a_release_that_disagree_are_refused_before_it_is_created(
+    (mode, case): (&'static Mode, &'static str),
+) {
     let mut outputs = String::new();
-    for mode in [&MODES[1], &shared_workspace] {
-        let indent = if mode.workspace() { "    " } else { "" };
-        for case in ["draft", "asset"] {
-            let label = format!("{} {case}", mode.name);
-            let tmp = TempDir::new().unwrap();
-            let dir = tmp.path();
-            let (api, github) = spawn_github(Uploads::AcceptAll);
-            repository(dir, mode, api);
-            amend_config(dir, mode, |yaml| {
-                if case == "draft" {
-                    return format!("{yaml}{indent}      draft: true\n");
-                }
-                let mut out = String::new();
-                for (i, part) in yaml.split_inclusive("        name: widget\n").enumerate() {
-                    out.push_str(part);
-                    let name = ["core", "app"].get(i);
-                    if let Some(name) = name {
-                        std::fs::write(dir.join(format!("notes-{name}.md")), format!("{name}\n"))
-                            .unwrap();
-                        out.push_str(&format!(
+    let indent = if mode.workspace() { "    " } else { "" };
+    let label = format!("{} {case}", mode.name);
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, github) = spawn_github(Uploads::AcceptAll);
+    repository(dir, mode, api);
+    amend_config(dir, mode, |yaml| {
+        if case == "draft" {
+            return format!("{yaml}{indent}      draft: true\n");
+        }
+        let mut out = String::new();
+        for (i, part) in yaml.split_inclusive("        name: widget\n").enumerate() {
+            out.push_str(part);
+            let name = ["core", "app"].get(i);
+            if let Some(name) = name {
+                std::fs::write(dir.join(format!("notes-{name}.md")), format!("{name}\n")).unwrap();
+                out.push_str(&format!(
                             "{indent}      templated_extra_files:\n{indent}        - src: notes-{name}.md\n{indent}          dst: NOTES.md\n"
                         ));
-                    }
-                }
-                out
-            });
-            let gh = TempDir::new().unwrap();
-            install_gh(gh.path(), &gh.path().join("state"));
-            let mut args = vec!["release"];
-            args.extend(mode.scope());
-            args.extend(["--single-target", RELEASE_SKIP]);
-            let (ok, text) = run(dir, gh.path(), &args, Some(TOKEN));
-            assert!(!ok, "{label}: the run is refused:\n{text}");
-            let want = if case == "draft" {
-                "share the release v1.0.0, but their release blocks set release.draft differently"
-            } else {
-                "both put an asset named 'NOTES.md' on the release v1.0.0 rendered to different text"
-            };
-            assert_eq!(
-                text.matches(want).count(),
-                1,
-                "{label}: the refusal is printed once: {want}\n{text}"
-            );
-            let requests = github.lock().unwrap().requests.clone();
-            assert!(
-                !requests
-                    .iter()
-                    .any(|r| r == "POST /repos/acme/widget/releases"),
-                "{label}: no release is created: {requests:#?}"
-            );
-            outputs.push_str(&text);
+            }
         }
-    }
+        out
+    });
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+    let mut args = vec!["release"];
+    args.extend(mode.scope());
+    args.extend(["--single-target", RELEASE_SKIP]);
+    let (ok, text) = run(dir, gh.path(), &args, Some(TOKEN));
+    assert!(!ok, "{label}: the run is refused:\n{text}");
+    let want = if case == "draft" {
+        "share the release v1.0.0, but their release blocks set release.draft differently"
+    } else {
+        "both put an asset named 'NOTES.md' on the release v1.0.0 rendered to different text"
+    };
+    assert_eq!(
+        text.matches(want).count(),
+        1,
+        "{label}: the refusal is printed once: {want}\n{text}"
+    );
+    let requests = github.lock().unwrap().requests.clone();
+    assert!(
+        !requests
+            .iter()
+            .any(|r| r == "POST /repos/acme/widget/releases"),
+        "{label}: no release is created: {requests:#?}"
+    );
+    outputs.push_str(&text);
     let quoted: Vec<String> = reupload_section_lines()
         .into_iter()
         .filter(|l| l.starts_with("Error ") && !l.contains(" already holds "))
         .collect();
     assert_eq!(quoted.len(), 2, "{quoted:#?}");
-    for line in &quoted {
+    // The page quotes the lockstep pair's refusal of each kind.
+    if mode.name == "lockstep" {
+        let line = quoted
+            .iter()
+            .find(|l| l.contains(want))
+            .unwrap_or_else(|| panic!("the page quotes the refusal holding {want}: {quoted:#?}"));
         assert!(printed(&outputs, line), "the page quotes {line}\n{outputs}");
     }
 }
+
+/// The same pair as one `workspaces:` group, sharing the tag `v1.0.0`.
+static SHARED_WORKSPACE: Mode = Mode {
+    name: "per-crate",
+    crates: &[
+        ("core", "v{{ Version }}", "v1.0.0"),
+        ("app", "v{{ Version }}", "v1.0.0"),
+    ],
+};
+
+/// A release-level field and an asset name, in a lockstep pair and in the
+/// pair as one `workspaces:` group.
+fn disagreeing_release_cases() -> Vec<(String, (&'static Mode, &'static str))> {
+    [("lockstep", &MODES[1]), ("workspaces", &SHARED_WORKSPACE)]
+        .iter()
+        .flat_map(|&(name, mode)| {
+            ["draft", "asset"].map(|case| (format!("{name}_{case}"), (mode, case)))
+        })
+        .collect()
+}
+
+case_tests!(crates_sharing_a_release_that_disagree_are_refused_before_it_is_created:
+    disagreeing_release_cases => crates_sharing_a_release_that_disagree_are_refused_before_it_is_created
+    { lockstep_draft, lockstep_asset, workspaces_draft, workspaces_asset });

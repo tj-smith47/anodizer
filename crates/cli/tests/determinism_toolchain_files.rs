@@ -16,9 +16,10 @@
     )
 )]
 
+#[macro_use]
 mod common;
 
-use common::{host_triple, run_git, tool_on_path};
+use common::{case_label, host_triple, run_git, tool_on_path};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -207,8 +208,18 @@ fn host_toolchain() -> Option<String> {
 /// the ignored `rust-toolchain.toml` files at the same place in its own
 /// worktree: rustup in the rebuild reads its toolchain from the worktree's
 /// copy, and the run names each copy and the unset variable.
-#[test]
-fn an_ignored_toolchain_file_reaches_every_rebuild_in_every_config_mode() {
+/// The default-level line naming the copy of `rel`'s toolchain file when no
+/// `RUSTUP_TOOLCHAIN` is forwarded.
+fn copy_line(rel: &str) -> String {
+    let shown = Path::new(rel).join("rust-toolchain.toml");
+    let shown = shown.to_string_lossy();
+    let shown = shown.strip_prefix("./").unwrap_or(&shown);
+    format!(
+        "copied {shown} into the rebuild worktree: git does not track it, and it selects the toolchain"
+    )
+}
+
+fn an_ignored_toolchain_file_reaches_every_rebuild_in_every_config_mode(mode: Mode) {
     let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/determinism.md");
     let quoted: Vec<&str> = page
         .lines()
@@ -222,130 +233,139 @@ fn an_ignored_toolchain_file_reaches_every_rebuild_in_every_config_mode() {
         return;
     };
     let mut printed = Vec::new();
-    for mode in MODES {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let dir = tmp.path().join("repo");
-        let log = tmp.path().join("active.log");
-        repo(mode, &dir, &log, &toolchain);
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().join("repo");
+    let log = tmp.path().join("active.log");
+    repo(mode, &dir, &log, &toolchain);
 
-        let (ok, out) = harness(&dir, None);
-        printed.extend(
-            out.lines()
-                .filter_map(|l| l.find("copied ").map(|i| l[i..].to_string())),
-        );
-        assert!(ok, "{mode:?}: the harness failed:\n{out}");
+    let (ok, out) = harness(&dir, None);
+    printed.extend(
+        out.lines()
+            .filter_map(|l| l.find("copied ").map(|i| l[i..].to_string())),
+    );
+    assert!(ok, "{mode:?}: the harness failed:\n{out}");
 
-        for rel in mode.toolchain_dirs() {
-            let shown = Path::new(rel).join("rust-toolchain.toml");
-            let shown = shown.to_string_lossy();
-            let shown = shown.strip_prefix("./").unwrap_or(&shown);
-            let line = format!(
-                "copied {shown} into the rebuild worktree: git does not track it, and it selects the toolchain"
-            );
-            assert_eq!(out.matches(&line).count(), 1, "{mode:?}: {line}\n{out}");
-        }
-        assert!(
-            out.contains(
-                "rebuild toolchain: RUSTUP_TOOLCHAIN is not set, so rustup picks each build's \
+    for rel in mode.toolchain_dirs() {
+        let line = copy_line(rel);
+        assert_eq!(out.matches(&line).count(), 1, "{mode:?}: {line}\n{out}");
+    }
+    assert!(
+        out.contains(
+            "rebuild toolchain: RUSTUP_TOOLCHAIN is not set, so rustup picks each build's \
                  toolchain from the rust-toolchain files in the worktree, else its default"
-            ),
-            "{mode:?}:\n{out}"
-        );
+        ),
+        "{mode:?}:\n{out}"
+    );
 
-        let active = std::fs::read_to_string(&log).unwrap();
-        let lines: Vec<&str> = active.lines().collect();
-        // Two rebuilds, one answer per toolchain directory each.
-        assert_eq!(
-            lines.len(),
-            2 * mode.toolchain_dirs().len(),
-            "{mode:?}:\n{active}"
+    let active = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = active.lines().collect();
+    // Two rebuilds, one answer per toolchain directory each.
+    assert_eq!(
+        lines.len(),
+        2 * mode.toolchain_dirs().len(),
+        "{mode:?}:\n{active}"
+    );
+    for (i, line) in lines.iter().enumerate() {
+        let rel = mode.toolchain_dirs()[i % mode.toolchain_dirs().len()];
+        let file = if rel == "." {
+            "/rust-toolchain.toml'".to_string()
+        } else {
+            format!("/{rel}/rust-toolchain.toml'")
+        };
+        assert!(
+            line.starts_with(&toolchain)
+                && line.contains("anodizer-determinism-")
+                && line.contains(&file),
+            "{mode:?}: the rebuild must read {rel}'s toolchain from the worktree's copy: {line}\n{active}"
         );
-        for (i, line) in lines.iter().enumerate() {
-            let rel = mode.toolchain_dirs()[i % mode.toolchain_dirs().len()];
-            let file = if rel == "." {
-                "/rust-toolchain.toml'".to_string()
-            } else {
-                format!("/{rel}/rust-toolchain.toml'")
-            };
-            assert!(
-                line.starts_with(&toolchain)
-                    && line.contains("anodizer-determinism-")
-                    && line.contains(&file),
-                "{mode:?}: the rebuild must read {rel}'s toolchain from the worktree's copy: {line}\n{active}"
-            );
-        }
     }
     assert_eq!(quoted.len(), 1, "the determinism page quotes one copy line");
+    let prints = |m: Mode, line: &str| m.toolchain_dirs().iter().any(|r| copy_line(r) == line);
     for line in quoted {
         assert!(
-            printed.iter().any(|p| p == line),
-            "the page's line is what a run prints: {line}\n{printed:#?}"
+            MODES.iter().any(|&m| prints(m, line)),
+            "the page's line is one a config mode prints: {line}"
         );
+        if prints(mode, line) {
+            assert!(
+                printed.iter().any(|p| p == line),
+                "{mode:?}: the page's line is what a run prints: {line}\n{printed:#?}"
+            );
+        }
     }
 }
+
+/// Each config mode under its case label.
+fn modes() -> Vec<(String, Mode)> {
+    MODES.iter().map(|&m| (case_label(&[&m]), m)).collect()
+}
+
+case_tests!(an_ignored_toolchain_file_reaches_every_rebuild_in_every_config_mode:
+    modes => an_ignored_toolchain_file_reaches_every_rebuild_in_every_config_mode
+    { single, lockstep, per_crate });
 
 /// A `RUSTUP_TOOLCHAIN` set where the harness starts reaches the rebuild,
 /// and the verbose line names it and where rustup took it from. The hook
 /// fails once it has seen the variable, so no compile runs.
-#[test]
-fn a_launching_toolchain_is_forwarded_and_named_in_every_config_mode() {
+fn a_launching_toolchain_is_forwarded_and_named_in_every_config_mode(mode: Mode) {
     let Some(toolchain) = host_toolchain() else {
         return;
     };
-    for mode in MODES {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let dir = tmp.path().join("repo");
-        let log = tmp.path().join("active.log");
-        repo(mode, &dir, &log, &toolchain);
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().join("repo");
+    let log = tmp.path().join("active.log");
+    repo(mode, &dir, &log, &toolchain);
 
-        let (ok, out) = harness(&dir, Some((&toolchain, "env")));
-        assert!(
-            !ok,
-            "{mode:?}: the hook fails on a forwarded toolchain:\n{out}"
-        );
-        let line = format!(
-            "rebuild toolchain: RUSTUP_TOOLCHAIN={toolchain} (set in the environment), \
+    let (ok, out) = harness(&dir, Some((&toolchain, "env")));
+    assert!(
+        !ok,
+        "{mode:?}: the hook fails on a forwarded toolchain:\n{out}"
+    );
+    let line = format!(
+        "rebuild toolchain: RUSTUP_TOOLCHAIN={toolchain} (set in the environment), \
              forwarded to every rebuild; it overrides every rust-toolchain file in the \
              worktree, as it does for a release started the same way"
-        );
-        assert!(out.contains(&line), "{mode:?}:\n{out}");
-        let page =
-            anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/determinism.md");
-        // The copy line says the forwarded toolchain overrides the file,
-        // never that the file selects the toolchain.
-        assert!(
-            !out.contains("and it selects the toolchain"),
-            "{mode:?}: a forwarded toolchain overrides the copied file:\n{out}"
-        );
-        for rel in mode.toolchain_dirs() {
-            let shown = Path::new(rel).join("rust-toolchain.toml");
-            let shown = shown.to_string_lossy();
-            let shown = shown.strip_prefix("./").unwrap_or(&shown);
-            let copy = format!(
-                "copied {shown} into the rebuild worktree: git does not track it; \
+    );
+    assert!(out.contains(&line), "{mode:?}:\n{out}");
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/determinism.md");
+    // The copy line says the forwarded toolchain overrides the file,
+    // never that the file selects the toolchain.
+    assert!(
+        !out.contains("and it selects the toolchain"),
+        "{mode:?}: a forwarded toolchain overrides the copied file:\n{out}"
+    );
+    for rel in mode.toolchain_dirs() {
+        let shown = Path::new(rel).join("rust-toolchain.toml");
+        let shown = shown.to_string_lossy();
+        let shown = shown.strip_prefix("./").unwrap_or(&shown);
+        let copy = format!(
+            "copied {shown} into the rebuild worktree: git does not track it; \
                  RUSTUP_TOOLCHAIN={toolchain} is forwarded to every rebuild and overrides it"
+        );
+        assert_eq!(out.matches(&copy).count(), 1, "{mode:?}: {copy}\n{out}");
+        if mode == Mode::Lockstep && *rel == "crates/a" {
+            let documented = copy.replace(&format!("={toolchain} "), "=1.100.0 ");
+            assert_eq!(
+                page.lines().filter(|l| *l == documented).count(),
+                1,
+                "the determinism page quotes the forwarded copy line once: {documented}"
             );
-            assert_eq!(out.matches(&copy).count(), 1, "{mode:?}: {copy}\n{out}");
-            if mode == Mode::Lockstep && *rel == "crates/a" {
-                let documented = copy.replace(&format!("={toolchain} "), "=1.100.0 ");
-                assert_eq!(
-                    page.lines().filter(|l| *l == documented).count(),
-                    1,
-                    "the determinism page quotes the forwarded copy line once: {documented}"
-                );
-            }
         }
-        // The page quotes the line with the toolchain written as 1.100.0.
-        let documented = line.replace(&format!("={toolchain} "), "=1.100.0 ");
-        assert_eq!(
-            page.matches(&format!("`{documented}`")).count(),
-            1,
-            "the determinism page quotes the verbose line once: {documented}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&log).unwrap(),
-            format!("forwarded {toolchain}\n"),
-            "{mode:?}"
-        );
     }
+    // The page quotes the line with the toolchain written as 1.100.0.
+    let documented = line.replace(&format!("={toolchain} "), "=1.100.0 ");
+    assert_eq!(
+        page.matches(&format!("`{documented}`")).count(),
+        1,
+        "the determinism page quotes the verbose line once: {documented}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        format!("forwarded {toolchain}\n"),
+        "{mode:?}"
+    );
 }
+
+case_tests!(a_launching_toolchain_is_forwarded_and_named_in_every_config_mode:
+    modes => a_launching_toolchain_is_forwarded_and_named_in_every_config_mode
+    { single, lockstep, per_crate });
