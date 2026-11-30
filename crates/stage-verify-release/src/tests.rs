@@ -3807,7 +3807,7 @@ mod signature_crypto_verification {
             std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))
                 .expect("chmod gnupg home");
         }
-        let home_str = home.to_string_lossy().to_string();
+        let home_str = anodizer_core::harness_signing::path_for_subprocess_env(&home);
         let genv = [("GNUPGHOME", home_str.as_str())];
         run_tool(
             "gpg",

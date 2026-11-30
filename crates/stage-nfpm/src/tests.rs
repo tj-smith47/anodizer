@@ -7396,7 +7396,7 @@ fn rpm_is_byte_reproducible_across_time() {
 /// absent. The returned `TempDir` owns both the keyring and the exported key;
 /// keep it alive for the duration of the build.
 #[cfg(test)]
-fn provision_ephemeral_gpg_key() -> Option<(TempDir, std::path::PathBuf, String)> {
+fn provision_ephemeral_gpg_key() -> Option<(TempDir, std::path::PathBuf)> {
     use std::process::Command;
     if !anodizer_core::tool_detect::on_path("gpg") {
         eprintln!("gpg absent; signed-body reproducibility test skipped hermetically");
@@ -7413,6 +7413,7 @@ fn provision_ephemeral_gpg_key() -> Option<(TempDir, std::path::PathBuf, String)
         // one); a directory is never exec'd.
         std::fs::set_permissions(&gnupghome, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
+    let gpg_home = anodizer_core::harness_signing::path_for_subprocess_env(&gnupghome);
     let params = dir.path().join("genkey.params");
     std::fs::write(
         &params,
@@ -7426,7 +7427,7 @@ fn provision_ephemeral_gpg_key() -> Option<(TempDir, std::path::PathBuf, String)
     )
     .unwrap();
     let genkey = Command::new("gpg")
-        .env("GNUPGHOME", &gnupghome)
+        .env("GNUPGHOME", &gpg_home)
         .args(["--batch", "--gen-key", params.to_str().unwrap()])
         .output()
         .expect("spawn gpg --gen-key");
@@ -7437,7 +7438,7 @@ fn provision_ephemeral_gpg_key() -> Option<(TempDir, std::path::PathBuf, String)
     );
     // Resolve the new key's fingerprint to export precisely that secret key.
     let list = Command::new("gpg")
-        .env("GNUPGHOME", &gnupghome)
+        .env("GNUPGHOME", &gpg_home)
         .args([
             "--batch",
             "--with-colons",
@@ -7456,7 +7457,7 @@ fn provision_ephemeral_gpg_key() -> Option<(TempDir, std::path::PathBuf, String)
         .to_string();
     let key_path = dir.path().join("secret.asc");
     let export = Command::new("gpg")
-        .env("GNUPGHOME", &gnupghome)
+        .env("GNUPGHOME", &gpg_home)
         .args([
             "--batch",
             "--export-secret-keys",
@@ -7472,7 +7473,7 @@ fn provision_ephemeral_gpg_key() -> Option<(TempDir, std::path::PathBuf, String)
         "gpg --export-secret-keys must succeed: {}",
         String::from_utf8_lossy(&export.stderr)
     );
-    Some((dir, key_path, gnupghome.to_string_lossy().into_owned()))
+    Some((dir, key_path))
 }
 
 /// Build a GPG-signed nfpm package twice with a wall-clock gap, both at a fixed
@@ -7494,7 +7495,7 @@ fn build_signed_nfpm_twice(
         eprintln!("nfpm absent; signed {format} reproducibility test skipped hermetically");
         return None;
     }
-    let (keydir, key_path, gnupghome) = provision_ephemeral_gpg_key()?;
+    let (keydir, key_path) = provision_ephemeral_gpg_key()?;
     let dir = TempDir::new().unwrap();
     let payload = dir.path().join("payload");
     std::fs::write(&payload, b"#!/bin/sh\necho hi\n").unwrap();
@@ -7529,12 +7530,12 @@ fn build_signed_nfpm_twice(
     let sde = "1704067200";
     let build = |out: &std::path::Path| {
         let args = nfpm_command(cfg.to_str().unwrap(), format, out.to_str().unwrap());
-        // GNUPGHOME points nfpm's signer at the ephemeral keyring; GPG_KEY_PATH
-        // mirrors the real config's `{{ .Env.GPG_KEY_PATH }}` env contract.
+        // nfpm signs from the exported key file and never reads a gpg home;
+        // GPG_KEY_PATH mirrors the real config's `{{ .Env.GPG_KEY_PATH }}`
+        // env contract.
         let status = Command::new(&args[0])
             .args(&args[1..])
             .env("SOURCE_DATE_EPOCH", sde)
-            .env("GNUPGHOME", &gnupghome)
             .env("GPG_KEY_PATH", &key_path)
             .status()
             .expect("spawn nfpm");

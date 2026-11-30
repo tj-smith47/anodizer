@@ -4751,7 +4751,10 @@ fn gpg_signature_byte_stable_for_same_sde() {
     let sign = |sig_name: &str| -> Vec<u8> {
         let sig = tmp.path().join(sig_name);
         let out = Command::new("gpg")
-            .env("GNUPGHOME", &keys.gnupg_home)
+            .env(
+                "GNUPGHOME",
+                anodizer_core::harness_signing::path_for_subprocess_env(&keys.gnupg_home),
+            )
             .args([
                 "--batch",
                 "--yes",
@@ -4817,7 +4820,8 @@ fn gpg_keys_or_skip(test: &str) -> Option<anodizer_core::harness_signing::Epheme
 /// `--yes`), with the keyring pointed at the ephemeral home. The default args
 /// are deliberate: they are the exact invocation that refuses to overwrite a
 /// signature already on disk, the condition the re-sign path must clear.
-fn gpg_checksum_config(gnupg_home: &str) -> SignConfig {
+fn gpg_checksum_config(home: &std::path::Path) -> SignConfig {
+    let gnupg_home = anodizer_core::harness_signing::path_for_subprocess_env(home);
     SignConfig {
         id: Some("gpg".to_string()),
         cmd: Some("gpg".to_string()),
@@ -4836,7 +4840,7 @@ fn resign_combined_checksums_refreshes_stale_signature() {
     let Some(keys) = gpg_keys_or_skip("resign_combined_checksums_refreshes_stale_signature") else {
         return;
     };
-    let gnupg_home = keys.gnupg_home.to_string_lossy().into_owned();
+    let gnupg_home = anodizer_core::harness_signing::path_for_subprocess_env(&keys.gnupg_home);
 
     let dist = tempfile::tempdir().expect("tempdir for dist");
     let checksums = dist.path().join("checksums.txt");
@@ -4846,7 +4850,7 @@ fn resign_combined_checksums_refreshes_stale_signature() {
     let mut ctx = TestContextBuilder::new()
         .dry_run(false)
         .dist(dist.path().to_path_buf())
-        .signs(vec![gpg_checksum_config(&gnupg_home)])
+        .signs(vec![gpg_checksum_config(&keys.gnupg_home)])
         .build();
 
     ctx.artifacts.add(Artifact {
@@ -4910,7 +4914,7 @@ fn resign_combined_checksums_covers_every_crate() {
     let Some(keys) = gpg_keys_or_skip("resign_combined_checksums_covers_every_crate") else {
         return;
     };
-    let gnupg_home = keys.gnupg_home.to_string_lossy().into_owned();
+    let gnupg_home = anodizer_core::harness_signing::path_for_subprocess_env(&keys.gnupg_home);
 
     let dist = tempfile::tempdir().expect("tempdir for dist");
     let crates = ["core", "cli"];
@@ -4926,7 +4930,7 @@ fn resign_combined_checksums_covers_every_crate() {
     let mut ctx = TestContextBuilder::new()
         .dry_run(false)
         .dist(dist.path().to_path_buf())
-        .signs(vec![gpg_checksum_config(&gnupg_home)])
+        .signs(vec![gpg_checksum_config(&keys.gnupg_home)])
         .build();
 
     for (c, f) in crates.iter().zip(&files) {

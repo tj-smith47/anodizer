@@ -873,7 +873,7 @@ mod tests {
         }
         let keys = anodizer_core::harness_signing::provision_ephemeral_keys(1_715_000_000)
             .expect("provision ephemeral gpg keypair");
-        let gnupg_home = keys.gnupg_home.to_string_lossy().into_owned();
+        let gnupg_home = anodizer_core::harness_signing::path_for_subprocess_env(&keys.gnupg_home);
 
         let dist = tempfile::tempdir().expect("tempdir for dist");
         let archive = dist.path().join("myapp.tar.gz");

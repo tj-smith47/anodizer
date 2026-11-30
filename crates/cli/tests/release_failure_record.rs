@@ -1782,16 +1782,20 @@ case_tests!(the_installer_names_an_archive_the_release_holds_in_every_config_mod
     { single, lockstep, per_crate });
 
 /// A gpg home holding one secret key with no passphrase, its agent ended
-/// when it drops.
-struct GpgHome(TempDir);
+/// when it drops. `value` is the home as the gpg on `PATH` reads it.
+struct GpgHome {
+    _dir: TempDir,
+    value: String,
+}
 
 impl GpgHome {
     fn new() -> Self {
         let home = TempDir::new().unwrap();
+        let value = anodizer_core::harness_signing::path_for_subprocess_env(home.path());
         let out = anodizer_core::test_helpers::output_with_spawn_retry(
             || {
                 let mut cmd = Command::new("gpg");
-                cmd.env("GNUPGHOME", home.path()).args([
+                cmd.env("GNUPGHOME", &value).args([
                     "--batch",
                     "--passphrase",
                     "",
@@ -1810,7 +1814,7 @@ impl GpgHome {
             "gpg makes a key: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        Self(home)
+        Self { _dir: home, value }
     }
 }
 
@@ -1819,7 +1823,7 @@ impl Drop for GpgHome {
         anodizer_core::test_helpers::output_with_spawn_retry(
             || {
                 let mut cmd = Command::new("gpgconf");
-                cmd.env("GNUPGHOME", self.0.path())
+                cmd.env("GNUPGHOME", &self.value)
                     .args(["--kill", "gpg-agent"]);
                 cmd
             },
@@ -1838,7 +1842,7 @@ fn a_release_that_signs_its_checksums_converges_on_a_rerun_and_a_second_merge(
 ) {
     const SIGN_SKIP: &str = "--skip=sbom,announce,verify-release,preflight,publish";
     let gpg = GpgHome::new();
-    let envs = [("GNUPGHOME", gpg.0.path())];
+    let envs = [("GNUPGHOME", Path::new(&gpg.value))];
     let signs = |yaml: String| format!("{yaml}signs:\n  - artifacts: checksum\n");
     if run_pair == "rerun" {
         let label = format!("signed {} again", mode.name);
@@ -1948,7 +1952,7 @@ fn a_release_that_signs_its_binaries_converges_on_a_rerun_and_a_moved_publish_on
     let gpg = GpgHome::new();
     let tools = TempDir::new().unwrap();
     let cosign = install_cosign(tools.path());
-    let envs = [("GNUPGHOME", gpg.0.path())];
+    let envs = [("GNUPGHOME", Path::new(&gpg.value))];
     let block = if signer == "gpg" {
         "binary_signs:\n  - cmd: gpg\n    args: [\"--batch\", \"--yes\", \"--detach-sig\", \"--output\", \"${signature}\", \"${artifact}\"]\n".to_string()
     } else {

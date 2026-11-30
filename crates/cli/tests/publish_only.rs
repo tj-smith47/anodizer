@@ -892,6 +892,7 @@ signs:
         // a directory is never exec'd.
         fs::set_permissions(&gnupghome, fs::Permissions::from_mode(0o700)).unwrap();
     }
+    let gpg_home = anodizer_core::harness_signing::path_for_subprocess_env(&gnupghome);
     let key_batch = "\
 %no-protection
 Key-Type: RSA
@@ -904,7 +905,7 @@ Expire-Date: 0
     let batch_path = tmp.path().join("keygen.batch");
     fs::write(&batch_path, key_batch).unwrap();
     let out = Command::new("gpg")
-        .env("GNUPGHOME", &gnupghome)
+        .env("GNUPGHOME", &gpg_home)
         .args(["--batch", "--gen-key"])
         .arg(&batch_path)
         .output()
@@ -924,7 +925,7 @@ Expire-Date: 0
             "--skip",
             "release,publish,blob,snapcraft-publish,announce",
         ])
-        .env("GNUPGHOME", &gnupghome)
+        .env("GNUPGHOME", &gpg_home)
         // Force preflight to pass by exporting fake env-var sentinels;
         // the head SignStage doesn't read these directly (it reads
         // gpg's keyring), but the publish-only preflight gate does.
@@ -963,7 +964,7 @@ Expire-Date: 0
     );
 
     let verify = Command::new("gpg")
-        .env("GNUPGHOME", &gnupghome)
+        .env("GNUPGHOME", &gpg_home)
         .args(["--verify"])
         .arg(&new_sig)
         .arg(repo.join("dist").join(&archive_name))
@@ -985,7 +986,7 @@ Expire-Date: 0
     // host doesn't, leaking a stale daemon is no worse than the
     // pre-cleanup baseline.
     let _ = Command::new("gpgconf")
-        .env("GNUPGHOME", &gnupghome)
+        .env("GNUPGHOME", &gpg_home)
         .args(["--kill", "all"])
         .status()
         .ok();
