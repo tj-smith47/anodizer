@@ -2371,7 +2371,9 @@ fn a_directory_entry_stays_a_directory_through_the_zip_rewrite_in_every_config_m
     for mode in SCOPE_MODES {
         let entries = rewritten_source_zip_in_mode(mode, |dir| {
             std::fs::create_dir_all(dir.join("docs")).unwrap();
-            std::fs::write(dir.join("docs/guide.md"), "guide\n").unwrap();
+            // No line ending, so a host git converting line endings in
+            // `git archive` leaves the bytes alone.
+            std::fs::write(dir.join("docs/guide.md"), "guide").unwrap();
         });
         let (bits, _) = entries
             .get("demo/docs/")
@@ -2379,7 +2381,7 @@ fn a_directory_entry_stays_a_directory_through_the_zip_rewrite_in_every_config_m
         assert_eq!(bits & S_IFMT, 0o040000, "{mode}: mode {bits:o}");
         let (bits, data) = &entries["demo/docs/guide.md"];
         assert_eq!(bits & S_IFMT, 0o100000, "{mode}: mode {bits:o}");
-        assert_eq!(data, b"guide\n", "{mode}");
+        assert_eq!(data, b"guide", "{mode}");
     }
 }
 
