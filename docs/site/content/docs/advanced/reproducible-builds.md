@@ -194,7 +194,8 @@ crates:
 
 Source archives are created with `git archive`, which only includes tracked files and
 naturally excludes build artifacts and untracked files. Git stamps the entries it writes with
-the commit's committer time. Files that `source.files` appends take the run's
+the commit's committer time, and each file holds the line endings it was committed with
+whatever the host's `core.autocrlf` or `core.eol` says. Files that `source.files` appends take the run's
 [source date](#the-source-date). A zip source archive with appended files is rewritten, and
 every entry in it then takes the source date.
 

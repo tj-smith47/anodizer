@@ -2371,9 +2371,7 @@ fn a_directory_entry_stays_a_directory_through_the_zip_rewrite_in_every_config_m
     for mode in SCOPE_MODES {
         let entries = rewritten_source_zip_in_mode(mode, |dir| {
             std::fs::create_dir_all(dir.join("docs")).unwrap();
-            // No line ending, so a host git converting line endings in
-            // `git archive` leaves the bytes alone.
-            std::fs::write(dir.join("docs/guide.md"), "guide").unwrap();
+            std::fs::write(dir.join("docs/guide.md"), "guide\n").unwrap();
         });
         let (bits, _) = entries
             .get("demo/docs/")
@@ -2381,23 +2379,91 @@ fn a_directory_entry_stays_a_directory_through_the_zip_rewrite_in_every_config_m
         assert_eq!(bits & S_IFMT, 0o040000, "{mode}: mode {bits:o}");
         let (bits, data) = &entries["demo/docs/guide.md"];
         assert_eq!(bits & S_IFMT, 0o100000, "{mode}: mode {bits:o}");
-        assert_eq!(data, b"guide", "{mode}");
+        assert_eq!(data, b"guide\n", "{mode}");
     }
 }
 
+/// Commit a symbolic link at `path` pointing at `target` through the index,
+/// as a checkout without symlink support holds one (Git for Windows'
+/// default): the work tree file carries the target, and the index keeps the
+/// link's mode, so the fixture is the same on every host.
+fn add_symlink_to_index(dir: &std::path::Path, path: &str, target: &[u8]) {
+    use anodizer_core::test_helpers::{git_test_ok, git_test_stdout};
+    git_test_ok(dir, &["config", "core.symlinks", "false"]);
+    std::fs::write(dir.join(path), target).unwrap();
+    let blob = git_test_stdout(dir, &["hash-object", "-w", path]);
+    git_test_ok(
+        dir,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("120000,{},{path}", blob.trim()),
+        ],
+    );
+}
+
 #[test]
-#[cfg(unix)]
 fn a_symlink_entry_stays_a_symlink_through_the_zip_rewrite_in_every_config_mode() {
     use anodizer_core::test_helpers::tag_families::SCOPE_MODES;
     for mode in SCOPE_MODES {
         let entries = rewritten_source_zip_in_mode(mode, |dir| {
             std::fs::write(dir.join("README.md"), "readme\n").unwrap();
-            std::os::unix::fs::symlink("README.md", dir.join("README")).unwrap();
+            add_symlink_to_index(dir, "README", b"README.md");
         });
         let (bits, data) = entries
             .get("demo/README")
             .unwrap_or_else(|| panic!("{mode}: no symlink entry in {:?}", entries.keys()));
         assert_eq!(bits & S_IFMT, 0o120000, "{mode}: mode {bits:o}");
         assert_eq!(data, b"README.md", "{mode}: the link keeps its target");
+    }
+}
+
+/// A link whose target is not UTF-8 stays a link with the target's bytes
+/// through the rewrite.
+#[test]
+fn a_symlink_with_a_target_that_is_not_utf8_stays_a_symlink_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::SCOPE_MODES;
+    for mode in SCOPE_MODES {
+        let entries = rewritten_source_zip_in_mode(mode, |dir| {
+            add_symlink_to_index(dir, "LINK", b"caf\xe9");
+        });
+        let (bits, data) = entries
+            .get("demo/LINK")
+            .unwrap_or_else(|| panic!("{mode}: no symlink entry in {:?}", entries.keys()));
+        assert_eq!(bits & S_IFMT, 0o120000, "{mode}: mode {bits:o}");
+        assert_eq!(
+            data, b"caf\xe9",
+            "{mode}: the link keeps its target's bytes"
+        );
+    }
+}
+
+/// A repository whose git config converts line endings on checkout
+/// (`core.autocrlf=true`, `core.eol=crlf`, as Git for Windows installs by
+/// default) gives a source archive holding the committed LF bytes, so the
+/// archive is the same on every host; an `eol=crlf` attribute the
+/// repository commits still applies.
+#[test]
+fn the_source_archive_holds_the_committed_line_endings_whatever_the_git_config_in_every_config_mode()
+ {
+    use anodizer_core::test_helpers::git_test_ok;
+    use anodizer_core::test_helpers::tag_families::SCOPE_MODES;
+    for mode in SCOPE_MODES {
+        let entries = rewritten_source_zip_in_mode(mode, |dir| {
+            git_test_ok(dir, &["config", "core.autocrlf", "true"]);
+            git_test_ok(dir, &["config", "core.eol", "crlf"]);
+            std::fs::write(
+                dir.join(".gitattributes"),
+                "*.txt text\n*.bat text eol=crlf\n",
+            )
+            .unwrap();
+            std::fs::write(dir.join("notes.txt"), "one\ntwo\n").unwrap();
+            std::fs::write(dir.join("plain.md"), "three\nfour\n").unwrap();
+            std::fs::write(dir.join("run.bat"), "echo five\n").unwrap();
+        });
+        assert_eq!(entries["demo/notes.txt"].1, b"one\ntwo\n", "{mode}");
+        assert_eq!(entries["demo/plain.md"].1, b"three\nfour\n", "{mode}");
+        assert_eq!(entries["demo/run.bat"].1, b"echo five\r\n", "{mode}");
     }
 }

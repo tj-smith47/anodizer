@@ -7,6 +7,9 @@ use anyhow::{Context as _, Result, bail};
 
 use anodizer_core::config::SourceFileEntry;
 
+/// The unix file type of a symbolic link.
+const S_IFLNK: u32 = 0o120000;
+
 pub(crate) struct SourceArchiveInputs<'a> {
     pub(crate) dist: &'a Path,
     pub(crate) format: &'a str,
@@ -142,6 +145,12 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
 
     let mut cmd = anodizer_core::git::git_command();
     cmd.current_dir(repo_root);
+    // `git archive` writes each file as a checkout would, so a host's
+    // `core.autocrlf=true` or `core.eol=crlf` (Git for Windows' default
+    // install) would give text files CRLF endings and the archive another
+    // checksum than on any other host. The repository's own
+    // `.gitattributes` still apply, alike on every host.
+    cmd.args(["-c", "core.autocrlf=false", "-c", "core.eol=lf"]);
     cmd.arg("archive").arg("--format").arg(initial_format);
 
     // Only pass --prefix when prefix is non-empty; omit it when unset.
@@ -259,11 +268,28 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
                     .read_to_end(&mut data)
                     .context("source: read zip entry data")?;
                 if entry.is_symlink() {
-                    let target = String::from_utf8(data)
-                        .with_context(|| format!("source: symlink {entry_name} target"))?;
-                    zip_writer
-                        .add_symlink(entry_name, target, options)
-                        .context("source: add zip symlink entry")?;
+                    match String::from_utf8(data) {
+                        Ok(target) => zip_writer
+                            .add_symlink(entry_name, target, options)
+                            .context("source: add zip symlink entry")?,
+                        // `add_symlink` takes only UTF-8, and git stores a
+                        // link's target as raw bytes: the entry is written
+                        // with the link type in its attributes instead.
+                        Err(raw) => {
+                            let mode = entry.unix_mode().unwrap_or(0o777) | S_IFLNK;
+                            zip_writer
+                                .start_file(
+                                    entry_name,
+                                    options
+                                        .compression_method(zip::CompressionMethod::Stored)
+                                        .external_attributes(mode << 16),
+                                )
+                                .context("source: start zip symlink entry")?;
+                            zip_writer
+                                .write_all(raw.as_bytes())
+                                .context("source: write zip symlink entry")?;
+                        }
+                    }
                     continue;
                 }
                 zip_writer

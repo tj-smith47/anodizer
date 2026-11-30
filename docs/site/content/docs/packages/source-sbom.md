@@ -93,8 +93,9 @@ This produces a `tar.gz` archive named `<project>-<version>.tar.gz` containing a
 ### Generation process
 
 1. Anodizer runs `git archive` against the current commit (or HEAD) to create an archive of all tracked files.
+   Files keep the line endings they were committed with: the host's `core.autocrlf` and `core.eol` are not applied, so the archive is the same on Windows as on Linux. An `eol` attribute in the repository's `.gitattributes` still applies.
 2. If `prefix_template` is set, all paths inside the archive are nested under that directory (e.g., `myapp-1.0.0/src/main.rs`).
-3. If extra `files` are specified, they are appended to the tar archive under the same prefix directory. For zip format, extra files are added via `git archive --add-file`.
+3. If extra `files` are specified, they are appended to the tar archive under the same prefix directory. For zip format, the archive is rewritten with the extra files added under the prefix; each entry keeps its type (file, directory, symbolic link) and mode.
 4. For `tar.gz` format with extra files, the archive is built as an uncompressed tar first, extra files are appended, then the result is gzip-compressed.
 
 ### Extra files
