@@ -173,17 +173,24 @@ pub struct OfflineProcess {
 pub fn offline_process() -> OfflineProcess {
     let (proxy, seen, shutdown) = recording_proxy();
     let url = format!("http://{proxy}");
-    let mut vars: Vec<super::env::EnvGuard> = PROXY_VARS
-        .iter()
-        // not-path: each name is one of PROXY_VARS
-        .map(|var| super::env::EnvGuard::set(var, &url))
-        .collect();
-    vars.push(super::env::EnvGuard::set("NO_PROXY", LOOPBACK_HOSTS));
-    vars.push(super::env::EnvGuard::set("no_proxy", LOOPBACK_HOSTS));
-    vars.push(super::env::EnvGuard::set(
-        "GIT_ALLOW_PROTOCOL",
-        GIT_PROTOCOLS,
-    ));
+    let settings = PROXY_VARS.iter().map(|var| (*var, url.as_str())).chain([
+        ("NO_PROXY", LOOPBACK_HOSTS),
+        ("no_proxy", LOOPBACK_HOSTS),
+        ("GIT_ALLOW_PROTOCOL", GIT_PROTOCOLS),
+    ]);
+    let mut vars: Vec<super::env::EnvGuard> = Vec::new();
+    let mut guarded: Vec<&str> = Vec::new();
+    for (var, value) in settings {
+        // Windows reads an environment name in any case, so a second guard
+        // over `https_proxy` would record the value the first one set and put
+        // it back after the first one restored the original.
+        if cfg!(windows) && guarded.iter().any(|g| g.eq_ignore_ascii_case(var)) {
+            continue;
+        }
+        guarded.push(var);
+        // not-path: each name is a proxy, no-proxy or git protocol variable
+        vars.push(super::env::EnvGuard::set(var, value));
+    }
     OfflineProcess {
         _vars: vars,
         seen,
@@ -352,13 +359,16 @@ mod tests {
             .get_envs()
             .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
             .collect();
+        // A Windows command keeps one entry per name in any case.
+        let set_to = |var: &str, value: &str| {
+            vars.iter().any(|(k, v)| {
+                (k == var || (cfg!(windows) && k.eq_ignore_ascii_case(var))) && v == value
+            })
+        };
         for var in PROXY_VARS {
-            assert!(
-                vars.contains(&(var.to_string(), format!("http://{proxy}"))),
-                "{var}: {vars:?}"
-            );
+            assert!(set_to(var, &format!("http://{proxy}")), "{var}: {vars:?}");
         }
-        assert!(vars.contains(&("NO_PROXY".to_string(), LOOPBACK_HOSTS.to_string())));
+        assert!(set_to("NO_PROXY", LOOPBACK_HOSTS));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(guard)));
         let message = result.expect_err("a recorded request fails the test");
         let text = message
