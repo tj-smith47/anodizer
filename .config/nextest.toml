@@ -10,3 +10,30 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 [[profile.default.overrides]]
 platform = 'cfg(windows)'
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# The console's code page belongs to the console, and every test process
+# nextest starts shares the one console it runs in. A batch file switches
+# that page to 65001 and puts back the page its own process recorded, so a
+# test in another process saw a page it never set, and the Ctrl+Break test
+# took another process's switch as its child's and broke the child while it
+# was still starting (0xC0000142). The tests that run cmd.exe or read the
+# page run one at a time; `every_test_that_runs_cmd_or_reads_the_console_code_page_is_in_the_console_group`
+# (core `tool_detect.rs`) holds this list to the tests.
+[test-groups]
+windows-console = { max-threads = 1 }
+
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = """package(anodizer-core) & (
+  test(=tool_detect::tests::a_multi_line_script_leaves_the_console_code_page_as_it_found_it) |
+  test(=tool_detect::tests::a_one_line_script_with_trailing_blank_lines_stays_on_the_command_line) |
+  test(=tool_detect::tests::a_windows_host_without_sh_runs_the_script_through_cmd) |
+  test(=tool_detect::tests::cmd_keeps_a_non_ascii_path_in_one_line_and_in_several) |
+  test(=tool_detect::tests::cmd_reads_percent_in_a_one_line_script_as_written) |
+  test(=tool_detect::tests::cmd_returns_the_scripts_exit_status_in_both_forms) |
+  test(=tool_detect::tests::cmd_runs_every_line_of_a_multi_line_script) |
+  test(=tool_detect::tests::ctrl_break_during_a_multi_line_script_puts_the_code_pages_back) |
+  test(=tool_detect::tests::ctrl_break_target_runs_a_long_multi_line_script) |
+  test(=tool_detect::tests::two_multi_line_scripts_run_at_once_and_leave_the_code_pages_as_found)
+)"""
+test-group = 'windows-console'

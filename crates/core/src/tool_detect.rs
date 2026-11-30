@@ -1521,6 +1521,59 @@ mod tests {
         panic!("the script was not interrupted: {out:?}");
     }
 
+    /// Every test of this module that runs `cmd.exe` through
+    /// [`shell_command_on`], or reads the console's code pages, is named in
+    /// the `windows-console` test group of `.config/nextest.toml`, and the
+    /// group names no other test: nextest starts each test as a process of
+    /// its own on one console, so the console's code page is shared by
+    /// every process, and the group runs those tests one at a time.
+    #[test]
+    fn every_test_that_runs_cmd_or_reads_the_console_code_page_is_in_the_console_group() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config = std::fs::read_to_string(root.join(".config/nextest.toml")).unwrap();
+        let group = config
+            .split("[[profile.default.overrides]]")
+            .find(|o| o.contains("test-group = 'windows-console'"))
+            .expect("an override assigning the windows-console group");
+        assert!(group.contains("platform = 'cfg(windows)'"), "{group}");
+        let mut listed: Vec<&str> = group
+            .split("test(=tool_detect::tests::")
+            .skip(1)
+            .map(|rest| rest.split(')').next().unwrap())
+            .collect();
+        listed.sort();
+
+        let source = include_str!("tool_detect.rs");
+        let tests = &source[source.find("\nmod tests {").unwrap()..];
+        let mut wanted: Vec<String> = crate::test_helpers::test_sources::function_bodies(tests)
+            .into_iter()
+            .filter(|body| {
+                [
+                    "shell_command_on(",
+                    "console_code_pages()",
+                    "settled_code_pages()",
+                ]
+                .iter()
+                .any(|call| body.lines().skip(1).any(|line| line.contains(call)))
+            })
+            .filter_map(|body| {
+                let head = body.lines().next()?.trim_start().strip_prefix("fn ")?;
+                Some(head.split('(').next()?.to_string())
+            })
+            .filter(|name| {
+                !matches!(
+                    name.as_str(),
+                    "settled_code_pages"
+                        | "new"
+                        | "drop"
+                        | "every_test_that_runs_cmd_or_reads_the_console_code_page_is_in_the_console_group"
+                )
+            })
+            .collect();
+        wanted.sort();
+        assert_eq!(listed, wanted);
+    }
+
     /// The exit status of a one-line and of a multi-line script is the one
     /// `exit /b` gives, or the last command's; a bare `exit` gives
     /// `%ERRORLEVEL%`, which `echo` leaves as a failed command set it.
