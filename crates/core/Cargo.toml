@@ -18,6 +18,9 @@ test-helpers = ["dep:rcgen", "dep:tracing-subscriber"]
 [dev-dependencies]
 anodizer-core = { path = ".", features = ["test-helpers"] }
 serial_test.workspace = true
+# Paused tokio time, so a heartbeat test's cadence does not depend on how
+# promptly a loaded runner wakes a timer.
+tokio = { workspace = true, features = ["test-util"] }
 # Test-only: validate config examples against the published schema.json.
 jsonschema.workspace = true
 # Test-only: redirect the process stderr fd (dup/dup2) so the section-header

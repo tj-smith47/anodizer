@@ -173,9 +173,11 @@ mod tests {
 
     // The env lock is held across `.await` to serialize the whole test against
     // other env-mutating cases; safe here because the `current_thread` runtime
-    // has no other task contending the std Mutex within this test.
+    // has no other task contending the std Mutex within this test. Time is
+    // paused: a Windows timer wakes on a ~15.6 ms tick and a loaded runner
+    // later still, so a real 5 ms sleep once outlasted the 30 ms cadence.
     #[allow(clippy::await_holding_lock)]
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn slow_future_emits_heartbeats_fast_future_does_not() {
         let _lock = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
         let _g = EnvGuard::set(HEARTBEAT_INTERVAL_ENV, "30");
@@ -193,22 +195,21 @@ mod tests {
         );
 
         // A future spanning several cadences prints one heartbeat per elapsed
-        // interval. Real-time bound: ≥2 over ~200ms at a 30ms cadence, robust to
-        // scheduler jitter without asserting an exact count.
+        // interval: 30, 60, …, 180 ms within 200 ms.
         let (slow_log, slow_cap) = StageLogger::with_capture("t", crate::log::Verbosity::Normal);
         with_heartbeat(&slow_log, "uploading", async {
             tokio::time::sleep(Duration::from_millis(200)).await;
         })
         .await;
-        assert!(
-            slow_cap.heartbeat_count() >= 2,
-            "a multi-cadence future must heartbeat repeatedly; got {}",
-            slow_cap.heartbeat_count()
+        assert_eq!(
+            slow_cap.heartbeat_count(),
+            6,
+            "a multi-cadence future must heartbeat once per elapsed interval"
         );
     }
 
     #[allow(clippy::await_holding_lock)]
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn verbose_suppresses_heartbeats() {
         let _lock = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
         let _g = EnvGuard::set(HEARTBEAT_INTERVAL_ENV, "30");
