@@ -347,6 +347,7 @@ fn tag_rollback_works_on_identity_less_host() {
 /// order.
 #[test]
 fn the_partial_rollback_transcript_quoted_in_the_resilience_docs_is_what_the_binary_prints() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::publish_evidence::{
         ArtifactoryExtra, ArtifactoryTargetSnapshot, BlobExtra, BlobTargetSnapshot,
     };
@@ -625,6 +626,7 @@ fn the_partial_rollback_transcript_quoted_in_the_resilience_docs_is_what_the_bin
 /// nothing and keeps the tag.
 #[test]
 fn a_live_platform_package_beside_an_absent_metapackage_refuses_the_rollback() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };

@@ -1483,6 +1483,7 @@ mod tests {
 
     #[test]
     fn promote_version_selector_flips_release_to_stable() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::promote::PromoteStatus;
         // GET release-by-tag (a current prerelease) → PATCH it to stable.
         let (addr, calls) = spawn_oneshot_http_responder(vec![
@@ -1517,6 +1518,7 @@ mod tests {
 
     #[test]
     fn promote_version_selector_missing_release_reports_nothing_to_promote() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::promote::{PromoteSkipReason, PromoteStatus};
         // GET release-by-tag → 404: a 404 is "nothing to promote" for the repo,
         // not a failure. The only repo matched nothing => the run is skipped.
@@ -1543,6 +1545,7 @@ mod tests {
 
     #[test]
     fn promote_bails_when_the_flip_patch_fails() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // GET locate succeeds (200), PATCH fails with a non-retryable 4xx: the
         // repo ends up in `failed`, and with nothing promoted the run bails with
         // the partial-promotion error naming the failed target.
@@ -1575,6 +1578,7 @@ mod tests {
 
     #[test]
     fn promote_newest_selector_flips_the_newest_current_prerelease() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::promote::PromoteStatus;
         // Newest → GET the release list (a stable release, then a prerelease
         // of the next line). The direction filter (to_stable => wants a
@@ -1609,6 +1613,7 @@ mod tests {
 
     #[test]
     fn promote_from_run_selector_flips_the_recorded_tag() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::promote::PromoteStatus;
         use anodizer_core::publish_evidence::{GithubReleaseExtra, GithubReleaseTargetSnapshot};
         use anodizer_core::{
@@ -1769,6 +1774,7 @@ mod tests {
     /// pair sharing one tag family, and a crate inside a workspace.
     #[test]
     fn a_stable_flip_sends_the_tracks_make_latest_in_every_config_mode() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::config::MakeLatestConfig;
         let repo = tagged_repo(&["v1.0.0"]);
         for (make_latest, sent) in [
@@ -1833,6 +1839,7 @@ mod tests {
     /// or above the family's highest stable tag).
     #[test]
     fn a_shared_repository_promotes_each_family_with_its_own_newest_and_make_latest() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::config::MakeLatestConfig;
         let repo = tagged_repo(&["v0.12.0", "operator-v0.10.0"]);
         let crates = vec![
@@ -1900,6 +1907,7 @@ mod tests {
     /// crates and one `workspaces:` group behave the same.
     #[test]
     fn a_lockstep_workspace_promotes_latest_on_the_owners_family_only() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::config::MakeLatestConfig;
         for workspace in [false, true] {
             for (own, other, expected) in [
@@ -1970,6 +1978,7 @@ mod tests {
     /// not flipped by this family's target.
     #[test]
     fn a_version_of_another_family_is_not_promoted_by_this_family() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let repo = tagged_repo(&["operator-v1.0.0-rc.1"]);
         let crates = vec![
             crate_with_make_latest("cfgd", "v{{ Version }}", None),
@@ -2001,6 +2010,7 @@ mod tests {
     /// family's newest prerelease is found on the second page and flipped.
     #[test]
     fn the_newest_selector_reads_the_next_page_until_the_family_matches() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let repo = tagged_repo(&["v0.12.0", "operator-v0.100.0"]);
         let crates = vec![
             crate_with_make_latest("cfgd", "v{{ Version }}", None),
@@ -2120,6 +2130,7 @@ mod tests {
     /// the release to stabilize: nothing is flipped, and the run says why.
     #[test]
     fn the_newest_selector_leaves_a_prerelease_below_the_newest_stable_alone() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::log::{LogCapture, LogLevel};
         use anodizer_core::promote::{PromoteSkipReason, PromoteStatus};
         let repo = tagged_repo(&["v2.99.0"]);
@@ -2167,6 +2178,7 @@ mod tests {
     /// latest, wherever in the list it sits.
     #[test]
     fn the_newest_selector_promotes_a_prerelease_above_the_newest_stable() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let repo = tagged_repo(&["v2.99.0"]);
         for (mode, crates, workspace) in one_family_modes(None) {
             let (addr, captured) =
@@ -2199,6 +2211,7 @@ mod tests {
     /// whatever the track sets, so latest stays on the newer line.
     #[test]
     fn an_explicit_version_below_the_newest_stable_is_flipped_off_latest() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::config::MakeLatestConfig;
         let repo = tagged_repo(&["v2.3.0"]);
         for make_latest in [
@@ -2232,6 +2245,7 @@ mod tests {
     /// releases were not read.
     #[test]
     fn the_newest_selector_warns_when_it_stops_at_the_page_cap() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::log::LogCapture;
         let repo = tagged_repo(&["v1.0.0"]);
         let page = |n: usize| {
@@ -2287,6 +2301,7 @@ mod tests {
     /// promoted by name either.
     #[test]
     fn a_foreign_stable_release_does_not_hold_back_the_familys_prerelease() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let repo = tagged_repo(&["v2.0.0", "legacy-tool-9.0.0"]);
         for (mode, crates, workspace) in one_family_modes(None) {
             let (addr, captured) =
@@ -2333,6 +2348,7 @@ mod tests {
     /// remedy is promote's own: its dry run promotes nothing.
     #[test]
     fn a_checkout_without_the_familys_tags_is_refused_instead_of_taking_latest() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let tagless = tagged_repo(&[]);
         let not_git = tempfile::tempdir().expect("tempdir");
         let remedy = "run from a git checkout with its tags fetched (git fetch --tags) and run \
@@ -2406,6 +2422,7 @@ mod tests {
     /// names the crate).
     #[test]
     fn the_newest_selector_refuses_a_stale_prerelease_whatever_page_holds_the_newer_stable() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::log::LogCapture;
         let first_page = || {
             let mut releases = vec![release_json(1000, "v1.5.1-rc.1", true, false)];
@@ -2474,6 +2491,7 @@ mod tests {
     /// suffixed families share.
     #[test]
     fn a_suffixed_tag_template_refuses_a_stale_prerelease_and_promotes_a_newer_one() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::log::LogCapture;
         let suffixed = |crates: Vec<anodizer_core::config::CrateConfig>| {
             crates

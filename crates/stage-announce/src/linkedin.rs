@@ -471,6 +471,7 @@ mod tests {
     /// responses in connection order. Returns the outcome and the number of
     /// canned responses actually consumed.
     fn run_share(responses: Vec<String>) -> (Result<(), anyhow::Error>, u32) {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| responses);
         let log = StageLogger::new("announce", Verbosity::Quiet);
         let result = send_linkedin_to(

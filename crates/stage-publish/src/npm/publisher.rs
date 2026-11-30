@@ -985,6 +985,7 @@ mod preflight_tests {
     /// Blocker. The whoami probe is served 401; the follow-up version probe 404.
     #[test]
     fn npm_preflight_blocks_on_invalid_token() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![
             canned_http_response("401 Unauthorized", ""),
             canned_http_response("404 Not Found", ""),
@@ -1006,6 +1007,7 @@ mod preflight_tests {
     /// versions. The Warning must cite the metapackage.
     #[test]
     fn npm_preflight_optional_deps_probes_metapackage_name() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![
             canned_http_response("200 OK", r#"{"username":"me"}"#),
             canned_http_response("200 OK", r#"{"name":"meta","version":"1.0.0"}"#),
@@ -1031,6 +1033,7 @@ mod preflight_tests {
     /// probe fires and the check passes.
     #[test]
     fn npm_preflight_skip_metapackage_skips_metapackage_probe() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Only the whoami response is provisioned; a metapackage version
         // probe would hit a closed responder and show up as a Warning/probe
         // noise instead of the clean Pass asserted here.
@@ -1054,6 +1057,7 @@ mod preflight_tests {
     /// (not a Blocker): the publish would be rejected but the credential is good.
     #[test]
     fn npm_preflight_warns_on_already_published() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![
             canned_http_response("200 OK", r#"{"username":"me"}"#),
             canned_http_response("200 OK", r#"{"name":"pkg","version":"1.0.0"}"#),
@@ -1075,6 +1079,7 @@ mod preflight_tests {
     /// scope holds.
     #[test]
     fn npm_preflight_probes_the_primary_crates_own_version_in_every_config_mode() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::tag_families::{
             SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
         };
@@ -1133,6 +1138,7 @@ mod preflight_tests {
     /// lockstep runs are `demo` at `1.0.0`.
     #[test]
     fn npm_preflight_names_each_platform_package_in_its_crates_scope_in_every_config_mode() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::artifact::{Artifact, ArtifactKind};
         use anodizer_core::config::{NpmMode, StringOrBool};
         use anodizer_core::test_helpers::tag_families::{

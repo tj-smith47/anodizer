@@ -612,6 +612,7 @@ mod tests {
 
     #[test]
     fn repo_push_check_passes_when_push_true() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
         let (addr, _c) =
             spawn_oneshot_http_responder(vec![http("200 OK", r#"{"permissions":{"push":true}}"#)]);
@@ -624,6 +625,7 @@ mod tests {
 
     #[test]
     fn repo_push_check_blocks_when_push_false() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
         let (addr, _c) =
             spawn_oneshot_http_responder(vec![http("200 OK", r#"{"permissions":{"push":false}}"#)]);
@@ -636,6 +638,7 @@ mod tests {
 
     #[test]
     fn repo_push_check_resolves_base_from_env_override() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
         // The probe must route through the shared github_host::api_base resolver:
         // the env override sends it to the local responder.
@@ -656,6 +659,7 @@ mod tests {
 
     #[test]
     fn repo_push_check_prefers_configured_ghes_api_base() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
         // A GHES `github_urls.api` config must win: the release backend
         // contacts that host, so the preflight verdict is only meaningful
@@ -684,6 +688,7 @@ mod tests {
 
     #[test]
     fn repo_push_check_blocks_on_auth_denied() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
         // A 401 with no rate-limit header ⇒ the token cannot access the repo.
         let (addr, _c) = spawn_oneshot_http_responder(vec![http("401 Unauthorized", "")]);
@@ -706,6 +711,7 @@ mod tests {
 
     #[test]
     fn repo_push_check_warns_on_rate_limited_403() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
         // A GitHub secondary rate limit is a 403 carrying
         // `X-RateLimit-Remaining: 0`. It clears with time and says nothing
@@ -724,6 +730,7 @@ mod tests {
 
     #[test]
     fn repo_push_check_warns_on_inconclusive_5xx() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
         // A 5xx means the host answered without a verdict on the token
         // (RepoProbe::Inconclusive), so it warns.

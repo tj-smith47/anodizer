@@ -292,6 +292,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn send_reddit_two_step_flow_token_then_submit() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
                 method: "POST",
@@ -351,6 +352,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn send_reddit_token_fetch_failure_aborts_before_submit() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         // A 401 on the token leg must be reported and NOT fire the submit POST.
         let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -377,6 +379,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn send_reddit_submit_json_errors_are_returned() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         // Reddit returns HTTP 200 even on a logical submit rejection; a
         // non-empty `json.errors` array must be returned as an error.
         let (addr, _log) = spawn_scripted_responder(vec![

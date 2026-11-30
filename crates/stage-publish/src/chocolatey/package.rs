@@ -644,6 +644,7 @@ mod tests {
 
     #[test]
     fn push_nupkg_retries_503_then_succeeds() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::Ordering;
 
         let dir = write_dummy_nupkg();
@@ -669,6 +670,7 @@ mod tests {
     /// and in the error of a refused push.
     #[test]
     fn a_refused_push_prints_the_feed_with_its_userinfo_masked() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let dir = write_dummy_nupkg();
         let path = dir.path().join("foo.1.0.0.nupkg");
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
@@ -690,6 +692,7 @@ mod tests {
 
     #[test]
     fn push_nupkg_403_with_html_body_fast_fails() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // A 403 is an authorization decision: it must NOT retry (a push client
         // cannot satisfy a JS challenge), and the reported error must carry the
         // registry's own message. Regression for the moderation /
@@ -735,6 +738,7 @@ mod tests {
 
     #[test]
     fn push_nupkg_retries_503_with_html_body() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // 502/503/504 stay transient: the edge could not reach the backend, and
         // the identical request succeeds once it can.
         use std::sync::atomic::Ordering;
@@ -784,6 +788,7 @@ mod tests {
 
     #[test]
     fn push_nupkg_4xx_with_json_body_fast_fails() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // 401 Unauthorized with a JSON body is a real auth error — must not
         // retry. Contrast push_nupkg_retries_403_with_html_body.
         use std::sync::atomic::Ordering;
@@ -808,6 +813,7 @@ mod tests {
 
     #[test]
     fn package_feed_hash_retries_5xx_then_returns_present() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Use the user-supplied source as the query base (the
         // push.chocolatey.org → community.chocolatey.org remap only kicks
         // in when push_source contains 'push.chocolatey.org').
@@ -861,6 +867,7 @@ mod tests {
     /// guards `package_feed_hash` and the retry log lines).
     #[test]
     fn push_nupkg_redacts_bearer_in_error_body() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let dir = write_dummy_nupkg();
         let path = dir.path().join("foo.1.0.0.nupkg");
 
@@ -920,6 +927,7 @@ mod tests {
 
     #[test]
     fn a_nupkg_push_outlasts_the_api_request_limit() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::scripted_responder::{
             ScriptedRoute, spawn_scripted_responder_with_delays,
         };

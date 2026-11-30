@@ -1986,6 +1986,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_pushes_three_manifests_and_opens_pr() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, req_log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -2078,6 +2079,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_pushes_additional_locale_manifests_beside_the_default_set() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -2163,6 +2165,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_renders_custom_commit_message_into_pushed_commit() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -2201,6 +2204,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_already_exists_records_pending_validation() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let body = "{\"message\":\"Validation Failed\",\"errors\":[{\"message\":\"A pull request already exists for fork-owner:AcmeCo.widget-1.0.0.\"}]}";
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -2247,6 +2251,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_pr_http_error_records_failed_outcome() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -2277,6 +2282,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_idempotent_second_run_no_changes() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -2316,6 +2322,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_workspace_per_crate_distinct_branches_and_paths() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -2383,6 +2390,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_without_pr_config_targets_microsoft_winget_pkgs() {
         let (tools, _guard) = gh_present();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         // `submit_pr_via_gh_with_opts` resolves the upstream default
         // branch via this GET (token-less, but the request still fires)
@@ -2452,6 +2460,7 @@ mod live_pr {
     fn publish_records_the_opened_pr_url_on_the_crates_target() {
         use anodizer_core::Publisher;
         let (_tools, _guard) = gh_present();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, _req_log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "GET",
@@ -2640,6 +2649,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_honors_pull_request_base_override() {
         let (tools, _guard) = gh_present();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, _req_log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "GET",
@@ -2705,6 +2715,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_honors_path_override() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -2741,6 +2752,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_skip_upload_true_performs_no_side_effects() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, req_log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -2777,6 +2789,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_dry_run_performs_no_side_effects() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, req_log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -2825,6 +2838,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_missing_sha256_errors_before_push() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, req_log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -2880,6 +2894,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_no_windows_artifact_errors_before_push() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, req_log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -2928,6 +2943,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_update_existing_pr_via_api_is_noop_records_pending() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let body = "{\"message\":\"Validation Failed\",\"errors\":[{\"message\":\"A pull request already exists for fork-owner:AcmeCo.widget-1.0.0.\"}]}";
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -2973,6 +2989,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_residual_description_template_errors_before_push() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, req_log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -3050,6 +3067,7 @@ mod live_pr {
     #[serial(path_env)]
     fn publish_residual_url_template_errors_before_push() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bare_url, bare) = init_bare_fork();
         let (addr, req_log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -3128,6 +3146,7 @@ mod live_pr {
     fn an_unrenderable_pull_request_token_skips_the_entry_before_any_push() {
         use anodizer_core::Publisher;
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (broken_url, broken_bare) = init_bare_fork();
         let (good_url, good_bare) = init_bare_fork();
         let (addr, _req_log) = spawn_scripted_responder(vec![ScriptedRoute {

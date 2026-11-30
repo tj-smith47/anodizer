@@ -10,6 +10,7 @@ use anodizer_core::config::{CrateConfig, NightlyConfig, WorkspaceConfig};
 
 #[test]
 fn install_verify_gate_delegates_to_the_real_asset_gate() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::config::{
         GitHubUrlsConfig, HumanDuration, RetryConfig, VerifyReleaseConfig,
     };
@@ -2600,11 +2601,14 @@ fn shared_repository_checkout(tags: &[&str]) -> tempfile::TempDir {
         repo.path(),
         &["remote", "add", "origin", "https://github.com/o/r.git"],
     );
-    // The origin names a real forge so the repository is detected from it;
-    // refusing https keeps the run's tag listing of it off the network.
+    // The origin names a real forge so the repository is detected from it.
+    // A proxy at the refusing address keeps the run's tag listing of it off
+    // the network: `protocol.https.allow` would not, since the network
+    // guard's GIT_ALLOW_PROTOCOL takes precedence over it, and git's
+    // `http.proxy` takes precedence over the guard's proxy variables.
     anodizer_core::test_helpers::git_test_ok(
         repo.path(),
-        &["config", "protocol.https.allow", "never"],
+        &["config", "http.proxy", "http://127.0.0.1:1"],
     );
     repo
 }
@@ -2648,6 +2652,7 @@ fn release_requests_in_mode(
     detect: bool,
     publish_only: bool,
 ) -> Vec<(String, String, String)> {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::config::{GitHubUrlsConfig, HumanDuration, RetryConfig};
     use anodizer_core::stage::Stage;
     use anodizer_core::test_helpers::TestContextBuilder;
@@ -3161,6 +3166,7 @@ fn change_detection_starts_a_suffixed_family_at_its_release_not_its_rc_in_every_
 /// config) is what keeps them quiet.
 #[test]
 fn prepare_runs_no_custom_publisher_and_closes_no_milestone_in_every_config_mode() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::artifact::{Artifact, ArtifactKind};
     use anodizer_core::config::{
         GitLabUrlsConfig, MilestoneConfig, PublisherConfig, ReleaseConfig, ScmRepoConfig,
@@ -3938,6 +3944,7 @@ fn promote_make_latest_sent(
     repo: &std::path::Path,
     tag: &'static str,
 ) -> Vec<Option<String>> {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::config::GitHubUrlsConfig;
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder_with,

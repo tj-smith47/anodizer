@@ -14,6 +14,7 @@ fn source(url: String) -> LiveAssetSource {
 
 #[test]
 fn a_redirect_to_another_host_is_followed_without_the_credential() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (storage, storage_seen) = spawn_capturing_http_responder_with(|_| {
         vec![canned_http_response("200 OK", "abc  a.tar.gz\n").to_string()]
     });
@@ -37,6 +38,7 @@ fn a_redirect_to_another_host_is_followed_without_the_credential() {
 
 #[test]
 fn an_answer_past_the_cap_is_refused() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _) = spawn_oneshot_http_responder_with(|_| {
         let body = "a".repeat(LIVE_ASSET_CAP as usize + 1);
         vec![format!(
@@ -50,6 +52,7 @@ fn an_answer_past_the_cap_is_refused() {
 
 #[test]
 fn an_answer_that_is_not_text_or_not_found_is_an_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let mut not_text = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n".to_vec();
     not_text.extend([0xff, 0xfe]);
     let (addr, _) = spawn_oneshot_http_responder_bytes(vec![not_text]);

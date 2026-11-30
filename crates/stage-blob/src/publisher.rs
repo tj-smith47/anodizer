@@ -921,6 +921,7 @@ mod publisher_tests {
     #[test]
     #[serial_test::serial(aws_env)]
     fn blob_rollback_leaves_an_overwritten_object_in_place() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::config::{HumanDuration, RetryConfig};
         let _skip_signature =
             anodizer_core::test_helpers::env::EnvGuard::set("AWS_SKIP_SIGNATURE", "true");
@@ -1005,6 +1006,7 @@ mod publisher_tests {
     #[test]
     #[serial_test::serial(aws_env)]
     fn a_recorded_endpoint_template_is_rendered_again_for_the_delete() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::config::{HumanDuration, RetryConfig};
         const SECRET: &str = "ghp_RECORDEDendpoint0123";
         let _skip_signature =
@@ -1065,6 +1067,7 @@ mod publisher_tests {
     #[test]
     #[serial_test::serial(aws_env)]
     fn a_recorded_endpoint_whose_variable_is_unset_is_refused_and_not_sent() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         const VAR: &str = "ANODIZER_TEST_UNSET_BLOB_ENDPOINT_TOKEN";
         let _skip_signature =
             anodizer_core::test_helpers::env::EnvGuard::set("AWS_SKIP_SIGNATURE", "true");

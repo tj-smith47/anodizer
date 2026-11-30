@@ -1149,6 +1149,7 @@ fn core_fork_pr_routes() -> Vec<ScriptedRoute> {
 
 #[test]
 fn run_fork_pr_happy_path_bumps_core_formula() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(core_fork_pr_routes());
     let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
     let mut targets = Vec::new();
@@ -1222,6 +1223,7 @@ fn run_fork_pr_happy_path_bumps_core_formula() {
 
 #[test]
 fn run_git_form_bumps_tag_and_revision_not_url_and_does_not_fail() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // End-to-end git-form bump: the committed formula moves tag:/revision:
     // and leaves the `.git` url untouched — the regression of a tarball url
     // clobbering the git url must not recur, and the bump must not hard-fail.
@@ -1287,6 +1289,7 @@ fn run_git_form_bumps_tag_and_revision_not_url_and_does_not_fail() {
 
 #[test]
 fn run_locates_flat_path_when_sharded_absent_and_can_push_uses_same_repo_branch() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Personal formula repo the token can push to: no fork, a same-repo bump
     // branch, and the formula lives at the flat `Formula/<name>.rb` layout.
     let routes = vec![
@@ -1361,6 +1364,7 @@ fn run_locates_flat_path_when_sharded_absent_and_can_push_uses_same_repo_branch(
 
 #[test]
 fn run_direct_commit_to_personal_repo_when_can_push() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let routes = vec![
         ScriptedRoute {
             method: "GET",
@@ -1424,6 +1428,7 @@ fn run_direct_commit_to_personal_repo_when_can_push() {
 
 #[test]
 fn run_direct_commit_against_core_is_forced_to_fork_pr() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // `direct_commit: true` is ignored for Homebrew/homebrew-core: it never
     // accepts direct pushes, so the bump still forks + PRs.
     let (addr, log) = spawn_scripted_responder(core_fork_pr_routes());
@@ -1443,6 +1448,7 @@ fn run_direct_commit_against_core_is_forced_to_fork_pr() {
 
 #[test]
 fn run_skips_when_open_pr_already_exists() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let mut routes = core_fork_pr_routes();
     // The find-open-PR probe returns a live PR from an earlier run.
     routes[3].response = leak_resp("200 OK", "[{\"number\":7}]");
@@ -1462,6 +1468,7 @@ fn run_skips_when_open_pr_already_exists() {
 
 #[test]
 fn run_records_snapshot_when_create_pr_returns_already_exists() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A concurrent run opened the PR between the idempotency probe (empty) and
     // this create → 422 already-exists. The target MUST still be recorded so
     // rollback can find+close the PR by head+branch.
@@ -1495,6 +1502,7 @@ fn run_records_snapshot_when_create_pr_returns_already_exists() {
 
 #[test]
 fn run_skips_repo_get_when_base_branch_explicit_on_core_path() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // With an explicit base branch, a Homebrew/homebrew-core bump never
     // needs GET /repos (default_branch derived, can_push never consulted on the
     // fork path). Routes omit it entirely — a lazy fetch means it is not called.
@@ -1522,6 +1530,7 @@ fn run_skips_repo_get_when_base_branch_explicit_on_core_path() {
 
 #[test]
 fn run_skips_when_formula_already_current() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The formula's url already points at the new release.
     let current = archive_formula().replace(OLD_URL, NEW_URL);
     let routes = vec![
@@ -1554,6 +1563,7 @@ fn run_skips_when_formula_already_current() {
 
 #[test]
 fn run_hard_errors_when_formula_not_found() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Both sharded and flat probes 404 (unregistered).
     let routes = vec![ScriptedRoute {
         method: "GET",
@@ -1572,6 +1582,7 @@ fn run_hard_errors_when_formula_not_found() {
 
 #[test]
 fn run_dry_run_opens_no_pr() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(core_fork_pr_routes());
     let mut ctx = TestContextBuilder::new()
         .project_name("demo")
@@ -1607,6 +1618,7 @@ fn run_hard_errors_when_token_missing() {
 
 #[test]
 fn run_builds_evidence_with_pr_ref_and_snapshot() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(core_fork_pr_routes());
     let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
     let evidence = HomebrewCorePublisher::new().run(&mut ctx).expect("run");
@@ -1632,6 +1644,7 @@ fn run_builds_evidence_with_pr_ref_and_snapshot() {
 
 #[test]
 fn rollback_decodes_evidence_and_closes_the_pr() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let routes = vec![
         ScriptedRoute {
             method: "GET",
@@ -1746,6 +1759,7 @@ fn run_hbc_rollback(
     token: Option<(&str, &str)>,
     expect: Expect,
 ) -> (anodizer_core::log::LogCapture, Vec<RequestLog>) {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, req_log) = spawn_scripted_responder(routes);
     let mut builder = TestContextBuilder::new()
         .project_name("demo")
@@ -2294,6 +2308,7 @@ fn preflight_ctx(
 
 #[test]
 fn preflight_passes_when_token_present_and_formula_exists() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let routes = vec![
         ScriptedRoute {
             method: "GET",
@@ -2320,6 +2335,7 @@ fn preflight_passes_when_token_present_and_formula_exists() {
 
 #[test]
 fn preflight_warns_when_formula_not_found() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let routes = vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/repos/Homebrew/homebrew-core",
@@ -2339,6 +2355,7 @@ fn preflight_warns_when_formula_not_found() {
 
 #[test]
 fn preflight_warns_when_version_already_current() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let current = archive_formula().replace(OLD_URL, NEW_URL);
     let routes = vec![
         ScriptedRoute {
@@ -2370,6 +2387,7 @@ fn preflight_warns_when_version_already_current() {
 /// the responder.
 #[test]
 fn preflight_warns_when_no_token_resolvable() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let routes = vec![
         ScriptedRoute {
             method: "GET",
@@ -2410,6 +2428,7 @@ fn preflight_warns_when_no_token_resolvable() {
 /// token cannot read is a warning naming the pull request.
 #[test]
 fn preflight_probes_the_pull_request_token_the_publish_opens_with() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let cfg = || {
         let mut cfg = pinned_cfg();
         cfg.repository = Some(RepositoryConfig {
@@ -2494,6 +2513,7 @@ fn preflight_probes_the_pull_request_token_the_publish_opens_with() {
 /// transient API blip doesn't block the release.
 #[test]
 fn preflight_warns_when_default_branch_query_fails() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let routes = vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/repos/Homebrew/homebrew-core",
@@ -2518,6 +2538,7 @@ fn preflight_warns_when_default_branch_query_fails() {
 /// probe` Warning — distinct from a clean Ok(None) not-found.
 #[test]
 fn preflight_warns_when_formula_probe_errors() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let routes = vec![
         ScriptedRoute {
             method: "GET",
@@ -2661,6 +2682,7 @@ fn put_committed_body(put: &RequestLog) -> serde_json::Value {
 
 #[test]
 fn run_commit_author_sets_author_and_committer_in_put() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(core_fork_pr_routes());
     let mut cfg = pinned_cfg();
     cfg.commit_author = Some(CommitAuthorConfig {
@@ -2693,6 +2715,7 @@ fn run_commit_author_sets_author_and_committer_in_put() {
 
 #[test]
 fn run_use_github_app_token_omits_author_and_committer() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // `use_github_app_token: true` → the contents commit carries no author /
     // committer, so GitHub attributes it to the App-token account (the DCO/CLA
     // identity for homebrew-core).
@@ -2754,6 +2777,7 @@ fn personal_direct_routes() -> Vec<ScriptedRoute> {
 
 #[test]
 fn run_pull_request_enabled_false_is_direct_commit_on_non_core() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // `repository.pull_request.enabled: false` is the peer-idiom spelling of
     // `direct_commit: true` — a pushable non-core repo commits straight to the
     // base branch and opens no PR.
@@ -2795,6 +2819,7 @@ fn run_pull_request_enabled_false_is_direct_commit_on_non_core() {
 
 #[test]
 fn run_pull_request_enabled_false_still_forks_pr_for_core() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The always-fork-and-PR rule for Homebrew/homebrew-core overrides the
     // direct-commit request that pull_request.enabled=false would otherwise be.
     let (addr, log) = spawn_scripted_responder(core_fork_pr_routes());
@@ -2824,6 +2849,7 @@ fn run_pull_request_enabled_false_still_forks_pr_for_core() {
 
 #[test]
 fn run_opens_the_pull_request_with_the_pull_request_token() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The fork token pushes the bump; the pull request against the upstream
     // repository opens with `pull_request.token` when one is set.
     let (addr, log) = spawn_scripted_responder(core_fork_pr_routes());
@@ -2863,6 +2889,7 @@ fn run_opens_the_pull_request_with_the_pull_request_token() {
 
 #[test]
 fn run_update_existing_pr_refreshes_branch_in_place() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let mut routes = core_fork_pr_routes();
     // An open bump PR from an earlier run.
     routes[3].response = leak_resp(
@@ -2909,6 +2936,7 @@ fn run_update_existing_pr_refreshes_branch_in_place() {
 
 #[test]
 fn run_default_leaves_open_pr_untouched() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Without update_existing_pr, an already-open bump PR is left alone (the
     // warning-on-skip default).
     let mut routes = core_fork_pr_routes();
@@ -2932,6 +2960,7 @@ fn run_default_leaves_open_pr_untouched() {
 
 #[test]
 fn run_per_crate_mode_threads_commit_author_and_updates_existing_pr() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // `ids: [cli]` scopes the bump to the cli crate: the formula name is
     // `cli`, the commit carries the configured author, and an open PR for the
     // scoped branch is refreshed in place with no duplicate opened.
@@ -3060,6 +3089,7 @@ fn reconcile_absent_under_dry_run() {
 /// skip is recorded, and the entry after it still bumps its formula.
 #[test]
 fn an_unrenderable_pull_request_token_skips_the_entry_before_any_push() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(core_fork_pr_routes());
     let mut broken = pinned_cfg();
     broken.id = Some("alpha".into());
@@ -3168,6 +3198,7 @@ fn a_homebrew_core_entry_renders_under_its_crates_version_in_every_config_mode()
 /// entry bumps, rendered under that crate's own tag.
 #[test]
 fn preflight_compares_the_formula_with_its_crates_own_release_in_every_config_mode() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::context::ContextOptions;
     use anodizer_core::test_helpers::tag_families::{
         SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,

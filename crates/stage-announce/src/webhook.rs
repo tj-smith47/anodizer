@@ -218,6 +218,7 @@ mod tests {
 
     #[test]
     fn happy_path_default_content_type_when_empty() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, captured) =
             spawn_request_capturing_responder("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
         let url = format!("http://{addr}/hook");
@@ -245,6 +246,7 @@ mod tests {
 
     #[test]
     fn explicit_content_type_overrides_default() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, captured) =
             spawn_request_capturing_responder("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
         let url = format!("http://{addr}/hook");
@@ -271,6 +273,7 @@ mod tests {
 
     #[test]
     fn user_supplied_headers_sent_in_alpha_order() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, captured) =
             spawn_request_capturing_responder("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
         let url = format!("http://{addr}/hook");
@@ -299,6 +302,7 @@ mod tests {
     /// carries exactly one such header, with the user's value.
     #[test]
     fn a_user_content_type_header_replaces_the_default_instead_of_joining_it() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, captured) =
             spawn_request_capturing_responder("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
         let url = format!("http://{addr}/hook");
@@ -336,6 +340,7 @@ mod tests {
 
     #[test]
     fn unexpected_status_includes_body_in_error() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 418 I'm a teapot\r\nContent-Length: 11\r\n\r\nbrew coffee",
         ]);
@@ -358,6 +363,7 @@ mod tests {
 
     #[test]
     fn retries_5xx_then_succeeds() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, counter) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
             "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
@@ -381,6 +387,7 @@ mod tests {
     /// asked for, not the policy's 30s backoff step.
     #[test]
     fn a_429_with_retry_after_on_the_webhook_sleeps_the_asked_wait() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, counter) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n",
             "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
@@ -413,6 +420,7 @@ mod tests {
 
     #[test]
     fn custom_expected_status_204_accepts_204() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
         ]);

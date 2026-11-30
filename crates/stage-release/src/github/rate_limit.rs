@@ -300,6 +300,7 @@ mod sigterm_tests {
     /// task panics and the timeout fires.
     #[tokio::test]
     async fn transport_failure_silently_degrades() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
 
         // Build a reqwest client whose DNS resolution maps
@@ -309,6 +310,9 @@ mod sigterm_tests {
         // connect that fails immediately.
         let client = reqwest::Client::builder()
             .resolve("api.github.com", addr)
+            // A proxy from the environment would be handed the real host
+            // and skip the override above.
+            .no_proxy()
             .build()
             .expect("reqwest client builds");
 
@@ -374,6 +378,7 @@ mod http_tests {
     /// the test injects a client built the same way with 200 ms.
     #[tokio::test]
     async fn a_rate_limit_check_the_server_never_answers_ends_at_the_limit() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::http::{UPLOAD_POLICY, request_limit};
         assert_eq!(
             rate_limit_client().expect("client").request_limit(),
@@ -404,6 +409,7 @@ mod http_tests {
     /// host's quota and never github.com's.
     #[tokio::test]
     async fn the_rate_limit_is_read_from_the_configured_enterprise_api() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::responder::spawn_request_capturing_responder;
         let body = r#"{"resources":{"core":{"remaining":5000,"reset":9999999999,"limit":5000}}}"#;
         let (addr, captured) = spawn_request_capturing_responder(canned_json_200(body));
@@ -434,6 +440,7 @@ mod http_tests {
     /// bounded `timeout` here fires fast instead.
     #[tokio::test]
     async fn remaining_above_threshold_returns_without_sleep() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body = r#"{"resources":{"core":{"remaining":5000,"reset":9999999999,"limit":5000}}}"#;
         let (addr, calls) = spawn_oneshot_https_responder(vec![canned_json_200(body)]);
         let env = env_with_base(&format!("https://{addr}"));
@@ -462,6 +469,7 @@ mod http_tests {
     /// error-page body would fail the bounded timeout.
     #[tokio::test]
     async fn non_success_status_silently_degrades() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n";
         let (addr, calls) = spawn_oneshot_https_responder(vec![resp]);
         let env = env_with_base(&format!("https://{addr}"));
@@ -479,6 +487,7 @@ mod http_tests {
     /// would inflate the call count above 1.
     #[tokio::test]
     async fn server_error_status_silently_degrades() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
         let (addr, calls) = spawn_oneshot_https_responder(vec![resp]);
         let env = env_with_base(&format!("https://{addr}"));
@@ -498,6 +507,7 @@ mod http_tests {
     /// at the first token.
     #[tokio::test]
     async fn malformed_json_body_silently_degrades() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body = "{";
         let raw = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
@@ -525,6 +535,7 @@ mod http_tests {
     /// on a schema drift.
     #[tokio::test]
     async fn missing_pointer_fields_skip_sleep() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body = r#"{"resources":{"other":{"remaining":1}}}"#;
         let (addr, calls) = spawn_oneshot_https_responder(vec![canned_json_200(body)]);
         let env = env_with_base(&format!("https://{addr}"));
@@ -551,6 +562,7 @@ mod http_tests {
     /// headroom for CI scheduler jitter.
     #[tokio::test]
     async fn e2e_sleeps_briefly_when_reset_is_one_second_away() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock is post-epoch")
@@ -679,6 +691,7 @@ mod sleep_injection_tests {
     /// assertable without wall-clock delay.
     #[tokio::test]
     async fn sleep_until_future_reset_records_correct_duration() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock is post-epoch")
@@ -716,6 +729,7 @@ mod sleep_injection_tests {
     /// HTTP + sleep-injection path.
     #[tokio::test]
     async fn past_reset_records_five_second_minimum() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock is post-epoch")
@@ -749,6 +763,7 @@ mod sleep_injection_tests {
     /// recorder must remain empty.
     #[tokio::test]
     async fn no_sleep_when_remaining_above_threshold() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body = r#"{"resources":{"core":{"remaining":5000,"reset":9999999999,"limit":5000}}}"#;
         let (addr, _calls) = spawn_oneshot_https_responder(vec![canned_json_200(body)]);
         let env = env_with_base(&format!("https://{addr}"));

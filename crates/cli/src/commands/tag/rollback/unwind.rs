@@ -772,6 +772,7 @@ mod tests {
     /// separately; a delete the forge refuses keeps the tags.
     #[test]
     fn a_forge_release_the_run_recorded_is_deleted_by_the_unwind_in_every_config_mode() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::config::{
             ForceTokenKind, GitLabUrlsConfig, GiteaUrlsConfig, ReleaseConfig, ScmRepoConfig,
         };

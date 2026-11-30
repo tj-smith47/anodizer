@@ -852,6 +852,7 @@ mod tests {
 
     #[tokio::test]
     async fn transient_401_then_success_retries_and_succeeds() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Attempt 1: GET release OK, POST upload -> 401 (the v0.9.0
         // incident's flake). Attempt 2: GET release OK, POST -> 201.
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -880,6 +881,7 @@ mod tests {
 
     #[tokio::test]
     async fn partial_asset_422_deletes_then_reuploads() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Attempt 1 leaves a partial server-side (401 flake mid-upload);
         // attempt 2's POST is rejected 422 already_exists by the partial.
         // Recovery must: probe (list -> state "starter"), delete (list +
@@ -934,6 +936,7 @@ mod tests {
     /// meets the 422, deletes the stale asset and re-uploads to 201.
     #[tokio::test]
     async fn a_differing_asset_is_replaced_inside_the_attempt_that_met_it() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = write_artifact(tmp.path(), "app.tar.gz", b"new-content");
         let stale_list = |addr| {
@@ -986,6 +989,7 @@ mod tests {
     /// with the scope hint and no attempt is spent re-asking.
     #[tokio::test]
     async fn a_fatal_re_upload_fails_at_once_instead_of_retrying() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = write_artifact(tmp.path(), "app.tar.gz", b"new-content");
         let stale_list = |addr| {
@@ -1029,6 +1033,7 @@ mod tests {
     /// tag, so the upload fails instead of continuing past it.
     #[tokio::test]
     async fn a_failed_delete_of_a_differing_asset_fails_the_upload() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = write_artifact(tmp.path(), "app.tar.gz", b"new-content");
         let stale_list = |addr| {
@@ -1067,6 +1072,7 @@ mod tests {
     /// the asset again, deletes it and uploads.
     #[tokio::test]
     async fn a_reappeared_asset_is_deleted_again_on_the_next_attempt() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = write_artifact(tmp.path(), "app.tar.gz", b"new-content");
         let stale_list = |addr| {
@@ -1114,6 +1120,7 @@ mod tests {
     /// `already_exists` would read as if none had.
     #[tokio::test]
     async fn an_asset_that_keeps_reappearing_fails_naming_the_reappearance() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = write_artifact(tmp.path(), "app.tar.gz", b"new-content");
         let stale_list = |addr| {
@@ -1174,6 +1181,7 @@ mod tests {
     /// differing published asset is the end of the upload, with one POST made.
     #[tokio::test]
     async fn no_replace_makes_one_post_and_deletes_nothing() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = write_artifact(tmp.path(), "app.tar.gz", b"different-content");
         let (addr, calls) = spawn_oneshot_http_responder_with(|addr| {
@@ -1203,6 +1211,7 @@ mod tests {
 
     #[tokio::test]
     async fn identical_published_asset_422_reports_skipped_identical() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // A byte-identical published asset (size matches local) is the
         // idempotent-skip arm: no delete, no re-upload, and the outcome must
         // say "skipped", not "uploaded" — the drain logs it verbatim.
@@ -1235,6 +1244,7 @@ mod tests {
 
     #[tokio::test]
     async fn fatal_403_names_contents_write_remediation() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // A 403 with no rate-limit signal is an authorization denial: the
         // error must tell the operator which scope to check, on which repo.
         let body_403 = r#"{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest"}"#;
@@ -1265,6 +1275,7 @@ mod tests {
 
     #[tokio::test]
     async fn fatal_307_names_the_moved_repository_and_does_not_retry() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // A renamed or transferred repository answers the upload POST with a
         // 307 carrying no Location and no body. The error must name the
         // repository and the remedy, and the redirect must not be retried.
@@ -1298,6 +1309,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_307_with_a_location_is_not_followed_and_names_the_moved_repository() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // The client's redirect policy does not clone a non-empty request
         // body, so a 307 is handed back unfollowed; one that carries a
         // Location reaches the same arm as one that does not, and is not
@@ -1334,6 +1346,7 @@ mod tests {
 
     #[tokio::test]
     async fn published_asset_422_still_bails_when_replace_forbidden() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // A fully-uploaded asset with different bytes and
         // `replace_existing_artifacts: false` must keep failing fast —
         // the partial-asset recovery must NOT erode the immutable-assets
@@ -1380,6 +1393,7 @@ mod tests {
     /// proves the backoff fires without paying the real 60 s fallback.
     #[tokio::test]
     async fn secondary_rate_limit_exhaustion_returns_actionable_error() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body_403 = r#"{"message":"You have exceeded a secondary rate limit and have been temporarily blocked from content creation. Please retry your request again later.","documentation_url":"https://docs.github.com/rest/overview/resources-in-the-rest-api#secondary-rate-limits"}"#;
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = write_artifact(tmp.path(), "app.tar.gz", b"bytes");
@@ -1421,6 +1435,7 @@ mod tests {
 
     #[tokio::test]
     async fn permanent_404_fails_after_bounded_attempts() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // A genuinely missing release (404 on every GET) must exhaust the
         // bounded attempts and fail, without spinning forever or succeeding.
         // `test_retry_policy` resolves max_attempts=5 (> the minimum of 3),

@@ -1379,6 +1379,7 @@ fn no_headers() -> HashMap<String, String> {
 /// the body.
 #[test]
 fn upload_put_sends_file_body_to_target() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "PUT",
         path_pattern: "/repo/myapp.tar.gz",
@@ -1426,6 +1427,7 @@ fn upload_put_sends_file_body_to_target() {
 /// configured method actually selects `client.post`.
 #[test]
 fn upload_post_uses_post_verb() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
         path_pattern: "/repo/app.bin",
@@ -1467,6 +1469,7 @@ fn upload_post_uses_post_verb() {
 /// succeeds — exactly two requests reach the wire.
 #[test]
 fn upload_retries_5xx_then_succeeds() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log_recorder) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "PUT",
@@ -1516,6 +1519,7 @@ fn upload_retries_5xx_then_succeeds() {
 /// requests equals `max_attempts`.
 #[test]
 fn upload_5xx_exhausts_retries_and_errors() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "PUT",
         path_pattern: "/repo/e.tar.gz",
@@ -1560,6 +1564,7 @@ fn upload_5xx_exhausts_retries_and_errors() {
 /// decoded Artifactory error envelope reaches the error message.
 #[test]
 fn upload_4xx_fast_fails_without_retry() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"errors":[{"status":403,"message":"forbidden path"}]}"#;
     let resp: &'static str = Box::leak(
         format!(
@@ -1620,6 +1625,7 @@ fn upload_4xx_fast_fails_without_retry() {
 /// request is ever sent.
 #[test]
 fn upload_rejects_unsupported_method() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "PUT",
         path_pattern: "/repo/x.tar.gz",
@@ -1667,6 +1673,7 @@ fn upload_rejects_unsupported_method() {
 // and HTTP status code ride at verbose.
 #[test]
 fn upload_routes_url_echo_to_verbose_keeps_concise_result_at_default() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::LogLevel;
 
     let (addr, _rec) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -1742,6 +1749,7 @@ fn upload_routes_url_echo_to_verbose_keeps_concise_result_at_default() {
 // verbose-only.
 #[test]
 fn upload_skip_keeps_concise_result_url_at_verbose() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::LogLevel;
 
     let (_dir, art) = file_artifact(b"already-there", "dup.tar.gz");
@@ -1905,6 +1913,7 @@ fn upload_directory_path_bails() {
 /// the wire.
 #[test]
 fn upload_bad_custom_header_template_fails_fast() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "PUT",
         path_pattern: "/repo/h.tar.gz",
@@ -1958,6 +1967,7 @@ fn upload_bad_custom_header_template_fails_fast() {
 /// upload in one flow. Credentials come from config (so no env race).
 #[test]
 fn publish_live_uploads_artifact_to_responder() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log_recorder) = spawn_scripted_responder(vec![
         // Idempotency probe: path is empty (404) → upload proceeds.
         ScriptedRoute {
@@ -2072,6 +2082,7 @@ fn live_publish_ctx(addr: SocketAddr, overwrite: Option<bool>) -> (Context, Stri
 /// skipped entirely, and the run is a no-op upload.
 #[test]
 fn publish_skips_when_identical_artifact_already_present() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Bind first so the responder can echo back the right checksum header.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2114,6 +2125,7 @@ fn publish_skips_when_identical_artifact_already_present() {
 /// probe for the caller and a drift check is not read from an anonymous 404.
 #[test]
 fn the_presence_probe_sends_the_same_credentials_and_headers_as_the_upload() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log_recorder) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "HEAD",
@@ -2155,6 +2167,7 @@ fn the_presence_probe_sends_the_same_credentials_and_headers_as_the_upload() {
 /// overwrite, when `overwrite` is unset.
 #[test]
 fn publish_bails_on_content_drift_without_overwrite() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "HEAD",
         path_pattern: "/repo/idem-app.tar.gz",
@@ -2175,6 +2188,7 @@ fn publish_bails_on_content_drift_without_overwrite() {
 /// restoring blind-overwrite for repos that allow it.
 #[test]
 fn publish_overwrite_true_skips_probe_and_puts() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "PUT",
         path_pattern: "/repo/idem-app.tar.gz",
@@ -2196,6 +2210,7 @@ fn publish_overwrite_true_skips_probe_and_puts() {
 /// any HTTP request (the "no matching artifacts" branch).
 #[test]
 fn publish_live_no_artifacts_makes_no_request() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "PUT",
         path_pattern: "/repo/whatever",
@@ -2599,6 +2614,7 @@ fn a_custom_header_is_rendered_as_a_credential() {
 
 #[test]
 fn an_artifact_upload_outlasts_the_api_request_limit() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder_with_delays;
     let (addr, log_recorder) = spawn_scripted_responder_with_delays(vec![(
         ScriptedRoute {

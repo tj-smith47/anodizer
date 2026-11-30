@@ -400,6 +400,7 @@ fn enabled_template_error_aborts_before_any_send() {
 
 #[test]
 fn dispatch_collects_send_error_with_provider_prefix() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Point slack at a 500 responder: the send fails, and the error must
     // be collected (not propagated) and prefixed with the provider name.
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -435,6 +436,7 @@ fn dispatch_collects_send_error_with_provider_prefix() {
 
 #[test]
 fn dispatch_skips_already_sent_on_rerun() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // First run posts to slack; the marker records it. A second run with
     // the SAME dist/version (simulating a re-run) must skip the post — the
     // responder sees exactly one request.
@@ -495,6 +497,7 @@ fn dispatch_skips_already_sent_on_rerun() {
 
 #[test]
 fn dispatch_failed_send_is_not_marked_sent() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A failed send must NOT be recorded — a subsequent re-run must retry
     // it (a dropped announcement is worse than a duplicate).
     let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -551,6 +554,7 @@ fn enabled_announcers_propagate_enabled_template_error() {
 
 #[test]
 fn dispatch_all_collects_errors_from_two_failing_providers() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Slack (500) and Teams (500) both fail; discord is disabled and
     // must not appear. The dispatch loop continues past the first
     // failure and collects both, in registry order (discord before
@@ -610,6 +614,7 @@ fn dispatch_all_collects_errors_from_two_failing_providers() {
 /// slack JSON envelope with channel/username overrides wired in.
 #[test]
 fn slack_send_posts_rendered_message_and_channel() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ok_route("/services/T000")]);
     let announce = AnnounceConfig {
         slack: Some(SlackAnnounce {
@@ -636,6 +641,7 @@ fn slack_send_posts_rendered_message_and_channel() {
 /// absent.
 #[test]
 fn slack_send_uses_slack_webhook_env_fallback() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ok_route("/env-hook")]);
     let announce = AnnounceConfig {
         slack: Some(SlackAnnounce {
@@ -656,6 +662,7 @@ fn slack_send_uses_slack_webhook_env_fallback() {
 /// an embed envelope (not a plain `content` field).
 #[test]
 fn discord_send_posts_embed_with_default_author() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ok_route("/hook")]);
     let announce = AnnounceConfig {
         discord: Some(DiscordAnnounce {
@@ -682,6 +689,7 @@ fn discord_send_posts_embed_with_default_author() {
 /// the id/token path segments.
 #[test]
 fn discord_send_builds_url_from_id_token_env() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
         path_pattern: "/webhooks/wid/wtok",
@@ -735,6 +743,7 @@ fn discord_send_rejects_invalid_color() {
 /// the adaptive-card envelope carrying the message text.
 #[test]
 fn teams_send_posts_card_with_message() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ok_route("/teams")]);
     let announce = AnnounceConfig {
         teams: Some(TeamsAnnounce {
@@ -761,6 +770,7 @@ fn teams_send_posts_card_with_message() {
 /// and POSTs it in the payload.
 #[test]
 fn mattermost_send_renders_channel_template() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ok_route("/mm")]);
     let announce = AnnounceConfig {
         mattermost: Some(MattermostAnnounce {
@@ -791,6 +801,7 @@ fn mattermost_send_renders_channel_template() {
 /// directly; the header render path runs without panicking.
 #[test]
 fn webhook_send_renders_headers_and_posts_message_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ok_route("/wh")]);
     let mut headers = HashMap::new();
     headers.insert("X-Release-Tag".to_string(), "tag-{{ Tag }}".to_string());
@@ -818,6 +829,7 @@ fn webhook_send_renders_headers_and_posts_message_body() {
 /// response that would normally be unexpected is accepted.
 #[test]
 fn webhook_send_accepts_configured_expected_status() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
         path_pattern: "/wh",
@@ -869,6 +881,7 @@ fn webhook_send_rejects_bad_scheme() {
 /// and a category id wired in.
 #[test]
 fn discourse_send_posts_to_posts_json() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ok_route("/posts.json")]);
     let announce = AnnounceConfig {
         discourse: Some(DiscourseAnnounce {
@@ -1327,6 +1340,7 @@ fn discourse_send_missing_category_id_warn_and_skips() {
 /// default-title branch.
 #[test]
 fn discourse_send_uses_default_title() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ok_route("/posts.json")]);
     let announce = AnnounceConfig {
         discourse: Some(DiscourseAnnounce {
@@ -1380,6 +1394,7 @@ fn webhook_send_missing_endpoint_warn_and_skips() {
 /// JSON referencing the release tag.
 #[test]
 fn webhook_send_uses_default_json_envelope_message() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ok_route("/wh")]);
     let announce = AnnounceConfig {
         webhook: Some(WebhookConfig {
@@ -1461,6 +1476,7 @@ fn telegram_send_missing_bot_token_warn_and_skips() {
 /// rendered card to it.
 #[test]
 fn teams_send_uses_teams_webhook_env_fallback() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ok_route("/teams-env")]);
     let announce = AnnounceConfig {
         teams: Some(TeamsAnnounce {
@@ -1524,6 +1540,7 @@ fn mattermost_send_missing_webhook_warn_and_skips() {
 /// attachment payload when the config sets no color.
 #[test]
 fn mattermost_send_emits_default_color() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ok_route("/mm")]);
     let announce = AnnounceConfig {
         mattermost: Some(MattermostAnnounce {
@@ -1637,6 +1654,7 @@ fn mastodon_send_empty_server_warn_and_skips() {
 /// when all three OAuth credentials are present (full dispatch path).
 #[test]
 fn mastodon_send_posts_status_to_server() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ok_route("/api/v1/statuses")]);
     let announce = AnnounceConfig {
         mastodon: Some(MastodonAnnounce {
@@ -1716,6 +1734,7 @@ fn bluesky_send_missing_password_bails() {
 /// the rendered post text.
 #[test]
 fn bluesky_send_posts_session_then_record_to_pds() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "POST",
@@ -2228,6 +2247,7 @@ fn render_only_email_reports_broken_subject() {
 /// an error naming the field without the template's text.
 #[test]
 fn webhook_endpoint_url_and_headers_are_rendered_as_credentials() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let run = |endpoint_url: &str, token: &str| {
         let (addr, req_log) = spawn_scripted_responder(vec![ok_route("/hook")]);
         let announce = AnnounceConfig {

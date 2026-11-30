@@ -449,6 +449,7 @@ mod tests {
 
     #[tokio::test]
     async fn retry_after_header_is_captured_through_the_layer_stack() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // A 403 secondary-RL response carrying `Retry-After: 90`. octocrab's
         // error mapping discards the header when it builds the typed error, so
         // the only way `capture` ends up non-zero is the `RetryAfterLayer`
@@ -501,6 +502,7 @@ mod tests {
     /// the retry classifier reads, and a 204 is `Ok`.
     #[tokio::test]
     async fn delete_checked_reads_the_status_the_typed_helpers_ignore() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let forbidden = r#"{"message":"Resource not accessible by integration"}"#;
         let resp_403 = Box::leak(
             format!(

@@ -145,6 +145,7 @@ fn webhook_already_submitted_classifier() {
 /// HTTP 200 → success.
 #[test]
 fn webhook_submit_succeeds_on_200() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     let body =
         "PR \"https://github.com/kubernetes-sigs/krew-index/pull/42\" submitted successfully";
@@ -168,6 +169,7 @@ fn webhook_submit_succeeds_on_200() {
 /// idempotent no-op success.
 #[test]
 fn webhook_submit_idempotent_on_already_exists() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     let body = "opening pr: A pull request already exists for acme:mytool-v1.0.0";
     let (addr, _calls) = spawn_oneshot_http_responder(vec![Box::leak(
@@ -192,6 +194,7 @@ fn webhook_submit_idempotent_on_already_exists() {
 /// reports a loud error — krew must never silently skip.
 #[test]
 fn webhook_submit_errors_on_genuine_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     let body = "opening pr: failed when validating plugin spec";
     let (addr, _calls) = spawn_oneshot_http_responder(vec![Box::leak(
@@ -1834,6 +1837,7 @@ fn crate_has_krew_artifacts_reflects_artifact_presence() {
 #[serial(path_env)]
 fn publish_to_krew_pr_direct_pushes_branch_and_opens_pr() {
     let (_tools, _guard) = gh_absent();
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (bare_url, bare) = init_bare_fork();
     let pr_url = "https://github.com/fork-owner/krew-index/pull/21";
     let body = format!("{{\"html_url\":\"{pr_url}\"}}");
@@ -1922,6 +1926,7 @@ fn publish_to_krew_pr_direct_pushes_branch_and_opens_pr() {
 #[serial(path_env)]
 fn publish_to_krew_pr_direct_already_exists_records_pending() {
     let (_tools, _guard) = gh_absent();
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (bare_url, bare) = init_bare_fork();
     let body = "{\"message\":\"Validation Failed\",\"errors\":[{\"message\":\"A pull request already exists for fork-owner:kubectl-widget-v1.0.0.\"}]}";
     let (addr, _req_log) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -1972,6 +1977,7 @@ fn publish_to_krew_pr_direct_already_exists_records_pending() {
 #[serial(path_env)]
 fn publish_to_krew_pr_direct_idempotent_no_changes() {
     let (_tools, _guard) = gh_absent();
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (bare_url, bare) = init_bare_fork();
     // First publish pushes the branch.
     let (addr, _l1) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -2021,6 +2027,7 @@ fn publish_to_krew_pr_direct_idempotent_no_changes() {
 #[serial(path_env)]
 fn publish_to_krew_pr_direct_workspace_per_crate_distinct_branches() {
     let (_tools, _guard) = gh_absent();
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (bare_url, bare) = init_bare_fork();
     let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
@@ -2085,6 +2092,7 @@ fn publish_to_krew_pr_direct_workspace_per_crate_distinct_branches() {
 #[serial(path_env)]
 fn publish_to_krew_pr_direct_applies_url_template() {
     let (_tools, _guard) = gh_absent();
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (bare_url, bare) = init_bare_fork();
     let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
@@ -2245,6 +2253,7 @@ fn render_manifest_homepage_explicit_override_is_rendered() {
 /// responder carrying the plugin coordinates.
 #[test]
 fn publish_to_krew_bot_webhook_posts_release_request() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (bare_url, bare) = init_bare_fork();
     let resp_body =
         "PR \"https://github.com/kubernetes-sigs/krew-index/pull/7\" submitted successfully";
@@ -2347,6 +2356,7 @@ fn publish_to_krew_bot_webhook_without_release_github_bails() {
 /// error — krew must never silently skip a one-way publish.
 #[test]
 fn publish_to_krew_bot_webhook_genuine_failure_bails() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (bare_url, bare) = init_bare_fork();
     let body = "opening pr: failed when validating plugin spec";
     let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -2512,6 +2522,7 @@ fn publish_to_krew_falsy_if_short_circuits_before_repo_check() {
 fn krew_publisher_run_records_rollback_target_after_push() {
     use anodizer_core::Publisher;
     let (_tools, _guard) = gh_absent();
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (bare_url, bare) = init_bare_fork();
     let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
@@ -2572,6 +2583,7 @@ fn krew_publisher_run_records_rollback_target_after_push() {
 #[serial(path_env)]
 fn publish_residual_description_template_errors_before_push() {
     let (_tools, _guard) = gh_absent();
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (bare_url, bare) = init_bare_fork();
     let (addr, req_log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
@@ -2685,6 +2697,7 @@ fn run_ctx(crates: Vec<CrateConfig>) -> (Context, tempfile::TempDir) {
 fn an_unrenderable_pull_request_token_skips_the_entry_before_any_push() {
     use anodizer_core::Publisher;
     let (_tools, _guard) = gh_absent();
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (broken_url, broken_bare) = init_bare_fork();
     let (good_url, good_bare) = init_bare_fork();
     let (addr, _req_log) = spawn_scripted_responder(vec![ScriptedRoute {

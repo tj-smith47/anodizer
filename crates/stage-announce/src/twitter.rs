@@ -328,6 +328,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn send_twitter_happy_path_posts_text_with_oauth_header() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/2/tweets",
@@ -372,6 +373,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn send_twitter_non_2xx_maps_to_error_with_status_and_body() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/2/tweets",

@@ -210,6 +210,7 @@ fn render_ctx() -> Context {
 
 #[test]
 fn test_resolve_full_description_from_file() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let readme = dir.path().join("README.md");
     std::fs::write(&readme, "# My App\nDescription here").expect("write");
@@ -235,6 +236,7 @@ fn test_resolve_full_description_from_file() {
 
 #[test]
 fn test_resolve_full_description_missing_file() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let client = reqwest::blocking::Client::new();
     let desc = DockerHubFullDescription {
         from_file: Some(DockerHubFromFile {
@@ -257,6 +259,7 @@ fn test_resolve_full_description_missing_file() {
 
 #[test]
 fn test_resolve_full_description_neither_set() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let client = reqwest::blocking::Client::new();
     let desc = DockerHubFullDescription {
         from_file: None,
@@ -366,6 +369,7 @@ fn test_dockerhub_username_template_rendering_empty_names_the_template() {
 
 #[test]
 fn test_resolve_full_description_from_url_unreachable() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Port 1 always refuses — exercises the transport-error fast-path of
     // retry_http_blocking. With a 3-attempt, 1ms-backoff policy this
     // takes a few ms total.
@@ -407,6 +411,7 @@ use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
 
 #[test]
 fn resolve_full_description_from_url_retries_5xx_then_succeeds() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
@@ -447,6 +452,7 @@ fn resolve_full_description_from_url_retries_5xx_then_succeeds() {
 /// header without the template's text.
 #[test]
 fn resolve_full_description_renders_from_url_headers_as_credentials() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_request_capturing_responder;
     use std::time::Duration;
 
@@ -513,6 +519,7 @@ fn resolve_full_description_renders_from_url_headers_as_credentials() {
 /// message goes through `redact_bearer_tokens`.
 #[test]
 fn resolve_full_description_redacts_bearer_in_error_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::time::Duration;
 
     let leaky_body = "internal error: Authorization: Bearer ghp_FAKETOKEN1234567890abcdefg";
@@ -671,6 +678,7 @@ use anodizer_core::test_helpers::scripted_responder::{ScriptedRoute, spawn_scrip
 /// only cover the unreachable / retry / redaction failure modes.
 #[test]
 fn resolve_full_description_from_url_success_records_get() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/readme.md",
@@ -715,6 +723,7 @@ fn resolve_full_description_from_url_success_records_get() {
 /// after the first attempt.
 #[test]
 fn resolve_full_description_from_url_4xx_fast_fails_no_retry() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/missing.md",
@@ -760,6 +769,7 @@ fn resolve_full_description_from_url_4xx_fast_fails_no_retry() {
 /// the retriable classification with 5xx.
 #[test]
 fn resolve_full_description_from_url_429_retries_then_succeeds() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "GET",
@@ -807,6 +817,7 @@ fn resolve_full_description_from_url_429_retries_then_succeeds() {
 /// the wire (raw `{{ }}` would 404).
 #[test]
 fn resolve_full_description_from_url_renders_template() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/tj/README.md",
@@ -850,6 +861,7 @@ fn resolve_full_description_from_url_renders_template() {
 /// arm distinct from the fetch-error arm.
 #[test]
 fn resolve_full_description_from_url_template_render_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let client = reqwest::blocking::Client::new();
     let desc = DockerHubFullDescription {
         from_file: None,
@@ -884,6 +896,7 @@ fn resolve_full_description_from_url_template_render_error() {
 /// so no process-global state is touched.
 #[test]
 fn resolve_full_description_from_file_renders_template_path() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let readme = dir.path().join("README.md");
     std::fs::write(&readme, "# Templated path").expect("write");
@@ -918,6 +931,7 @@ fn resolve_full_description_from_file_renders_template_path() {
 /// network source.
 #[test]
 fn resolve_full_description_from_file_wins_over_from_url() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let readme = dir.path().join("README.md");
     std::fs::write(&readme, "from the file").expect("write");
@@ -965,6 +979,7 @@ fn resolve_full_description_from_file_wins_over_from_url() {
 /// `if let Some(ref h) = headers` forwarding loop.
 #[test]
 fn resolve_full_description_from_url_forwards_headers() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::mpsc;
@@ -1132,6 +1147,7 @@ mod live_http_tests {
     /// body carrying the new `description`. Returns one mutated target.
     #[test]
     fn publish_live_full_flow_patches_description() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(flow_routes("old short", "old full"));
 
         let config = Config {
@@ -1188,6 +1204,7 @@ mod live_http_tests {
     /// file content is copied verbatim into the `full_description` key.
     #[test]
     fn publish_live_patches_description_and_full_description() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(flow_routes("", ""));
         let dir = tempfile::tempdir().expect("tempdir");
         let readme = dir.path().join("README.md");
@@ -1226,6 +1243,7 @@ mod live_http_tests {
     /// rendered string hits the wire.
     #[test]
     fn publish_live_renders_description_template() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(flow_routes("", ""));
 
         let config = Config {
@@ -1259,6 +1277,7 @@ mod live_http_tests {
     /// records zero mutated targets.
     #[test]
     fn publish_live_skips_patch_when_unchanged() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(flow_routes("already current", ""));
 
         let config = Config {
@@ -1287,6 +1306,7 @@ mod live_http_tests {
     /// The 4xx fast-fails (no retry): login is hit exactly once.
     #[test]
     fn publish_live_login_401_errors() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/v2/users/login/",
@@ -1321,6 +1341,7 @@ mod live_http_tests {
     /// without a bearer.
     #[test]
     fn publish_live_login_missing_token_errors() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/v2/users/login/",
@@ -1348,6 +1369,7 @@ mod live_http_tests {
     /// the fast policy, proving 5xx is retriable on the snapshot path.
     #[test]
     fn publish_live_snapshot_5xx_retries_then_errors() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
                 method: "POST",
@@ -1389,6 +1411,7 @@ mod live_http_tests {
     /// error-mapping arm distinct from login/snapshot failures.
     #[test]
     fn publish_live_patch_500_errors() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _log) = spawn_scripted_responder(vec![
             ScriptedRoute {
                 method: "POST",
@@ -1431,6 +1454,7 @@ mod live_http_tests {
     /// though two distinct repos are PATCHed. Checks the `jwt_cache` reuse.
     #[test]
     fn publish_live_reuses_jwt_across_entries() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
                 method: "POST",
@@ -1497,6 +1521,7 @@ mod live_http_tests {
     /// `("library", parts[0])` namespace-derivation fallback.
     #[test]
     fn publish_live_bare_name_maps_to_library_namespace() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
                 method: "POST",
@@ -1547,6 +1572,7 @@ mod live_http_tests {
     /// the typed `Dockerhub` extra with one target.
     #[test]
     fn publisher_run_emits_evidence_for_mutated_repo() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _log) = spawn_scripted_responder(flow_routes("old", "old full"));
 
         let config = Config {
@@ -1602,6 +1628,7 @@ mod live_http_tests {
     /// `description` and `full_description`.
     #[test]
     fn restore_live_reauths_and_patches_snapshot_back() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
                 method: "POST",
@@ -1679,6 +1706,7 @@ mod live_http_tests {
     /// an error. The namespace plays no part, and no other API is asked.
     #[test]
     fn restore_reads_a_404_as_a_deleted_repository_only_for_a_repository_recorded_public() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
         enum Want {
             Gone,
@@ -1830,6 +1858,7 @@ mod live_http_tests {
     /// token cannot get past (404, 403) falls back to the record.
     #[test]
     fn a_live_visibility_read_before_the_patch_overrides_the_recorded_one() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
         const FORBIDDEN: &str = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
         const PRIVATE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 19\r\n\r\n{\"is_private\":true}";
@@ -1936,6 +1965,7 @@ mod live_http_tests {
     /// warned with the cannot-show-absent sentence, and fails the row.
     #[test]
     fn a_private_repository_answering_404_fails_the_rollback_as_absence_unproven() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
         for private in [false, true] {
             let (addr, _log) = spawn_scripted_responder(vec![
@@ -2020,6 +2050,7 @@ mod live_http_tests {
     /// field records nothing, and an old record decodes to `None`.
     #[test]
     fn the_publish_records_the_repositorys_visibility() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         for (field, want) in [
             (r#","is_private":false"#, Some(false)),
             (r#","is_private":true"#, Some(true)),
@@ -2068,6 +2099,7 @@ mod live_http_tests {
     /// a failure and report the dropped restore.
     #[test]
     fn restore_live_login_403_errors() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/v2/users/login/",
@@ -2117,6 +2149,7 @@ mod live_http_tests {
     /// status tally) against the live responder.
     #[test]
     fn publisher_rollback_restores_recorded_targets() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
                 method: "POST",
@@ -2253,6 +2286,7 @@ mod live_http_tests {
     /// path (distinct from the dry-run warn).
     #[test]
     fn publish_live_missing_secret_env_errors() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(flow_routes("", ""));
 
         let config = Config {
@@ -2291,6 +2325,7 @@ mod live_http_tests {
     /// responder records zero traffic.
     #[test]
     fn publish_live_strict_empty_descriptions_bails_before_auth() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(flow_routes("", ""));
 
         // No per-entry description, no metadata fallback → both empty.
@@ -2503,6 +2538,7 @@ mod publisher_tests {
     /// an auth round-trip and prints a spurious "restored" log line).
     #[test]
     fn dockerhub_restore_no_op_when_snapshot_empty() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Build a fresh client; the function returns Ok(()) before
         // touching the network when the snapshot is all-None.
         let client = reqwest::blocking::Client::builder()
@@ -2547,6 +2583,7 @@ mod publisher_tests {
     /// ambient process env (no thread-race on `remove_var`).
     #[test]
     fn dockerhub_restore_errors_when_env_missing() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let client = reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_secs(1))
             .build()
@@ -2616,6 +2653,7 @@ mod preflight_live_tests {
 
     #[test]
     fn dockerhub_preflight_warns_on_invalid_login() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
         ]);
@@ -2631,6 +2669,7 @@ mod preflight_live_tests {
 
     #[test]
     fn dockerhub_preflight_passes_on_successful_login() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"token\":\"jwt\"}",
         ]);
@@ -2645,6 +2684,7 @@ mod preflight_live_tests {
 
     #[test]
     fn dockerhub_preflight_skips_deselected_without_request() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"token\":\"jwt\"}",
         ]);
@@ -2663,6 +2703,7 @@ mod preflight_live_tests {
 /// the status error the fetch returns.
 #[test]
 fn a_failed_full_description_fetch_masks_the_query_of_its_url() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::time::Duration;
 
     let (addr, _calls) =

@@ -1303,6 +1303,7 @@ workspaces:
 /// the stub API (every write is a 404), so nothing is uploaded.
 #[test]
 fn release_continues_past_a_release_preflight_that_only_warns() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };

@@ -1370,6 +1370,7 @@ mod tests {
 
     #[test]
     fn close_milestone_gitlab_retries_5xx_then_succeeds() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::Ordering;
         use std::time::Duration;
 
@@ -1809,6 +1810,7 @@ mod tests {
 
     #[test]
     fn github_close_targets_resolved_api_base() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder_with;
         // The close must hit the resolver-supplied base (env override →
         // local responder here; `github_urls.api` on GHES), never a
@@ -1913,6 +1915,7 @@ mod tests {
 
     #[test]
     fn gitlab_close_milestone_absent_returns_not_found() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::Ordering;
         // List returns 200 with an empty array (no milestone matches the
         // title). The close PUT must never fire; the outcome is NotFound.
@@ -1946,6 +1949,7 @@ mod tests {
 
     #[test]
     fn gitea_close_lists_finds_and_patches() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::Ordering;
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 27\r\n\r\n[{\"id\":7,\"title\":\"v2.0.0\"}]",
@@ -1976,6 +1980,7 @@ mod tests {
 
     #[test]
     fn gitea_close_404_on_patch_maps_to_not_found() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::Ordering;
         // List finds the milestone, but the close PATCH 404s (deleted between
         // list and close). The Gitea close maps that specific 404 to NotFound.
@@ -2008,6 +2013,7 @@ mod tests {
 
     #[test]
     fn gitea_close_non_404_error_on_patch_propagates() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::Ordering;
         // A 403 on the close PATCH is NOT the already-closed race — it must
         // propagate as an error, distinguishing it from the 404→NotFound path.
@@ -2045,6 +2051,7 @@ mod tests {
 
     #[test]
     fn close_milestones_drives_gitlab_close_when_not_dry_run() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::Ordering;
         // Wire close_milestones (the public entrypoint) all the way through to
         // a live close: token_type=GitLab routes to close_milestone_gitlab,
@@ -2068,6 +2075,7 @@ mod tests {
 
     #[test]
     fn close_milestones_api_error_warns_when_fail_on_error_false() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::Ordering;
         // A 500 on the list (exhausting the 1-attempt policy) is an API
         // failure. With fail_on_error unset (default false), close_milestones
@@ -2088,6 +2096,7 @@ mod tests {
 
     #[test]
     fn close_milestones_api_error_propagates_when_fail_on_error_true() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Same 500-on-list, but fail_on_error=true must promote the API
         // failure to a hard error with the close-context message.
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
@@ -2156,6 +2165,7 @@ mod tests {
     /// the watchdog instead of hanging the suite.
     #[test]
     fn a_milestone_request_the_forge_never_answers_ends_at_the_limit() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         const LIMIT: std::time::Duration = std::time::Duration::from_millis(200);
         const ATTEMPTS: u32 = 3;
         let addr = anodizer_core::test_helpers::responder::spawn_silent_listener();
@@ -2205,6 +2215,7 @@ mod tests {
     /// A dry run and a config with no milestone to close never build it.
     #[test]
     fn a_client_build_failure_follows_fail_on_error_and_is_skipped_when_nothing_closes() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::{AtomicUsize, Ordering};
         let builds = AtomicUsize::new(0);
         let failing = || -> Result<reqwest::Client> {
@@ -2287,6 +2298,7 @@ mod tests {
     /// that both close build the client once.
     #[test]
     fn two_closed_milestones_build_the_client_once() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::{AtomicUsize, Ordering};
         let (addr, calls) =
             anodizer_core::test_helpers::responder::spawn_oneshot_http_responder_bytes(
@@ -2335,6 +2347,7 @@ mod tests {
     /// close.
     #[test]
     fn a_failed_client_build_is_tried_again_on_the_next_milestone() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::{AtomicUsize, Ordering};
         let (addr, calls) =
             anodizer_core::test_helpers::responder::spawn_oneshot_http_responder_bytes(
@@ -2381,6 +2394,7 @@ mod tests {
 
     #[test]
     fn close_milestones_dry_run_skips_http() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // dry_run=true must log the intent and skip the HTTP entirely — the
         // mock socket receives zero connections.
         let (addr, calls) =

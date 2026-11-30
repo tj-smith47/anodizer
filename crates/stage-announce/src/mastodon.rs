@@ -54,6 +54,7 @@ mod tests {
 
     #[test]
     fn happy_path_posts_to_statuses_endpoint() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, captured) =
             spawn_request_capturing_responder("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         let server = format!("http://{addr}");
@@ -81,6 +82,7 @@ mod tests {
 
     #[test]
     fn trailing_slash_on_server_is_stripped() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, captured) =
             spawn_request_capturing_responder("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         // Pass a trailing slash; URL should not double-slash before /api/v1/statuses.
@@ -103,6 +105,7 @@ mod tests {
 
     #[test]
     fn retries_on_5xx_then_succeeds() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, counter) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
@@ -122,6 +125,7 @@ mod tests {
 
     #[test]
     fn a_status_whose_answer_breaks_off_is_posted_once() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, counter) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"id\":",
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
@@ -139,6 +143,7 @@ mod tests {
 
     #[test]
     fn fails_fast_on_4xx() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _counter) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
         ]);

@@ -250,6 +250,7 @@ mod tests {
 
         #[test]
         fn revoke_stops_on_an_already_elapsed_deadline() {
+            let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
             let (addr, calls) = spawn_oneshot_http_responder(vec![SERVER_ERROR; 10]);
             let url = format!("http://{addr}/api/v1/trusted_publishing/tokens");
             let start = Instant::now();
@@ -281,6 +282,7 @@ mod tests {
 
         #[test]
         fn revoke_runs_the_full_ladder_without_a_deadline() {
+            let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
             let (addr, calls) = spawn_oneshot_http_responder(vec![SERVER_ERROR; 3]);
             let url = format!("http://{addr}/api/v1/trusted_publishing/tokens");
             let policy = RetryPolicy {

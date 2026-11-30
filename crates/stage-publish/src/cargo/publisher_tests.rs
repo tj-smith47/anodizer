@@ -262,6 +262,7 @@ fn cargo_preflight_accepts_cookie_only_and_scope_denials_from_crates_io() {
         (r#"{"errors":[{"detail":"authentication failed"}]}"#, false),
     ];
     let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let _harness = EnvGuard::set("ANODIZE_TEST_HARNESS", "1");
     for (body, expect_pass) in bodies {
         let resp: &'static str = Box::leak(

@@ -702,6 +702,7 @@ fn run_krew_rollback_over(
         std::sync::Mutex<Vec<anodizer_core::test_helpers::scripted_responder::RequestLog>>,
     >,
 ) {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder;
     let (addr, req_log) = spawn_scripted_responder(routes);
     let capture = anodizer_core::log::LogCapture::new();
@@ -814,6 +815,7 @@ fn krew_rollback_with_no_open_pr_for_head_converges() {
 /// design, naming the merged PR, and no PATCH is sent.
 #[test]
 fn krew_rollback_of_a_merged_pr_leaves_it_in_place_by_design() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder;
     let (addr, req_log) = spawn_scripted_responder(vec![
         ScriptedRoute {

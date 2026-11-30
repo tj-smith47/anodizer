@@ -2083,6 +2083,7 @@ mod live_http_tests {
     /// success path end to end.
     #[test]
     fn live_put_with_basic_auth_and_checksum_header() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (_addr, log) = spawn_scripted_responder_on(listener, |_| {
@@ -2150,6 +2151,7 @@ mod live_http_tests {
     /// header names reach the wire.
     #[test]
     fn live_post_method_and_custom_headers() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (_addr, log) = spawn_scripted_responder_on(listener, |_| {
@@ -2208,6 +2210,7 @@ mod live_http_tests {
     /// artifact / status, and the publish fails.
     #[test]
     fn live_put_5xx_maps_to_error() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (_addr, _log) = spawn_scripted_responder_on(listener, |_| {
@@ -2247,6 +2250,7 @@ mod live_http_tests {
     /// resolves before the request: the PUT routes to `/repo/1.0.0/app-…`.
     #[test]
     fn live_templated_target_renders_version_into_path() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (_addr, log) = spawn_scripted_responder_on(listener, |_| {
@@ -2285,6 +2289,7 @@ mod live_http_tests {
     /// carrying one, so the uploads rollback names the URL by its origin only.
     #[test]
     fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::Publisher;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2346,6 +2351,7 @@ mod live_http_tests {
     /// the URL the run wrote.
     #[test]
     fn a_secret_target_is_recorded_as_written_and_rolled_back_at_its_rendered_url() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         const TOKEN: &str = "ghp_RECORDsecret0123";
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2401,6 +2407,7 @@ mod live_http_tests {
     /// the rollback names the template as written and counts it failed.
     #[test]
     fn a_recorded_target_that_does_not_render_is_reported_and_not_sent() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (_addr, requests) = spawn_scripted_responder_on(listener, |_| Vec::new());
@@ -2451,6 +2458,7 @@ mod live_http_tests {
     #[test]
     fn the_rollback_warnings_quoted_in_the_upload_and_artifactory_docs_are_what_the_rollback_prints()
      {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::docs_pages::read_docs_page;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2525,6 +2533,7 @@ mod live_http_tests {
     /// arms) against the scripted responder.
     #[test]
     fn rollback_deletes_each_url_with_auth_and_classifies_outcomes() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::Publisher;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2686,6 +2695,7 @@ mod live_http_tests {
     /// upload that happened is still live at the remote.
     #[test]
     fn a_publisher_that_published_an_entry_keeps_its_outcome_and_records_the_skips() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (_addr, _log) = spawn_scripted_responder_on(listener, |_| published_entry_routes());
@@ -2735,6 +2745,7 @@ mod live_http_tests {
     /// the remote with no record.
     #[test]
     fn a_publisher_that_published_with_entry_skips_stays_a_rollback_candidate() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (_addr, _log) = spawn_scripted_responder_on(listener, |_| published_entry_routes());
@@ -2776,6 +2787,7 @@ mod live_http_tests {
     /// deleted it would be undoing work this run never did.
     #[test]
     fn a_failed_run_stays_a_rollback_candidate_naming_only_the_urls_it_wrote() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (_addr, _log) = spawn_scripted_responder_on(listener, |_| {
@@ -2856,6 +2868,7 @@ mod live_http_tests {
     /// carries no evidence and it is not a rollback candidate.
     #[test]
     fn a_failed_run_that_wrote_nothing_records_no_evidence() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (_addr, _log) = spawn_scripted_responder_on(listener, |_| {
@@ -2905,6 +2918,7 @@ mod live_http_tests {
     /// record keeps the flag that has its URL printed by its origin.
     #[test]
     fn a_target_carrying_a_rendered_secret_is_never_printed_with_it() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         const SECRET: &str = "GISTSECRETid4242";
         let path = format!("/repo/{SECRET}/app-1.0.0.tar.gz");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3039,6 +3053,7 @@ mod live_http_tests {
     /// the entry's credential, and a record without the field needs none.
     #[test]
     fn a_rollback_needs_a_credential_only_where_the_upload_sent_one() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::Publisher;
         let creds = || {
             MapEnvSource::new()
@@ -3117,6 +3132,7 @@ mod live_http_tests {
     /// build their request through `artifactory::upload::authorized`.
     #[test]
     fn the_head_the_put_and_the_delete_carry_one_credential_and_one_set_of_headers() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::Publisher;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3174,6 +3190,7 @@ mod live_http_tests {
     /// header or the certificate is unproven too.
     #[test]
     fn a_header_or_certificate_upload_is_recorded_as_authenticated_and_its_404_is_unproven() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::Publisher;
         let pem_dir = tempfile::tempdir().unwrap();
         let (cert, key) = anodizer_core::test_helpers::https_responder::self_signed_pem();
@@ -3321,6 +3338,7 @@ mod preflight_live_tests {
 
     #[test]
     fn uploads_preflight_warns_on_auth_rejected() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
         ]);
@@ -3344,6 +3362,7 @@ mod preflight_live_tests {
 
     #[test]
     fn uploads_preflight_passes_on_reachable_origin() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) =
             spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]);
         let ctx = make_ctx(addr, false);
@@ -3357,6 +3376,7 @@ mod preflight_live_tests {
 
     #[test]
     fn uploads_preflight_skips_deselected_without_request() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) =
             spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]);
         let ctx = make_ctx(addr, true);

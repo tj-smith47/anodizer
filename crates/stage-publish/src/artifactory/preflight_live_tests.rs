@@ -23,6 +23,7 @@ fn make_ctx(addr: std::net::SocketAddr, deselect: bool) -> Context {
 
 #[test]
 fn artifactory_preflight_warns_on_auth_rejected() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"]);
     let ctx = make_ctx(addr, false);
@@ -45,6 +46,7 @@ fn artifactory_preflight_warns_on_auth_rejected() {
 
 #[test]
 fn artifactory_preflight_passes_on_reachable_origin() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]);
     let ctx = make_ctx(addr, false);
@@ -58,6 +60,7 @@ fn artifactory_preflight_passes_on_reachable_origin() {
 
 #[test]
 fn artifactory_preflight_skips_deselected_without_request() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]);
     let ctx = make_ctx(addr, true);

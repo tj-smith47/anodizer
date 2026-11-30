@@ -972,6 +972,7 @@ fn assert_refused_until_unshallowed(shallow: &std::path::Path, planned: &str) {
 /// the config declares.
 #[test]
 fn preflight_refuses_a_shallow_checkout_of_a_prefixed_tag_family() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     if !tool_on_path("git") {
         eprintln!("skipping: git not on PATH");
         return;
@@ -1252,6 +1253,7 @@ fn preflight_plans_from_local_tags_when_the_remote_cannot_be_listed() {
 #[test]
 #[cfg(unix)]
 fn preflight_runs_one_cargo_publish_simulation_per_crate() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     if !tool_on_path("git") {
         eprintln!("skipping: git not on PATH");
         return;
@@ -1358,6 +1360,7 @@ crates:
 #[test]
 #[cfg(unix)]
 fn preflight_runs_the_cargo_publish_simulation_once() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     if !tool_on_path("git") {
         eprintln!("skipping: git not on PATH");
         return;

@@ -115,6 +115,7 @@ fn mock_published_is_not_counted_clean() {
 
 #[test]
 fn crates_io_checker_present_when_version_in_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"name":"foo","vers":"1.0.0","cksum":"abc123"}"#;
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -137,6 +138,7 @@ fn crates_io_checker_present_when_version_in_body() {
 
 #[test]
 fn crates_io_checker_absent_when_version_not_in_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"name":"foo","vers":"0.9.0","cksum":"abc123"}"#;
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -159,6 +161,7 @@ fn crates_io_checker_absent_when_version_not_in_body() {
 
 #[test]
 fn aur_rpc_absent_on_empty_results() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"version":5,"type":"multiinfo","resultcount":0,"results":[]}"#;
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -184,6 +187,7 @@ fn aur_rpc_absent_on_empty_results() {
 /// with `_` for `-`, so the probe asks about that form.
 #[test]
 fn aur_rpc_finds_a_prerelease_under_its_pkgver() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"version":5,"type":"multiinfo","resultcount":1,"results":[{"Name":"mypkg","Version":"1.3.0_rc.1-1"}]}"#;
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -205,6 +209,7 @@ fn aur_rpc_finds_a_prerelease_under_its_pkgver() {
 
 #[test]
 fn aur_rpc_present_when_version_matches() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"version":5,"type":"multiinfo","resultcount":1,"results":[{"Name":"mypkg","Version":"1.0.0-1"}]}"#;
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -229,6 +234,7 @@ fn aur_rpc_present_when_version_matches() {
 
 #[test]
 fn winget_pr_absent_on_empty_results() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"total_count":0,"incomplete_results":false,"items":[]}"#;
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -264,6 +270,7 @@ fn winget_pr_absent_on_empty_results() {
 /// already shipped" and `foo` silently never publishes.
 #[test]
 fn open_pr_exact_title_rejects_sibling_package_match() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"total_count":1,"incomplete_results":false,"items":[{"html_url":"https://github.com/acme/homebrew-tap/pull/7","title":"Update foo-cli manifest to 1.2.3"}]}"#;
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -293,6 +300,7 @@ fn open_pr_exact_title_rejects_sibling_package_match() {
 /// which re-opens a duplicate PR on every converged re-run.
 #[test]
 fn open_pr_exact_title_finds_the_matching_row() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"total_count":2,"incomplete_results":false,"items":[{"html_url":"https://github.com/acme/homebrew-tap/pull/7","title":"Update foo-cli manifest to 1.2.3"},{"html_url":"https://github.com/acme/homebrew-tap/pull/8","title":"Update foo manifest to 1.2.3"}]}"#;
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -322,6 +330,7 @@ fn open_pr_exact_title_finds_the_matching_row() {
 
 #[test]
 fn winget_pr_present_on_result() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"total_count":1,"incomplete_results":false,"items":[{"html_url":"https://github.com/microsoft/winget-pkgs/pull/9999","title":"New version: mypkg 1.0.0"}]}"#;
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -353,6 +362,7 @@ fn winget_pr_present_on_result() {
 
 #[test]
 fn winget_pr_item_without_url_is_unknown_signal() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"total_count":1,"incomplete_results":false,"items":[{"title":"a PR row"}]}"#;
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -381,6 +391,7 @@ fn winget_pr_item_without_url_is_unknown_signal() {
 
 #[test]
 fn winget_pr_malformed_json_is_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = "not json at all";
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -411,6 +422,7 @@ fn winget_pr_malformed_json_is_error() {
 
 #[test]
 fn aur_rpc_malformed_json_is_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = "garbage";
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -437,6 +449,7 @@ fn aur_rpc_malformed_json_is_error() {
 
 #[test]
 fn a_refused_pr_search_is_an_error_and_never_absent() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 0\r\n\r\n",
     ]);
@@ -457,6 +470,7 @@ fn a_refused_pr_search_is_an_error_and_never_absent() {
 /// GitHub's own words, so the Unknown row names the access cause.
 #[test]
 fn a_refused_pr_search_quotes_githubs_message() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"message":"Validation Failed","errors":[{"message":"The listed users and repositories cannot be searched either because the resources do not exist or you do not have permission to view them.","resource":"Search","field":"q","code":"invalid"}],"status":"422"}"#;
     let response = format!(
         "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: {}\r\n\r\n{body}",
@@ -559,6 +573,7 @@ fn unrelated_rows(n: usize) -> String {
 /// the first page would report the pull request absent and open another.
 #[test]
 fn an_exact_title_on_a_later_page_is_found() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page1 = format!(
         r#"{{"total_count":101,"incomplete_results":false,"items":[{}]}}"#,
         unrelated_rows(100)
@@ -588,6 +603,7 @@ fn an_exact_title_on_a_later_page_is_found() {
 /// search stopped before reading every match.
 #[test]
 fn an_incomplete_search_without_a_match_is_an_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = format!(
         r#"{{"total_count":2,"incomplete_results":true,"items":[{}]}}"#,
         unrelated_rows(1)
@@ -611,6 +627,7 @@ fn an_incomplete_search_without_a_match_is_an_error() {
 
 #[test]
 fn winget_pr_server_error_bubbles_as_err() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A 5xx that persists across the retry budget must return Err (mapped
     // to Unknown by the caller), exercising the error-message formatter and
     // the HttpError status downcast on the failure path.
@@ -635,6 +652,7 @@ fn winget_pr_server_error_bubbles_as_err() {
 
 #[test]
 fn aur_rpc_server_error_bubbles_as_err() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let err500 = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\n\r\nno";
     let (addr, _calls) = spawn_oneshot_http_responder(vec![err500, err500, err500]);
     let url = format!("http://{}/rpc/v5/info?arg[]=mypkg", addr);
@@ -679,6 +697,7 @@ fn real_checker_factory_builds_named_checkers() {
 
 #[test]
 fn aur_rpc_absent_on_404() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"]);
     let url = format!("http://{}/rpc/v5/info?arg[]=mypkg", addr);
@@ -745,6 +764,7 @@ use anodizer_core::test_helpers::responder::spawn_request_capturing_responder;
 
 #[test]
 fn winget_pr_sends_authorization_header_when_token_set() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"total_count":0,"incomplete_results":false,"items":[]}"#;
     let response: &'static str = Box::leak(
         format!(
@@ -831,6 +851,7 @@ fn choco_http_resp(body: String) -> &'static str {
 
 #[test]
 fn chocolatey_checker_submitted_is_in_moderation() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Mirrors the live `anodizer 0.2.0` response: PackageStatus=Submitted,
     // IsApproved=false, no <d:Listed>.
     let body = choco_odata_entry("1.0.0", Some("Submitted"), Some(false));
@@ -850,6 +871,7 @@ fn chocolatey_checker_submitted_is_in_moderation() {
 
 #[test]
 fn chocolatey_checker_approved_is_published() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Mirrors the live `git 2.50.1` response: PackageStatus=Approved,
     // IsApproved=true, no <d:Listed>.
     let body = choco_odata_entry("1.0.0", Some("Approved"), Some(true));
@@ -867,6 +889,7 @@ fn chocolatey_checker_approved_is_published() {
 
 #[test]
 fn chocolatey_checker_404_is_clean() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The OData entry endpoint returns 404 when the row is absent.
     let (addr, _calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"]);
@@ -883,6 +906,7 @@ fn chocolatey_checker_404_is_clean() {
 
 #[test]
 fn chocolatey_checker_present_without_hash_is_published() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A 200 OData entry that exists but omits PackageHash maps to
     // FeedHashResult::PresentNoHash → the version is taken (Published),
     // never Clean — an unreadable hash must not let a published version

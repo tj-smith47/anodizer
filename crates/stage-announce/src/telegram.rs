@@ -305,6 +305,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn send_telegram_happy_path_posts_templated_payload() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/bot123:ABC/sendMessage",
@@ -342,6 +343,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn send_telegram_non_2xx_maps_to_error_with_context() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/bot123:ABC/sendMessage",
@@ -377,6 +379,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn send_telegram_http_200_ok_false_returns_api_error() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         // Telegram returns HTTP 200 with `ok:false` for logical rejections;
         // these must NOT be reported as success.
         let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {

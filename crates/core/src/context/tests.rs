@@ -1556,6 +1556,7 @@ fn test_populate_metadata_var_full_description_from_file() {
 
 #[test]
 fn test_populate_metadata_var_full_description_from_url_resolves() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     // `from_url` routes through the shared `content_source::resolve`
     // helper. A oneshot HTTP responder keeps the test
     // hermetic (no real network) and verify the body ends up in the

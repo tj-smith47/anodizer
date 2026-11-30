@@ -480,6 +480,7 @@ fn upload_ctx_pieces(
 
 #[test]
 fn upload_sends_twine_protocol_form_fields() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::TempDir::new().expect("tmp");
     let (path, s, client) = upload_ctx_pieces(tmp.path());
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -536,6 +537,7 @@ fn upload_sends_twine_protocol_form_fields() {
 /// for, not the policy's 30s backoff step.
 #[test]
 fn a_429_with_retry_after_sleeps_the_asked_wait_not_the_policy_delay() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::TempDir::new().expect("tmp");
     let (path, s, client) = upload_ctx_pieces(tmp.path());
     let (addr, log) = spawn_scripted_responder(vec![
@@ -602,6 +604,7 @@ fn duplicate_rejection_shapes_are_matched_generously() {
 
 #[test]
 fn skip_existing_folds_duplicate_400_into_idempotent_skip() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::TempDir::new().expect("tmp");
     let (path, s, client) = upload_ctx_pieces(tmp.path());
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -629,6 +632,7 @@ fn skip_existing_folds_duplicate_400_into_idempotent_skip() {
 
 #[test]
 fn duplicate_is_a_hard_error_when_skip_existing_false() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::TempDir::new().expect("tmp");
     let (path, s, client) = upload_ctx_pieces(tmp.path());
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -719,6 +723,7 @@ fn run_publish_end_to_end(
         std::sync::Mutex<Vec<anodizer_core::test_helpers::scripted_responder::RequestLog>>,
     >,
 ) {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::TempDir::new().expect("tmp");
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
@@ -780,6 +785,7 @@ fn publishes_wheel_in_lockstep_workspace_mode() {
 
 #[test]
 fn ids_filter_scopes_binaries_per_crate() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Two crates' binaries in the artifact set; `ids: [demo]` keeps the
     // per-crate entry scoped to its own crate — the workspace per-crate
     // pattern.
@@ -859,6 +865,7 @@ fn run_publish_with_binaries(
     binaries: &[BinaryRow<'_>],
     cfg_for: impl FnOnce(String) -> PypiConfig,
 ) -> Vec<anodizer_core::publish_evidence::PypiFileSnapshot> {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::TempDir::new().expect("tmp");
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
@@ -1186,6 +1193,7 @@ fn sdist_without_manifest_errors() {
 
 #[test]
 fn dry_run_makes_no_requests() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::TempDir::new().expect("tmp");
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
@@ -1996,6 +2004,7 @@ fn build_sdist_bails_when_manifest_missing() {
 
 #[test]
 fn sdist_upload_form_carries_pkg_info_metadata_version() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The upload form's metadata_version comes from the spec, so an sdist spec
     // stamped from PKG-INFO (2.4) sends 2.4, not the hardcoded wheel 2.1.
     let tmp = tempfile::TempDir::new().expect("tmp");
@@ -2045,6 +2054,7 @@ fn sdist_upload_form_carries_pkg_info_metadata_version() {
 
 #[test]
 fn metadata_scopes_to_entry_crate_via_ids() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::config::MetadataConfig;
     let tmp = tempfile::TempDir::new().expect("tmp");
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -2334,6 +2344,7 @@ fn probe_logger() -> anodizer_core::log::StageLogger {
 
 #[test]
 fn pypi_version_live_reports_true_on_simple_index_hit() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use super::publisher::pypi_version_live;
     // A custom-host repository routes through the PEP 503 /simple/ page; a
     // released wheel of the exact version means the slot is burned.
@@ -2364,6 +2375,7 @@ fn pypi_version_live_reports_true_on_simple_index_hit() {
 /// a probe of its own.
 #[test]
 fn one_platform_wheel_alone_reads_the_version_as_burned() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use super::publisher::pypi_version_live;
     let page = "<a href=\"/x/my_tool-1.2.3-py3-none-manylinux_2_17_x86_64.whl\">w</a>";
     let response: &'static str = Box::leak(
@@ -2394,6 +2406,7 @@ fn one_platform_wheel_alone_reads_the_version_as_burned() {
 
 #[test]
 fn pypi_version_live_normalizes_prerelease_to_pep440() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use super::publisher::pypi_version_live;
     // The publisher uploads a pre-release under its PEP 440 form
     // (`v1.2.3-rc.1` → `1.2.3rc1`), so the rollback probe must query the SAME
@@ -2421,6 +2434,7 @@ fn pypi_version_live_normalizes_prerelease_to_pep440() {
 
 #[test]
 fn pypi_version_live_reports_false_when_absent_from_simple_index() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use super::publisher::pypi_version_live;
     // Page exists but lists only a different version → positively absent.
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -2508,6 +2522,7 @@ fn targets_allowlist_none_hits_win_amd64_collision() {
 /// `win_amd64` wheel is built and uploaded — the collision is gone.
 #[test]
 fn targets_allowlist_prevents_win_amd64_collision() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::TempDir::new().expect("tmp");
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
@@ -2872,6 +2887,7 @@ fn run_records_failed_outcome_and_still_returns_evidence_on_publish_error() {
 /// `spec()` leaves unset — proving each optional block emits its multipart part.
 #[test]
 fn upload_carries_optional_author_project_url_and_content_type_fields() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let mut s = spec("musllinux_1_2_x86_64");
     s.author = Some("Anodizer Team".to_string());
     s.author_email = Some("team@example.com".to_string());
@@ -2934,6 +2950,7 @@ fn upload_carries_optional_author_project_url_and_content_type_fields() {
 /// a Blocker — the run path skips existing files idempotently).
 #[test]
 fn preflight_warns_when_version_already_on_the_index() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/simple/my-tool/",
@@ -2964,6 +2981,7 @@ fn preflight_warns_when_version_already_on_the_index() {
 
 #[test]
 fn a_distribution_upload_outlasts_the_api_request_limit() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder_with_delays;
     let tmp = tempfile::TempDir::new().expect("tmp");
     let (path, s, _) = upload_ctx_pieces(tmp.path());
@@ -3011,6 +3029,7 @@ fn a_distribution_upload_outlasts_the_api_request_limit() {
 /// origin alone.
 #[test]
 fn an_index_url_carrying_a_rendered_secret_is_never_printed_with_it() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::publisher::Publisher;
     const SECRET: &str = "GISTSECRETid4242";
     for (skip_existing_route, dry_run) in [(false, true), (false, false), (true, false)] {
@@ -3127,6 +3146,7 @@ fn a_pypi_entry_renders_under_its_crates_version_in_every_config_mode() {
 /// publishes, which per crate is that crate's own.
 #[test]
 fn preflight_probes_the_entry_crates_own_version_in_every_config_mode() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::tag_families::{
         SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
     };

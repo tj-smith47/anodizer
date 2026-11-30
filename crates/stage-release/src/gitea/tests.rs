@@ -161,6 +161,7 @@ use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
 
 #[tokio::test]
 async fn gitea_create_release_retries_5xx_on_list_releases() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
@@ -220,6 +221,7 @@ async fn gitea_create_release_retries_5xx_on_list_releases() {
 /// All gitea.rs body-interpolation sites share the same redaction wrap.
 #[tokio::test]
 async fn gitea_create_release_redacts_bearer_in_error_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::time::Duration;
 
     let leaky =
@@ -427,6 +429,7 @@ fn http_json(status: &str, body: String) -> &'static str {
 /// numeric `id` out of the 201 response.
 #[tokio::test]
 async fn create_release_posts_when_absent() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "GET",
@@ -497,6 +500,7 @@ async fn create_release_posts_when_absent() {
 /// gitea create-release context.
 #[tokio::test]
 async fn create_release_returns_422() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "GET",
@@ -557,6 +561,7 @@ async fn create_release_returns_422() {
 /// succeeds on the second attempt; the request log records both POSTs.
 #[tokio::test]
 async fn create_release_retries_5xx_on_post() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "GET",
@@ -613,6 +618,7 @@ async fn create_release_retries_5xx_on_post() {
 /// explicit parse error rather than silently returning 0.
 #[tokio::test]
 async fn create_release_missing_id_errors() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "GET",
@@ -669,6 +675,7 @@ async fn create_release_missing_id_errors() {
 /// `replace` mode sends the new body verbatim.
 #[tokio::test]
 async fn update_release_patches_existing_replace_mode() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let existing = serde_json::json!([
         {"id": 5, "tag_name": "v1.0.0", "body": "old body"}
     ])
@@ -736,6 +743,7 @@ async fn update_release_patches_existing_replace_mode() {
 /// body into the PATCH payload (existing first, blank line, new).
 #[tokio::test]
 async fn update_release_append_mode_composes_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let existing = serde_json::json!([
         {"id": 8, "tag_name": "v2.0.0", "body": "EXISTING"}
     ])
@@ -796,6 +804,7 @@ async fn update_release_append_mode_composes_body() {
 /// A 503 on the PATCH update retries and then succeeds.
 #[tokio::test]
 async fn update_release_retries_5xx_on_patch() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let existing = serde_json::json!([
         {"id": 3, "tag_name": "v1.0.0", "body": null}
     ])
@@ -859,6 +868,7 @@ async fn update_release_retries_5xx_on_patch() {
 /// third page request.
 #[tokio::test]
 async fn find_release_paginates_to_second_page() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let mut page1: Vec<serde_json::Value> = Vec::new();
     for i in 0..50u64 {
         page1.push(serde_json::json!({
@@ -928,6 +938,7 @@ async fn find_release_paginates_to_second_page() {
 /// stops pagination and returns `None` — no second page is requested.
 #[tokio::test]
 async fn find_release_short_page_stops_and_returns_none() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = serde_json::json!([
         {"id": 1, "tag_name": "v0.1.0", "body": null}
     ])
@@ -969,6 +980,7 @@ async fn find_release_short_page_stops_and_returns_none() {
 /// A server that answers the by-tag endpoint is never asked for a listing.
 #[tokio::test]
 async fn find_release_asks_the_by_tag_endpoint_first() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/api/v1/repos/o/r/releases/tags/v2.0.0",
@@ -1007,6 +1019,7 @@ async fn find_release_asks_the_by_tag_endpoint_first() {
 /// an old server's listing is still found.
 #[tokio::test]
 async fn find_release_sweeps_past_ten_pages_on_an_old_server() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let full_page = |page: u64| {
         let entries: Vec<serde_json::Value> = (0..50u64)
             .map(|i| serde_json::json!({"id": page * 100 + i, "tag_name": format!("p{page}-{i}")}))
@@ -1061,6 +1074,7 @@ async fn find_release_sweeps_past_ten_pages_on_an_old_server() {
 /// error; the listing is never asked.
 #[tokio::test]
 async fn find_release_returns_a_non_404_probe_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/api/v1/repos/o/r/releases/tags/v2.0.0",
@@ -1105,6 +1119,7 @@ async fn find_release_returns_a_non_404_probe_failure() {
 /// never answers "no release" for a tag it could not look for.
 #[tokio::test]
 async fn find_release_stops_on_a_listing_that_repeats_a_page() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page: Vec<serde_json::Value> = (0..50u64)
         .map(|i| serde_json::json!({"id": 100 + i, "tag_name": format!("p-{i}")}))
         .collect();
@@ -1152,6 +1167,7 @@ async fn find_release_stops_on_a_listing_that_repeats_a_page() {
 /// repeat error.
 #[tokio::test]
 async fn find_release_stops_on_a_repeat_whose_download_count_changed() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page_body = |count: u64| {
         let page: Vec<serde_json::Value> = (0..50u64)
             .map(|i| {
@@ -1211,6 +1227,7 @@ async fn find_release_stops_on_a_repeat_whose_download_count_changed() {
 /// the sweep with the repeat error.
 #[tokio::test]
 async fn find_release_stops_on_an_identical_page_without_numeric_ids() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page_body: String = serde_json::Value::Array(
         (0..50u64)
             .map(|i| {
@@ -1269,6 +1286,7 @@ async fn find_release_stops_on_an_identical_page_without_numeric_ids() {
 /// on to the short third page.
 #[tokio::test]
 async fn find_release_compares_pages_without_numeric_ids_by_their_text() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page_body = |page: u64| {
         let releases: Vec<serde_json::Value> = (0..50u64)
             .map(|i| {
@@ -1328,6 +1346,7 @@ async fn find_release_compares_pages_without_numeric_ids_by_their_text() {
 /// deadline has passed.
 #[tokio::test]
 async fn find_release_stops_the_listing_sweep_when_the_deadline_passes() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page: Vec<serde_json::Value> = (0..50u64)
         .map(|i| serde_json::json!({"id": 100 + i, "tag_name": format!("p-{i}")}))
         .collect();
@@ -1382,6 +1401,7 @@ async fn find_release_stops_the_listing_sweep_when_the_deadline_passes() {
 /// error from the listing parse rather than a silent skip.
 #[tokio::test]
 async fn find_release_missing_id_errors() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = serde_json::json!([
         {"tag_name": "v1.0.0", "body": "no id here"}
     ])
@@ -1423,6 +1443,7 @@ async fn find_release_missing_id_errors() {
 /// the multipart `attachment` part + the file contents.
 #[tokio::test]
 async fn upload_asset_posts_multipart_to_assets_endpoint() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("anodizer-x86_64.tar.gz");
     tokio::fs::write(&file, b"ARTIFACT-BYTES")
@@ -1479,6 +1500,7 @@ async fn upload_asset_posts_multipart_to_assets_endpoint() {
 /// form per attempt) and then succeeds.
 #[tokio::test]
 async fn upload_asset_retries_5xx() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.bin");
     tokio::fs::write(&file, b"xyz")
@@ -1528,6 +1550,7 @@ async fn upload_asset_retries_5xx() {
 /// release id, and the status.
 #[tokio::test]
 async fn upload_asset_returns_4xx() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.bin");
     tokio::fs::write(&file, b"xyz")
@@ -1577,6 +1600,7 @@ async fn upload_asset_returns_4xx() {
 /// DELETEs `.../assets/{asset_id}` and returns `true`.
 #[tokio::test]
 async fn delete_asset_by_name_lists_then_deletes() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let assets = serde_json::json!([
         {"id": 11, "name": "other.bin", "size": 1},
         {"id": 22, "name": "target.bin", "size": 2}
@@ -1629,6 +1653,7 @@ async fn delete_asset_by_name_lists_then_deletes() {
 /// and returns `false`.
 #[tokio::test]
 async fn delete_asset_by_name_absent_returns_false() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let assets = serde_json::json!([
         {"id": 11, "name": "other.bin", "size": 1}
     ])
@@ -1666,6 +1691,7 @@ async fn delete_asset_by_name_absent_returns_false() {
 /// A 503 on the asset-list GET retries before the delete proceeds.
 #[tokio::test]
 async fn delete_asset_by_name_retries_5xx_on_list() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let assets = serde_json::json!([
         {"id": 33, "name": "t.bin", "size": 1}
     ])
@@ -1720,6 +1746,7 @@ async fn delete_asset_by_name_retries_5xx_on_list() {
 /// proves the 4xx fast-fails rather than retrying.
 #[tokio::test]
 async fn delete_asset_by_name_returns_delete_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let assets = serde_json::json!([
         {"id": 44, "name": "target.bin", "size": 7}
     ])
@@ -1776,6 +1803,7 @@ async fn delete_asset_by_name_returns_delete_failure() {
 /// The size probe returns the matched asset's `size` field.
 #[tokio::test]
 async fn find_asset_size_returns_matched_size() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let assets = serde_json::json!([
         {"id": 1, "name": "a.bin", "size": 10},
         {"id": 2, "name": "b.bin", "size": 4096}
@@ -1810,6 +1838,7 @@ async fn find_asset_size_returns_matched_size() {
 /// The size probe returns `None` when no asset matches the name.
 #[tokio::test]
 async fn find_asset_size_absent_returns_none() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let assets = serde_json::json!([
         {"id": 1, "name": "a.bin", "size": 10}
     ])
@@ -1845,6 +1874,7 @@ async fn find_asset_size_absent_returns_none() {
 /// delete-and-reupload.
 #[tokio::test]
 async fn find_asset_size_non_numeric_size_is_none() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let assets = serde_json::json!([
         {"id": 1, "name": "a.bin", "size": "not-a-number"}
     ])
@@ -1884,6 +1914,7 @@ async fn find_asset_size_non_numeric_size_is_none() {
 /// 4xx fast-fails.
 #[tokio::test]
 async fn find_asset_size_list_failure_returns_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/api/v1/repos/o/r/releases/8/assets",
@@ -2010,6 +2041,7 @@ fn default_gitea_spec() -> GiteaBackendSpec<'static> {
 /// loopback.
 #[test]
 fn run_backend_creates_release_and_uploads_one_asset() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let artifact = dir.path().join("demo.tar.gz");
     std::fs::write(&artifact, b"PAYLOAD").expect("write artifact");
@@ -2103,6 +2135,7 @@ fn run_backend_creates_release_and_uploads_one_asset() {
 /// no size probe and no upload POST.
 #[test]
 fn run_backend_skip_upload_creates_release_only() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let artifact = dir.path().join("demo.tar.gz");
     std::fs::write(&artifact, b"PAYLOAD").expect("write artifact");
@@ -2160,6 +2193,7 @@ fn run_backend_skip_upload_creates_release_only() {
 /// 404 against a real instance.
 #[test]
 fn run_backend_accepts_an_api_url_carrying_api_v1() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let artifact = dir.path().join("demo.tar.gz");
     std::fs::write(&artifact, b"PAYLOAD").expect("write artifact");
@@ -2303,6 +2337,7 @@ fn run_backend_rejects_a_download_url_without_a_scheme_or_host() {
 /// flow plus the size probe GET.
 #[test]
 fn run_backend_idempotent_skip_when_size_matches() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let artifact = dir.path().join("demo.tar.gz");
     std::fs::write(&artifact, b"PAYLOAD").expect("write artifact");
@@ -2377,6 +2412,7 @@ fn run_backend_idempotent_skip_when_size_matches() {
 /// new one renamed, so the release never lacks the asset.
 #[test]
 fn run_backend_replace_existing_swaps_in_a_temporary_copy_then_renames_it() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let artifact = dir.path().join("demo.tar.gz");
     std::fs::write(&artifact, b"PAYLOAD-NEW-LONGER").expect("write artifact");
@@ -2495,6 +2531,7 @@ fn run_backend_replace_existing_swaps_in_a_temporary_copy_then_renames_it() {
 /// the orchestrator still creates the release and uploads the asset.
 #[test]
 fn run_backend_draft_flags_warn_but_create_proceeds() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let artifact = dir.path().join("demo.tar.gz");
     std::fs::write(&artifact, b"PAYLOAD").expect("write artifact");
@@ -2635,6 +2672,7 @@ fn run_backend_no_gitea_config_returns_none() {
 /// with a "files are missing" error AFTER the release is created.
 #[test]
 fn run_backend_missing_artifact_file_errors() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     let routes = vec![
@@ -2685,6 +2723,7 @@ fn run_backend_missing_artifact_file_errors() {
 
 #[tokio::test]
 async fn an_asset_upload_outlasts_the_api_request_limit() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder_with_delays;
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("big.tar.gz");
@@ -2756,6 +2795,7 @@ fn register_combined_checksums(
 /// instance token and nothing is written to the release.
 #[test]
 fn a_live_gitea_checksums_file_is_merged_into_the_runs_own() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");

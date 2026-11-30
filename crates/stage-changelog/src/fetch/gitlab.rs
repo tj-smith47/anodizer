@@ -232,6 +232,7 @@ mod tests {
     #[test]
     #[serial_test::serial(cwd)]
     fn fetch_gitlab_commits_retries_5xx_then_succeeds() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::Ordering;
 
         // GitLab compare endpoint returns {"commits": [...]}; one commit is
@@ -294,6 +295,7 @@ mod tests {
     #[test]
     #[serial_test::serial(cwd)]
     fn fetch_gitlab_commits_short_multibyte_id_does_not_panic() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // `id` is "café" — 4 chars / 5 bytes, shorter than 7 and with a
         // multibyte char straddling byte 4: a naive `&sha[..7]` would panic.
         let body = r#"{"commits":[{"id":"café","message":"feat: add x","author_name":"Ada","author_email":"ada@example.com"}]}"#;

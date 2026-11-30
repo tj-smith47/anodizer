@@ -207,6 +207,7 @@ fn delete_client() -> reqwest::blocking::Client {
 /// wire as an actual HTTP DELETE.
 #[test]
 fn parallel_delete_2xx_counts_as_deleted() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "DELETE",
         path_pattern: "/repo/gone.tar.gz",
@@ -243,6 +244,7 @@ fn parallel_delete_2xx_counts_as_deleted() {
 /// re-run after a partial rollback doesn't print phantom failures.
 #[test]
 fn parallel_delete_404_counts_as_already_absent() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "DELETE",
         path_pattern: "/repo/missing.tar.gz",
@@ -274,6 +276,7 @@ fn parallel_delete_404_counts_as_already_absent() {
 /// warn naming the URL.
 #[test]
 fn parallel_delete_5xx_counts_as_failed_and_warns() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "DELETE",
         path_pattern: "/repo/boom.tar.gz",
@@ -349,6 +352,7 @@ fn parallel_delete_transport_error_counts_as_failed() {
 /// chunked fan-out and aggregates every bucket correctly.
 #[test]
 fn parallel_delete_mixed_batch_aggregates_all_buckets() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "DELETE",
@@ -403,6 +407,7 @@ fn parallel_delete_mixed_batch_aggregates_all_buckets() {
 /// responder records, then logs the summary line.
 #[test]
 fn rollback_issues_delete_for_recorded_url() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::config::{ArtifactoryConfig, Config};
     use anodizer_core::context::ContextOptions;
     let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -449,6 +454,7 @@ fn rollback_issues_delete_for_recorded_url() {
 /// `ARTIFACTORY_SECRET`.
 #[test]
 fn rollback_sends_the_env_bearer_trimmed() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let bearer_for = |env: anodizer_core::MapEnvSource| -> Option<String> {
         let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "DELETE",
@@ -568,6 +574,7 @@ fn an_untracked_template_url_with_an_unset_variable_is_refused() {
 /// carrying one, so its rollback names the URL by its origin only.
 #[test]
 fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::config::{ArtifactoryConfig, Config};
     use anodizer_core::context::ContextOptions;
     let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -668,6 +675,7 @@ const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
 /// at all.
 #[test]
 fn a_rollback_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let answer = |case, auth_used, uploader, credential, delete, read| DeleteAnswer {
         case,
         auth_used,

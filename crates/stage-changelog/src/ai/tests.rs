@@ -99,6 +99,7 @@ fn whitespace_only_provider_string_returns_body_unchanged() {
 
 #[test]
 fn anthropic_200_replaces_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = "{\"content\":[{\"type\":\"text\",\"text\":\"# v1.0.0\\n\\nEnhanced notes.\"}]}";
     let response: &'static str = Box::leak(json_200(body).into_boxed_str());
     let (addr, _calls) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -132,6 +133,7 @@ fn anthropic_200_replaces_body() {
 // shadow the text block — the parser scans for the first `text`-type block.
 #[test]
 fn anthropic_200_skips_leading_thinking_block() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = "{\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\"},\
 {\"type\":\"text\",\"text\":\"# Real notes\"}]}";
     let response: &'static str = Box::leak(json_200(body).into_boxed_str());
@@ -167,6 +169,7 @@ fn anthropic_200_skips_leading_thinking_block() {
 
 #[test]
 fn openai_200_replaces_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = "{\"choices\":[{\"message\":{\"content\":\"# Enhanced via OpenAI\"}}]}";
     let response: &'static str = Box::leak(json_200(body).into_boxed_str());
     let (addr, _calls) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -200,6 +203,7 @@ fn openai_200_replaces_body() {
 
 #[test]
 fn ollama_200_replaces_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = "{\"response\":\"# Local Llama notes\"}";
     let response: &'static str = Box::leak(json_200(body).into_boxed_str());
     let (addr, _calls) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -227,6 +231,7 @@ fn ollama_200_replaces_body() {
 
 #[test]
 fn anthropic_401_aborts_and_redacts() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"error":"unauthorised"}"#;
     let response: &'static str = Box::leak(
         format!(
@@ -309,6 +314,7 @@ fn anthropic_abort_path_redacts_secrets() {
 
 #[test]
 fn anthropic_503_aborts_when_fail_closed() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
     let (addr, _calls) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
@@ -341,6 +347,7 @@ fn anthropic_503_aborts_when_fail_closed() {
 
 #[test]
 fn anthropic_503_degrades_with_allow_ai_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
     let (addr, _calls) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
@@ -373,6 +380,7 @@ fn anthropic_503_degrades_with_allow_ai_failure() {
 
 #[test]
 fn prompt_from_file_is_used() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::tempdir().expect("tempdir");
     let prompt_path = tmp.path().join("prompt.txt");
     std::fs::write(
@@ -430,6 +438,7 @@ fn prompt_from_file_is_used() {
 
 #[test]
 fn prompt_from_url_expands_env_in_headers() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Two routes: one serves the prompt with an auth header echo, the second
     // is the Anthropic provider call that consumes it.
     let prompt_body = "URL-PROMPT-MARKER: {{ ReleaseNotes }}";
@@ -588,6 +597,7 @@ fn snapshot_mode_skips_ai() {
 
 #[test]
 fn ai_receives_flat_commit_list_not_grouped() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use crate::group::{CommitInfo, GroupedCommits};
     use crate::render::{ChangelogRenderOpts, render_changelog_with_provider};
     use anodizer_core::config::ChangelogGroup;

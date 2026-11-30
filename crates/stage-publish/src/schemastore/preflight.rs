@@ -486,6 +486,7 @@ mod tests {
     /// pull request token template that does not render is a blocker.
     #[test]
     fn preflight_probes_the_tokens_the_publish_sends() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use super::super::publish::TOKEN_ENV_VAR;
         use anodizer_core::config::{PullRequestConfig, RepositoryConfig};
         use anodizer_core::test_helpers::scripted_responder::{

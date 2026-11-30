@@ -482,6 +482,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn send_opencollective_two_step_flow_posts_create_then_publish() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         // Both mutations POST to the same path; `times: Some(1)` on the first
         // route serves createUpdate then exhausts, so the second request
         // falls through to the publishUpdate route.
@@ -559,6 +560,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn send_opencollective_create_401_aborts_before_publish() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/graphql/v2",
@@ -596,6 +598,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn send_opencollective_create_graphql_errors_aborts_before_publish() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         // HTTP 200 + a non-empty `errors` array on createUpdate must abort.
         let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",

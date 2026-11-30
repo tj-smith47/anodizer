@@ -242,6 +242,7 @@ mod tests {
     /// be a branch" GraphQL error documented in the caller.
     #[test]
     fn fetch_default_branch_returns_master_on_200() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 27\r\n\r\n{\"default_branch\":\"master\"}",
         ]);
@@ -254,6 +255,7 @@ mod tests {
     /// branch name the API returns instead of a hardcoded value.
     #[test]
     fn fetch_default_branch_returns_main_on_200() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 25\r\n\r\n{\"default_branch\":\"main\"}",
         ]);
@@ -268,6 +270,7 @@ mod tests {
     /// `submit_pr_via_gh_with_opts` on any typo'd `repository:` slug.
     #[test]
     fn fetch_default_branch_returns_none_on_404() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
         ]);
@@ -280,6 +283,7 @@ mod tests {
     /// an `Err` would gate PR creation on transient upstream outages.
     #[test]
     fn fetch_default_branch_returns_none_on_500() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
         ]);
@@ -293,6 +297,7 @@ mod tests {
     /// contract is the whole point of returning `Option`.
     #[test]
     fn fetch_default_branch_returns_none_on_malformed_json() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 17\r\n\r\n<html>oops</html>",
         ]);

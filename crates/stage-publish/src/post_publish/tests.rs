@@ -47,6 +47,7 @@ fn http_response(status_line: &str, body: &str) -> String {
 
 #[test]
 fn chocolatey_poller_resolves_approved_on_first_call() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let approved_html = r#"<html><body>
         <div class="callout callout-success">
           <div class="callout-header">Package Approved</div>
@@ -75,6 +76,7 @@ fn chocolatey_poller_resolves_approved_on_first_call() {
 
 #[test]
 fn chocolatey_poller_pending_then_approved() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let pending = http_response(
         "HTTP/1.1 200 OK",
         r#"<div class="callout callout-danger"><div class="callout-header">IMPORTANT</div>
@@ -104,6 +106,7 @@ fn chocolatey_poller_pending_then_approved() {
 
 #[test]
 fn chocolatey_poller_times_out_on_persistent_pending() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Pre-stage many pending responses so the listener can serve the
     // poller until it gives up on the tight timeout.
     let pending = http_response(
@@ -137,6 +140,7 @@ fn chocolatey_poller_times_out_on_persistent_pending() {
 
 #[test]
 fn chocolatey_poller_404_throughout_window_returns_timeout_not_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A package sitting in the human-moderator queue is invisible
     // (HTTP 404) by design. A chronic 404 across the entire poll
     // budget must NOT promote to Error — moderation queues routinely
@@ -170,6 +174,7 @@ fn chocolatey_poller_404_throughout_window_returns_timeout_not_error() {
 
 #[test]
 fn chocolatey_poller_visible_then_404_returns_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Regression detection: the page resolved (any 200 OK with a
     // pending callout) earlier in the run and then went 404. That
     // IS unexpected and shows up as Error so the operator sees the
@@ -204,6 +209,7 @@ fn chocolatey_poller_visible_then_404_returns_error() {
 
 #[test]
 fn winget_poller_resolves_merged_pr() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Round 1: GET /search/issues -> { total_count: 1, items: [{ pull_request: { url: "<pr_api>" } }] }
     // Round 2: GET <pr_api>      -> { state: closed, merged: true }
     let search_body =
@@ -250,6 +256,7 @@ fn winget_poller_resolves_merged_pr() {
 
 #[test]
 fn winget_poller_rejects_validation_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let pr_body = r#"{"state":"closed","merged":false,"labels":[{"name":"Validation-Hash-Verification-Failed"}]}"#;
     let (pr_addr, _pr_calls) = spawn_oneshot_http_responder(vec![Box::leak(
         http_response("HTTP/1.1 200 OK", pr_body).into_boxed_str(),
@@ -290,6 +297,7 @@ fn winget_poller_rejects_validation_error() {
 
 #[test]
 fn winget_poller_times_out_when_pr_never_found() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Every search returns total_count: 0 — the poller should keep
     // sampling until the budget runs out, then emit Timeout.
     let empty_search = http_response("HTTP/1.1 200 OK", r#"{"total_count":0,"items":[]}"#);
@@ -328,6 +336,7 @@ fn winget_poller_times_out_when_pr_never_found() {
 
 #[test]
 fn winget_poller_found_then_search_empty_returns_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Regression detection: a matching PR was located on the first
     // search, but a subsequent search returns empty (and the cached
     // PR URL hits a NetworkError that forces a re-search). The
@@ -376,6 +385,7 @@ fn winget_poller_found_then_search_empty_returns_error() {
 
 #[test]
 fn winget_poller_closed_unmerged_returns_rejected() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Confirmed-rejection signal: PR closed without merge with a
     // recognized rejection label. The poller must classify this as
     // Rejected (an actionable terminal failure) and not Pending or
@@ -419,6 +429,7 @@ fn winget_poller_closed_unmerged_returns_rejected() {
 
 #[test]
 fn run_post_publish_polls_returns_results_in_input_order() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Two chocolatey jobs, each pointed at independent listeners that
     // both serve an Approved page. The fan-out runner schedules them on
     // parallel threads but the returned `Vec<PostPublishResult>` must
@@ -521,6 +532,7 @@ fn resolve_poll_config_returns_none_when_unset() {
 
 #[test]
 fn chocolatey_burn_probe_pending_moderation_blocks() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let pending_html = r#"<html><body>
         <div class="callout callout-danger">
           <div class="callout-header">IMPORTANT</div>
@@ -541,6 +553,7 @@ fn chocolatey_burn_probe_pending_moderation_blocks() {
 
 #[test]
 fn chocolatey_burn_probe_approved_version_blocks() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let approved_html = r#"<html><body>
         <div class="callout callout-success">
           <div class="callout-header">Package Approved</div>
@@ -560,6 +573,7 @@ fn chocolatey_burn_probe_approved_version_blocks() {
 
 #[test]
 fn chocolatey_burn_probe_absent_version_is_clear() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = http_response("HTTP/1.1 404 Not Found", "not here");
     let leaked: &'static str = Box::leak(body.into_boxed_str());
     let (addr, _calls) = spawn_oneshot_http_responder(vec![leaked]);
@@ -584,6 +598,7 @@ fn chocolatey_burn_probe_unreachable_gallery_is_an_error() {
 
 #[test]
 fn winget_burn_probe_open_pr_blocks() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let search_json = r#"{
         "total_count": 1,
         "items": [{
@@ -615,6 +630,7 @@ fn winget_burn_probe_open_pr_blocks() {
 
 #[test]
 fn winget_burn_probe_merged_pr_blocks() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let search_json = r#"{
         "total_count": 1,
         "items": [{
@@ -645,6 +661,7 @@ fn winget_burn_probe_merged_pr_blocks() {
 
 #[test]
 fn winget_burn_probe_closed_unmerged_pr_is_clear() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let search_json = r#"{
         "total_count": 1,
         "items": [{
@@ -677,6 +694,7 @@ fn winget_burn_probe_closed_unmerged_pr_is_clear() {
 
 #[test]
 fn winget_burn_probe_no_match_is_clear() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let search_json = r#"{"total_count": 0, "items": []}"#;
     let body = http_response("HTTP/1.1 200 OK", search_json);
     let leaked: &'static str = Box::leak(body.into_boxed_str());
@@ -714,6 +732,7 @@ fn winget_burn_probe_unreachable_api_is_an_error() {
 
 #[test]
 fn chocolatey_burn_probe_redirect_away_is_clear() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The gallery redirecting away from the requested /<id>/<version> page
     // means that exact version page does not exist — clear, not blocked.
     let body = "HTTP/1.1 302 Found\r\nLocation: /packages/anodizer\r\nContent-Length: 0\r\n\r\n";
@@ -731,6 +750,7 @@ fn chocolatey_burn_probe_redirect_away_is_clear() {
 
 #[test]
 fn chocolatey_burn_probe_unrecognized_200_is_clear() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A 200 page with no verified moderation/approval callout is NOT
     // positive evidence — the guard's contract is refuse only on proof.
     let html = "<html><body><p>nothing recognizable here</p></body></html>";
@@ -750,6 +770,7 @@ fn chocolatey_burn_probe_unrecognized_200_is_clear() {
 
 #[test]
 fn winget_burn_probe_open_pr_behind_closed_one_blocks() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Relevance-ordered search can rank a closed-unmerged PR first; the
     // probe must classify every returned item.
     let search_json = r#"{
@@ -792,6 +813,7 @@ fn winget_burn_probe_open_pr_behind_closed_one_blocks() {
 
 #[test]
 fn winget_burn_probe_merged_removal_pr_is_clear() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let search_json = r#"{
         "total_count": 1,
         "items": [{
@@ -825,6 +847,7 @@ fn winget_burn_probe_merged_removal_pr_is_clear() {
 
 #[test]
 fn winget_poller_locates_manifest_pr_past_removal_item() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Relevance-ordered search ranks a removal PR first; the poller must
     // skip it and track the actual manifest PR.
     let search_body = r#"{"total_count":2,"items":[
@@ -872,6 +895,7 @@ fn winget_poller_locates_manifest_pr_past_removal_item() {
 /// build it once.
 #[test]
 fn chocolatey_poller_builds_its_client_once_for_every_round() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let failing: &'static str =
         Box::leak(http_response("HTTP/1.1 500 Internal Server Error", "").into_boxed_str());
     let approved: &'static str = Box::leak(
@@ -916,6 +940,7 @@ fn chocolatey_poller_builds_its_client_once_for_every_round() {
 /// poll built.
 #[test]
 fn winget_poller_builds_its_client_once_for_every_round() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let pr_body = r#"{"state":"closed","merged":true,"labels":[]}"#;
     let failing: &'static str =
         Box::leak(http_response("HTTP/1.1 500 Internal Server Error", "").into_boxed_str());

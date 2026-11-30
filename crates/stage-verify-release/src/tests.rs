@@ -935,6 +935,7 @@ fn asset_existence_orphan_published_asset_is_advisory_not_failure() {
 
 #[test]
 fn asset_existence_bails_when_release_not_found_for_tag() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // GET /releases/tags/<tag> returns 404 => find_release_by_tag yields None
     // => fetch_published_assets bails ("no release found"); the stage logs
     // that as a fetch issue and the gate fails. The publish should have created
@@ -963,6 +964,7 @@ fn asset_existence_bails_when_release_not_found_for_tag() {
 
 #[test]
 fn asset_existence_skipped_when_crate_has_no_github_repo() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A crate with a release block but no `github` resolves to Ok(None) under
     // the default GitHub token type => the asset check is skipped with a notice
     // and NO network call is made (the responder has no routes; a hit would
@@ -995,6 +997,7 @@ fn asset_existence_skipped_when_crate_has_no_github_repo() {
 
 #[test]
 fn asset_existence_bails_when_no_token_available() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // With assert_assets enabled but no token, fetch_published_assets
     // errors ("no GitHub token available"); the stage records that as a fetch
     // issue and the gate fails rather than silently skipping.
@@ -1019,6 +1022,7 @@ fn asset_existence_bails_when_no_token_available() {
 
 #[test]
 fn asset_check_disabled_makes_no_network_call() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // assert_assets=false with the gate enabled and NOT dry-run: the asset
     // path must be skipped entirely (no fetch). The responder logs zero hits.
     let (addr, log) = spawn_scripted_responder(vec![]);
@@ -2854,6 +2858,7 @@ fn landing_ctx() -> Context {
 
 #[test]
 fn npm_landing_visible_version_passes_and_stamps_verdict() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/app/1.0.0",
@@ -2875,6 +2880,7 @@ fn npm_landing_visible_version_passes_and_stamps_verdict() {
 /// "(unattributed)" because the stage entered no scope.
 #[test]
 fn landing_probe_retries_are_attributed_to_the_stage() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "GET",
@@ -2922,6 +2928,7 @@ fn stage_retries() -> u32 {
 
 #[test]
 fn npm_landing_missing_version_bails_naming_the_package() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(Vec::new());
     let mut ctx = landing_ctx();
     ctx.set_publish_report(npm_report(&format!("http://{addr}")));
@@ -3185,6 +3192,7 @@ fn run_asset_gate_submitter_only_exempts_per_crate_combined_checksums() {
 
 #[test]
 fn run_asset_gate_blocks_when_the_release_is_missing_entirely() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A genuinely missing release (no release found for the tag) is recorded
     // as an issue by verify_one_crate (matching the terminal stage's fetch
     // path) rather than propagated as Err — so it must still resolve to
@@ -3209,6 +3217,7 @@ fn run_asset_gate_blocks_when_the_release_is_missing_entirely() {
 
 #[test]
 fn run_asset_gate_disabled_makes_no_network_call() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![]);
     let mut ctx = asset_ctx(addr, vec![published_crate("app", None)]);
     ctx.config.verify_release.assert_assets = false;
@@ -3226,6 +3235,7 @@ fn run_asset_gate_disabled_makes_no_network_call() {
 
 #[test]
 fn run_asset_gate_config_disabled_emits_visible_status_line() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A config-disabled one-way-door gate auto-passing MUST be visible at
     // default verbosity, not silent — an operator reading the log needs to
     // know the pre-publish asset check never ran.
@@ -3252,6 +3262,7 @@ fn run_asset_gate_config_disabled_emits_visible_status_line() {
 
 #[test]
 fn run_asset_gate_dry_run_makes_no_network_call_and_passes() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![]);
     let mut ctx = asset_ctx(addr, vec![published_crate("app", None)]);
     ctx.options.dry_run = true;

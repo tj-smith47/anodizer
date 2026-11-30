@@ -770,6 +770,7 @@ fn own_tap_ctx(
 /// The preflight probe count for `ctx` against a responder that grants
 /// push, and the verdict.
 fn probes(mut ctx: ReleaseCtx) -> (bool, u32) {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"permissions":{"push":true}}"#;
     let (addr, calls) =
         anodizer_core::test_helpers::responder::spawn_oneshot_http_responder(vec![Box::leak(
@@ -1073,6 +1074,7 @@ fn reconcile_against(
     let _lock = anodizer_core::test_helpers::env::env_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let _base = anodizer_core::test_helpers::env::EnvGuard::set(
         "ANODIZER_GITHUB_API_BASE",
         format!("http://{addr}"),

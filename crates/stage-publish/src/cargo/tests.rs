@@ -1472,6 +1472,7 @@ fn fast_retry_policy() -> anodizer_core::retry::RetryPolicy {
 
 #[test]
 fn is_already_published_at_retries_5xx_then_succeeds() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::sync::atomic::Ordering;
 
     let body = r#"{"name":"foo","vers":"1.2.3","cksum":"abc123","yanked":false}"#.to_string();
@@ -1508,6 +1509,7 @@ fn is_already_published_at_retries_5xx_then_succeeds() {
 /// stalling the very mechanism that lets a partially-failed release converge.
 #[test]
 fn is_already_published_at_stops_on_an_already_elapsed_deadline() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::sync::atomic::Ordering;
 
     let (addr, calls) = spawn_oneshot_http_responder(vec![
@@ -1548,6 +1550,7 @@ fn is_already_published_at_stops_on_an_already_elapsed_deadline() {
 /// silently shorten the attempt ladder for callers with no invocation budget.
 #[test]
 fn is_already_published_at_runs_the_full_ladder_without_a_deadline() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::sync::atomic::Ordering;
 
     let (addr, calls) = spawn_oneshot_http_responder(vec![
@@ -1575,6 +1578,7 @@ fn is_already_published_at_runs_the_full_ladder_without_a_deadline() {
 
 #[test]
 fn is_already_published_at_404_maps_to_ok_none() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A 404 must NOT retry and must return Ok(None) — preserving
     // the "crate never published" signal that the publish pipeline
     // relies on to skip the drift check.
@@ -1603,6 +1607,7 @@ fn is_already_published_at_404_maps_to_ok_none() {
 /// gateway through an auth proxy.
 #[test]
 fn is_already_published_at_redacts_bearer_in_error_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let leaky = "Authorization: Bearer ghp_FAKETOKEN1234567890abcdefg denied";
     let body_len = leaky.len();
     // 401 fast-fails (4xx) so a single response suffices.
@@ -1637,6 +1642,7 @@ fn is_already_published_at_redacts_bearer_in_error_body() {
 /// the publisher loop must emit "skipped" and NOT attempt to POST.
 #[test]
 fn skip_on_version_exists_no_cksum_comparison() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::sync::atomic::Ordering;
 
     // Serve a JSONL body that says version 1.2.3 is published (with a cksum).
@@ -1679,6 +1685,7 @@ fn skip_on_version_exists_no_cksum_comparison() {
 // `published crate '<name>'` as the only default-level per-crate output.
 #[test]
 fn index_confirmation_rides_at_verbose_not_default() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::LogLevel;
 
     let body = r#"{"name":"myapp","vers":"1.2.3","cksum":"deadbeef","yanked":false}"#;
@@ -1719,6 +1726,7 @@ fn index_confirmation_rides_at_verbose_not_default() {
 
 #[test]
 fn poll_index_times_out_after_retrying_non_success_and_transport_errors() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The propagation poll must not confirm on a 404 (version-not-yet-there)
     // and must keep retrying — through a non-success status AND the transport
     // error the oneshot server produces once it has closed — until the
@@ -2739,6 +2747,7 @@ fn wait_for_workspace_deps_no_op_when_no_deps() {
 /// real crates.io.
 #[test]
 fn probe_dep_on_index_returns_true_when_version_present() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = r#"{"name":"cfgd-core","vers":"0.4.0","cksum":"abc","yanked":false}"#;
     let body_len = body.len();
     let resp: &'static str = Box::leak(
@@ -2757,6 +2766,7 @@ fn probe_dep_on_index_returns_true_when_version_present() {
 /// "dep present."
 #[test]
 fn probe_dep_on_index_returns_false_when_version_absent() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Index has 0.3.0 but the wait is for 0.4.0.
     let body = r#"{"name":"cfgd-core","vers":"0.3.0","cksum":"old","yanked":false}"#;
     let body_len = body.len();
@@ -2776,6 +2786,7 @@ fn probe_dep_on_index_returns_false_when_version_absent() {
 /// upstream Release.yml run may still be in flight.
 #[test]
 fn probe_dep_on_index_returns_false_on_404() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"]);
     let client =
@@ -4420,6 +4431,7 @@ fn run_cargo_publish_with_retry_returns_spawn_failure() {
 
 #[test]
 fn a_published_crate_download_outlasts_the_api_request_limit() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let addr = anodizer_core::test_helpers::responder::spawn_slow_five_byte_body(
         "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
     );

@@ -1072,6 +1072,7 @@ fn an_http_error_over_a_context_inner_prints_each_message_once() {
 /// failure once.
 #[test]
 fn the_retry_helpers_error_names_the_failure_once() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     use crate::test_helpers::responder::spawn_oneshot_http_responder;
     let (addr, _calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\ngone",
@@ -1097,6 +1098,7 @@ fn the_retry_helpers_error_names_the_failure_once() {
 /// its origin, so the userinfo, path and query are printed by none of them.
 #[tokio::test]
 async fn a_spent_transport_ladder_names_the_call_once() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let addr = crate::test_helpers::refusing_addr::refusing_addr();
     let url = format!("http://user:PASSWORD@{addr}/hooks/SECRETPATH?token=SECRETQUERY");
     let policy = RetryPolicy {
@@ -1243,6 +1245,7 @@ use crate::test_helpers::responder::spawn_oneshot_http_responder;
 
 #[test]
 fn retry_http_blocking_success_returns_first_attempt() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]);
     let client = reqwest::blocking::Client::builder()
@@ -1269,6 +1272,7 @@ fn retry_http_blocking_success_returns_first_attempt() {
 
 #[test]
 fn retry_http_blocking_retries_5xx_then_succeeds() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
@@ -1296,6 +1300,7 @@ fn retry_http_blocking_retries_5xx_then_succeeds() {
 
 #[test]
 fn retry_http_blocking_deadline_past_stops_after_one_attempt() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
@@ -1328,6 +1333,7 @@ fn retry_http_blocking_deadline_past_stops_after_one_attempt() {
 
 #[test]
 fn retry_http_blocking_4xx_fast_fails_no_retry() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found",
     ]);
@@ -1363,6 +1369,7 @@ fn retry_http_blocking_4xx_fast_fails_no_retry() {
 
 #[test]
 fn retry_http_blocking_redirect_class_alters_success_predicate() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, _calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n",
     ]);
@@ -1392,6 +1399,7 @@ fn retry_http_blocking_redirect_class_alters_success_predicate() {
 
 #[test]
 fn retry_http_blocking_bytes_preserves_non_utf8_body() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     // A body with invalid-UTF-8 byte sequences (gzip magic + a bare
     // continuation byte) proves the bytes variant does not run a lossy
     // UTF-8 pass over the success payload — `resp.text()` would silently
@@ -1439,6 +1447,7 @@ fn retry_http_blocking_bytes_preserves_non_utf8_body() {
 
 #[test]
 fn retry_http_blocking_bytes_4xx_fast_fails_no_retry() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found",
     ]);
@@ -1473,6 +1482,7 @@ fn retry_http_blocking_bytes_4xx_fast_fails_no_retry() {
 
 #[test]
 fn retry_http_blocking_bytes_retries_5xx_then_succeeds() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
@@ -1503,6 +1513,7 @@ fn retry_http_blocking_bytes_retries_5xx_then_succeeds() {
 /// retried, never handed back as the payload.
 #[test]
 fn retry_http_blocking_bytes_retries_a_success_whose_body_breaks_off() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc",
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
@@ -1533,6 +1544,7 @@ fn retry_http_blocking_bytes_retries_a_success_whose_body_breaks_off() {
 /// `Content-Length`, as the bytes variant does.
 #[test]
 fn retry_http_blocking_retries_a_success_whose_body_breaks_off() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"value\":",
         "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"value\":1}",
@@ -1564,6 +1576,7 @@ fn retry_http_blocking_retries_a_success_whose_body_breaks_off() {
 /// success body breaks off; the body is the read-error text.
 #[test]
 fn retry_http_blocking_best_effort_sends_a_success_whose_body_breaks_off_once() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"id\":",
         "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n{\"id\":2}",
@@ -1594,6 +1607,7 @@ fn retry_http_blocking_best_effort_sends_a_success_whose_body_breaks_off_once() 
 /// A failure status still retries through the best-effort helper.
 #[test]
 fn retry_http_blocking_best_effort_retries_a_failure_status() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nbusy",
         "HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok",
@@ -1624,6 +1638,7 @@ fn retry_http_blocking_best_effort_retries_a_failure_status() {
 /// and retries a body that breaks off.
 #[test]
 fn retry_http_blocking_download_retries_a_body_that_breaks_off() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc",
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
@@ -1656,6 +1671,7 @@ fn retry_http_blocking_download_retries_a_body_that_breaks_off() {
 /// `success_class` predicate's redirect arm for the bytes path.
 #[test]
 fn retry_http_blocking_bytes_redirect_class_is_success() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, _calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n",
     ]);
@@ -1688,6 +1704,7 @@ fn retry_http_blocking_bytes_redirect_class_is_success() {
 /// async variants have their own transport tests).
 #[test]
 fn retry_http_blocking_bytes_transport_error_retries_then_fails() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let attempts = std::sync::Arc::new(AtomicU32::new(0));
     let attempts_inner = attempts.clone();
     let client = reqwest::blocking::Client::builder()
@@ -1729,6 +1746,7 @@ fn retry_http_blocking_bytes_transport_error_retries_then_fails() {
 /// pure classifier is tested end-to-end without a public `reqwest::Error` ctor.
 #[test]
 fn classify_http_sync_maps_status_and_transport_to_controlflow() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(2))
         // Hand 3xx responses to the classifier without following them.
@@ -1802,6 +1820,7 @@ fn classify_http_sync_maps_status_and_transport_to_controlflow() {
 
 #[tokio::test]
 async fn retry_http_async_success_returns_first_attempt() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]);
     let client = reqwest::Client::builder()
@@ -1830,6 +1849,7 @@ async fn retry_http_async_success_returns_first_attempt() {
 
 #[tokio::test]
 async fn retry_http_async_retries_5xx_then_succeeds() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
@@ -1858,6 +1878,7 @@ async fn retry_http_async_retries_5xx_then_succeeds() {
 
 #[tokio::test]
 async fn retry_http_async_4xx_fast_fails_no_retry() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found",
     ]);
@@ -1894,6 +1915,7 @@ async fn retry_http_async_4xx_fast_fails_no_retry() {
 
 #[tokio::test]
 async fn retry_http_async_429_retries_then_succeeds() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     // 429 (Too Many Requests) is the second retriable class alongside
     // 5xx. Ensures the helper doesn't accidentally fast-fail on rate
     // limits — a regression here would defeat the whole point of
@@ -1930,10 +1952,11 @@ async fn retry_http_async_429_retries_then_succeeds() {
 // refused, EOF, TLS handshake failure, etc.) is the single most
 // important path to prove: it is the one the helper claims to retry
 // and that publishers rely on for resilience against transient network
-// blips. The pattern below dials the RFC 2606-reserved `.invalid` TLD,
-// which is guaranteed never to resolve, so every attempt fails at the
-// DNS-resolution stage in a few milliseconds on Linux, macOS, and
-// Windows alike.
+// blips. The pattern below dials the refusing loopback address
+// (`test_helpers::refusing_addr`), so every attempt fails at the connect
+// and no lookup or request leaves the machine (Windows reports the refusal
+// after about 2 s; the 500 ms client timeout fails it sooner, still as a
+// transport error).
 //
 // Tested here:
 //   1. the helper retries (attempt counter > 1)
@@ -1941,16 +1964,11 @@ async fn retry_http_async_429_retries_then_succeeds() {
 // The outer attempt counter is incremented inside the closure, so it
 // sees one bump per attempt regardless of the underlying transport
 // outcome.
-//
-// RFC 2606 (https://datatracker.ietf.org/doc/html/rfc2606) reserves the
-// `.invalid` TLD precisely for this purpose; using it removes any
-// dependence on OS-level TCP semantics (Windows' kernel can retransmit
-// SYN against an unbound loopback port until the connect timeout fires
-// rather than refusing synchronously like Linux + macOS do).
-const TRANSPORT_FAIL_URL: &str = "http://nonexistent.invalid/";
+const TRANSPORT_FAIL_URL: &str = "http://127.0.0.1:1/";
 
 #[test]
 fn retry_http_blocking_transport_error_retries_then_fails() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let attempts = std::sync::Arc::new(AtomicU32::new(0));
     let attempts_inner = attempts.clone();
     let client = reqwest::blocking::Client::builder()
@@ -1987,6 +2005,7 @@ fn retry_http_blocking_transport_error_retries_then_fails() {
 
 #[tokio::test]
 async fn retry_http_async_transport_error_retries_then_fails() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let attempts = std::sync::Arc::new(AtomicU32::new(0));
     let attempts_inner = attempts.clone();
     let client = reqwest::Client::builder()
@@ -2174,6 +2193,7 @@ fn a_rate_limited_response_names_the_wait_its_headers_ask_for() {
 /// backoff, and the retry succeeds.
 #[test]
 fn a_429_with_retry_after_sleeps_the_asked_wait_then_retries() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     use crate::test_helpers::responder::spawn_oneshot_http_responder;
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n",
@@ -2208,6 +2228,7 @@ fn a_429_with_retry_after_sleeps_the_asked_wait_then_retries() {
 /// backoff and is retried like any other retriable status.
 #[test]
 fn a_429_without_a_wait_header_falls_back_to_the_policy_backoff() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     use crate::test_helpers::responder::spawn_oneshot_http_responder;
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n",
@@ -2232,6 +2253,7 @@ fn a_429_without_a_wait_header_falls_back_to_the_policy_backoff() {
 /// untouched.
 #[test]
 fn a_rate_limit_reset_is_the_wait_on_the_bytes_variant() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     use crate::test_helpers::responder::spawn_oneshot_http_responder_bytes;
     // The header is whole seconds and `now` is truncated, so one second
     // ahead can already be in the past when a loaded host reads the 429,
@@ -2285,6 +2307,7 @@ fn a_rate_limit_reset_is_the_wait_on_the_bytes_variant() {
 /// The async variant honors the same header.
 #[tokio::test]
 async fn a_429_with_retry_after_is_honored_on_the_async_variant() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     use crate::test_helpers::responder::spawn_oneshot_http_responder;
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n",
@@ -2320,6 +2343,7 @@ async fn a_429_with_retry_after_is_honored_on_the_async_variant() {
 /// sleep, the exhausted context on the error.
 #[test]
 fn a_retry_after_past_the_deadline_gives_up_without_sleeping() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     use crate::test_helpers::responder::spawn_oneshot_http_responder;
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\n\r\n",
@@ -2357,6 +2381,7 @@ fn a_retry_after_past_the_deadline_gives_up_without_sleeping() {
 /// exhausted-attempts context a spent ladder carries.
 #[test]
 fn a_fast_fail_is_returned_without_the_exhausted_context() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     use crate::test_helpers::responder::spawn_oneshot_http_responder;
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\ngone",

@@ -729,6 +729,7 @@ mod tests {
         );
         let (addr, _calls) = spawn_oneshot_http_responder(vec![resp]);
         let _env = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let _harness = EnvGuard::set("ANODIZE_TEST_HARNESS", "1");
         let _index = EnvGuard::set(
             "ANODIZER_TEST_CRATES_IO_INDEX_BASE",

@@ -783,6 +783,7 @@ mod publisher_tests {
     /// still carries the key header the push itself will send.
     #[test]
     fn chocolatey_key_probe_asks_the_service_document_and_accepts_any_content_type() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::test_helpers::responder::spawn_request_capturing_responder;
         let (addr, captured) =
             spawn_request_capturing_responder("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
@@ -812,6 +813,7 @@ mod publisher_tests {
 
     #[test]
     fn chocolatey_preflight_passes_when_key_accepted() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // 2xx from the push endpoint with the key header ⇒ Pass.
         let (addr, _c) = spawn_oneshot_http_responder(vec![http("200 OK", "")]);
         let ctx = TestContextBuilder::new()
@@ -831,6 +833,7 @@ mod publisher_tests {
     /// routes through `FailSeverity::for_required` like every sibling publisher.
     #[test]
     fn chocolatey_preflight_optional_warns_when_key_rejected() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![http("403 Forbidden", "")]);
         let ctx = TestContextBuilder::new()
             .crates(vec![choco_crate_src("demo", &format!("http://{addr}/"))])
@@ -848,6 +851,7 @@ mod publisher_tests {
     /// docstring defends. Same probe, severity flipped by the required override.
     #[test]
     fn chocolatey_preflight_required_blocks_when_key_rejected() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![http("403 Forbidden", "")]);
         let ctx = TestContextBuilder::new()
             .crates(vec![choco_crate_src("demo", &format!("http://{addr}/"))])

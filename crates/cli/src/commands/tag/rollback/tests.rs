@@ -3484,6 +3484,7 @@ fn rollback_rows(repo: &Path, rel: &str) -> Vec<(String, String)> {
 #[serial(cwd)]
 #[cfg(unix)]
 fn a_rollback_that_leaves_a_target_keeps_the_tags_until_a_rerun_withdraws_it() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };
@@ -3627,6 +3628,7 @@ fn a_rollback_that_leaves_a_target_keeps_the_tags_until_a_rerun_withdraws_it() {
 #[serial(cwd)]
 #[cfg(unix)]
 fn the_left_in_place_refusal_quoted_in_the_resilience_docs_is_what_rollback_prints() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::LogLevel;
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
@@ -3692,6 +3694,7 @@ fn the_left_in_place_refusal_quoted_in_the_resilience_docs_is_what_rollback_prin
 #[serial(cwd)]
 #[cfg(unix)]
 fn an_absence_the_rollback_cannot_prove_keeps_the_tags_until_forced() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };
@@ -3763,6 +3766,7 @@ fn an_absence_the_rollback_cannot_prove_keeps_the_tags_until_forced() {
 #[serial(cwd)]
 #[cfg(unix)]
 fn run_unwinds_recorded_publishers_before_deleting_tags() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A clean run summary clears the published-state guard with no
     // network (a summarized tag never reaches the gh release probe, and
     // the config publishes to no immutable registry), so what this tests

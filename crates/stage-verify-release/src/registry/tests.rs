@@ -114,6 +114,7 @@ fn docker_hub_references_are_asked_of_the_distribution_endpoint() {
 /// digest is defined to be.
 #[test]
 fn a_served_manifest_answers_with_its_own_content_digest() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _calls) =
         spawn_oneshot_http_responder(vec![canned_http_response("200 OK", MANIFEST_BODY)]);
     let digest = probe_local(addr, "owner/app", "1.0.0").unwrap();
@@ -122,6 +123,7 @@ fn a_served_manifest_answers_with_its_own_content_digest() {
 
 #[test]
 fn an_unknown_reference_answers_absent_rather_than_failing() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _calls) =
         spawn_oneshot_http_responder(vec![canned_http_response("404 Not Found", "")]);
     assert_eq!(probe_local(addr, "owner/app", "1.0.0").unwrap(), None);
@@ -132,6 +134,7 @@ fn an_unknown_reference_answers_absent_rather_than_failing() {
 /// holding one.
 #[test]
 fn an_unanswerable_challenge_is_an_error_not_an_absence() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _calls) =
         spawn_oneshot_http_responder(vec![canned_http_response("401 Unauthorized", "")]);
     let err = probe_local(addr, "owner/app", "1.0.0").expect_err("401 is unverifiable");
@@ -142,6 +145,7 @@ fn an_unanswerable_challenge_is_an_error_not_an_absence() {
 /// token there and re-asks the manifest with it.
 #[test]
 fn a_bearer_challenge_is_exchanged_for_a_token_and_the_ask_repeats() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder_with(|addr| {
         let token = "{\"token\":\"tok\"}";
         vec![
@@ -175,6 +179,7 @@ fn a_bearer_challenge_is_exchanged_for_a_token_and_the_ask_repeats() {
 /// authorizes the re-ask the same way.
 #[test]
 fn an_access_token_is_read_the_same_way_as_a_token() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder_with(|addr| {
         let token = "{\"access_token\":\"tok\"}";
         vec![
@@ -203,6 +208,7 @@ fn an_access_token_is_read_the_same_way_as_a_token() {
 /// there is no token to make it with.
 #[test]
 fn a_token_endpoint_that_refuses_leaves_the_registrys_own_401() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder_with(|addr| {
         vec![
             bearer_challenge(addr),
@@ -222,6 +228,7 @@ fn a_token_endpoint_that_refuses_leaves_the_registrys_own_401() {
 /// behind a proxy, say) is the same non-answer as a refusal.
 #[test]
 fn a_token_endpoint_answering_something_other_than_json_is_a_non_answer() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder_with(|addr| {
         vec![
             bearer_challenge(addr),
@@ -237,6 +244,7 @@ fn a_token_endpoint_answering_something_other_than_json_is_a_non_answer() {
 /// probe reports the 401 rather than re-asking with an empty credential.
 #[test]
 fn a_json_answer_naming_no_token_key_is_a_non_answer() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder_with(|addr| {
         vec![
             bearer_challenge(addr),
@@ -338,6 +346,7 @@ fn every_loopback_spelling_is_asked_over_plain_http() {
 /// answer is preferred over re-deriving one from the served document.
 #[test]
 fn the_digest_the_registry_names_is_preferred_over_the_body_hash() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let named = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let (addr, _calls) = spawn_oneshot_http_responder_with(|_| {
         vec![format!(
@@ -360,6 +369,7 @@ fn the_digest_the_registry_names_is_preferred_over_the_body_hash() {
 /// serves.
 #[test]
 fn a_manifest_that_is_not_text_still_answers_with_its_own_content_digest() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let raw = b"{\"schemaVersion\":2,\"x\":\"\xff\"}".to_vec();
     let mut response =
         format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", raw.len()).into_bytes();
@@ -380,6 +390,7 @@ fn a_manifest_that_is_not_text_still_answers_with_its_own_content_digest() {
 #[test]
 #[serial_test::serial(env)]
 fn a_basic_challenge_is_answered_with_the_stored_credential() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, requests) = spawn_capturing_http_responder_with(|_| {
         vec![
             "HTTP/1.1 401 Unauthorized\r\n\
@@ -409,6 +420,7 @@ fn a_basic_challenge_is_answered_with_the_stored_credential() {
 #[test]
 #[serial_test::serial(env)]
 fn a_stored_credential_is_sent_to_the_token_endpoint() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, requests) = spawn_capturing_http_responder_with(|addr| {
         let token = "{\"token\":\"tok\"}";
         vec![

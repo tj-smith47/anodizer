@@ -205,6 +205,7 @@ mod tests {
 
     #[test]
     fn from_url_success_returns_body() {
+        let _offline = crate::test_helpers::network_guard::offline_process_locked();
         let body = "remote header body";
         let body_len = body.len();
         let response: &'static str = Box::leak(
@@ -222,6 +223,7 @@ mod tests {
 
     #[test]
     fn from_url_renders_header_values_and_sends_them_verbatim() {
+        let _offline = crate::test_helpers::network_guard::offline_process_locked();
         let response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
         let (addr, captured) = spawn_request_capturing_responder(response);
 
@@ -300,6 +302,7 @@ mod tests {
 
     #[test]
     fn from_url_bails_when_body_exceeds_cap() {
+        let _offline = crate::test_helpers::network_guard::offline_process_locked();
         // 256 KiB + 1 byte body — the cap is a strict `>` check.
         let oversize = "x".repeat(MAX_BODY_BYTES + 1);
         let body_len = oversize.len();
@@ -325,6 +328,7 @@ mod tests {
     /// its query values masked.
     #[test]
     fn a_failed_from_url_fetch_masks_the_query_of_its_url() {
+        let _offline = crate::test_helpers::network_guard::offline_process_locked();
         let src = ContentSource::FromUrl {
             from_url: "http://127.0.0.1:1/raw/a.md?private_token=SECRETQUERY".to_string(),
             headers: None,
@@ -425,6 +429,7 @@ mod tests {
 
     #[test]
     fn from_url_4xx_fast_fails_no_retry() {
+        let _offline = crate::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
         ]);
@@ -444,6 +449,7 @@ mod tests {
 
     #[test]
     fn from_url_5xx_exhausts_retries_then_fails() {
+        let _offline = crate::test_helpers::network_guard::offline_process_locked();
         // Drive exactly POLICY.max_attempts canned 500s so the responder
         // counter matches the configured retry budget. Wiring through the
         // const means a future bump of POLICY.max_attempts updates the
@@ -474,6 +480,7 @@ mod tests {
     /// header without the template's text.
     #[test]
     fn from_url_renders_header_values_as_credentials() {
+        let _offline = crate::test_helpers::network_guard::offline_process_locked();
         let response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
         let (addr, captured) = spawn_request_capturing_responder(response);
         let mut ctx = ctx();

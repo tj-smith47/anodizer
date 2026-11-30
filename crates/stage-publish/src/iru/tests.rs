@@ -227,6 +227,7 @@ fn err_text(result: anyhow::Result<PublishEvidence>) -> String {
 
 #[test]
 fn a_create_sends_the_three_steps_with_the_documented_bodies() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(create_routes);
     let a = file_artifact(dir.path(), "demo.pkg", ArtifactKind::MacOsPackage, b"pkg");
@@ -299,6 +300,7 @@ fn a_create_sends_the_three_steps_with_the_documented_bodies() {
 
 #[test]
 fn the_install_type_is_derived_from_each_extension_on_create() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     for (file, kind, expected) in [
         ("demo.zip", ArtifactKind::Archive, "zip"),
         ("demo.pkg", ArtifactKind::MacOsPackage, "package"),
@@ -324,6 +326,7 @@ fn the_install_type_is_derived_from_each_extension_on_create() {
 
 #[test]
 fn an_update_patches_the_escaped_id_with_only_the_file_key() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(|addr| {
         vec![
@@ -363,6 +366,7 @@ fn an_update_patches_the_escaped_id_with_only_the_file_key() {
 
 #[test]
 fn an_update_sends_the_configured_fields_an_empty_string_and_bools_as_words() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(|addr| {
         vec![
@@ -402,6 +406,7 @@ fn an_update_sends_the_configured_fields_an_empty_string_and_bools_as_words() {
 
 #[test]
 fn two_artifacts_in_create_mode_upload_and_create_each() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(|addr| {
         vec![
@@ -444,6 +449,7 @@ fn two_artifacts_in_create_mode_upload_and_create_each() {
 
 #[test]
 fn a_library_item_id_with_two_artifacts_is_refused_before_any_call() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(create_routes);
     let a = file_artifact(dir.path(), "a.pkg", ArtifactKind::MacOsPackage, b"a");
@@ -466,6 +472,8 @@ fn a_library_item_id_with_two_artifacts_is_refused_before_any_call() {
 /// Run with `artifacts` against a responder and return the skip line, the
 /// outcome and the requests made.
 fn run_expecting_skip(cfg_edit: impl FnOnce(&mut IruConfig), artifacts: Vec<Artifact>) -> String {
+    // Every caller holds the env lock, which is not reentrant.
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (addr, log) = spawn_scripted_responder_with(create_routes);
     let mut cfg = base_cfg(&format!("http://{addr}"));
     cfg_edit(&mut cfg);
@@ -485,6 +493,7 @@ fn run_expecting_skip(cfg_edit: impl FnOnce(&mut IruConfig), artifacts: Vec<Arti
 
 #[test]
 fn a_non_darwin_artifact_is_ignored() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(create_routes);
     let mac = file_artifact(dir.path(), "demo.pkg", ArtifactKind::MacOsPackage, b"m");
@@ -506,6 +515,7 @@ fn a_non_darwin_artifact_is_ignored() {
 
 #[test]
 fn only_non_darwin_artifacts_skip_with_the_macos_text() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("demo.zip");
     std::fs::write(&path, b"l").unwrap();
@@ -524,6 +534,7 @@ fn only_non_darwin_artifacts_skip_with_the_macos_text() {
 
 #[test]
 fn nothing_selected_skips_with_the_no_artifacts_text() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     assert_eq!(
         run_expecting_skip(|_| {}, Vec::new()),
         "skipped iru — no artifacts found matching the given filters"
@@ -568,6 +579,8 @@ fn run_expecting_config_error(
     kind: ArtifactKind,
     cfg_edit: impl FnOnce(&mut IruConfig),
 ) -> String {
+    // Every caller holds the env lock, which is not reentrant.
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(create_routes);
     let a = file_artifact(dir.path(), file, kind, b"x");
@@ -584,6 +597,7 @@ fn run_expecting_config_error(
 
 #[test]
 fn the_field_rules_are_checked_on_create_against_the_derived_install_type() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     assert_eq!(
         run_expecting_config_error("demo.zip", ArtifactKind::Archive, |_| {}),
         "install_type is zip, but unzip_location is not set"
@@ -604,6 +618,7 @@ fn the_field_rules_are_checked_on_create_against_the_derived_install_type() {
 
 #[test]
 fn on_update_only_a_conflict_inside_the_config_is_refused() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     assert_eq!(
         run_expecting_config_error("demo.pkg", ArtifactKind::MacOsPackage, |c| {
             c.library_item_id = Some("42".to_string());
@@ -641,6 +656,7 @@ fn on_update_only_a_conflict_inside_the_config_is_refused() {
 
 #[test]
 fn a_block_whose_check_waits_for_the_gate_is_refused_at_run_time_before_any_request() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     for gate in [
         (|c: &mut IruConfig| c.skip = Some(StringOrBool::String("{{ Env.OFF }}".to_string())))
             as fn(&mut IruConfig),
@@ -672,6 +688,7 @@ fn a_block_whose_check_waits_for_the_gate_is_refused_at_run_time_before_any_requ
 
 #[test]
 fn an_artifact_of_another_type_or_no_custom_app_type_is_refused() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     assert_eq!(
         run_expecting_config_error("demo.dmg", ArtifactKind::DiskImage, |c| {
             c.install_type = Some(IruInstallType::Package);
@@ -688,6 +705,7 @@ fn an_artifact_of_another_type_or_no_custom_app_type_is_refused() {
 
 #[test]
 fn skip_and_if_gates_skip_without_a_call() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let a = file_artifact(dir.path(), "demo.pkg", ArtifactKind::MacOsPackage, b"m");
     assert_eq!(
@@ -715,6 +733,7 @@ type ConfigCase = (&'static str, fn(&mut IruConfig), &'static str);
 
 #[test]
 fn a_template_that_does_not_render_or_renders_empty_is_reported() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let cases: [ConfigCase; 6] = [
         (
             "skip",
@@ -759,6 +778,7 @@ fn a_template_that_does_not_render_or_renders_empty_is_reported() {
 
 #[test]
 fn a_missing_or_blank_token_is_refused_with_both_sources_named() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     for env in [&[][..], &[("IRU_API_TOKEN", "   ")][..]] {
         let dir = tempfile::tempdir().unwrap();
         let (addr, log) = spawn_scripted_responder_with(create_routes);
@@ -802,6 +822,7 @@ fn the_config_token_comes_before_the_variable_and_is_trimmed() {
 
 #[test]
 fn a_config_token_authenticates_every_call_and_is_recorded_by_field() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(create_routes);
     let a = file_artifact(dir.path(), "demo.pkg", ArtifactKind::MacOsPackage, b"m");
@@ -830,6 +851,8 @@ fn run_failing(
     routes: impl FnOnce(std::net::SocketAddr) -> Vec<ScriptedRoute>,
     cfg_edit: impl FnOnce(&mut IruConfig),
 ) -> (String, Requests, Option<PublishEvidence>) {
+    // Every caller holds the env lock, which is not reentrant.
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(routes);
     let a = file_artifact(dir.path(), "demo.pkg", ArtifactKind::MacOsPackage, b"m");
@@ -842,6 +865,7 @@ fn run_failing(
 
 #[test]
 fn a_failed_upload_init_stops_before_the_upload() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (text, log, kept) = run_failing(
         |_| {
             vec![route(
@@ -881,6 +905,7 @@ fn a_failed_upload_init_stops_before_the_upload() {
 
 #[test]
 fn a_failed_s3_upload_stops_before_the_save() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (text, log, kept) = run_failing(
         |addr| {
             vec![
@@ -900,6 +925,7 @@ fn a_failed_s3_upload_stops_before_the_save() {
 
 #[test]
 fn a_rejected_create_or_update_names_the_save() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (text, _, kept) = run_failing(
         |addr| {
             vec![
@@ -933,6 +959,7 @@ fn a_rejected_create_or_update_names_the_save() {
 
 #[test]
 fn a_second_artifact_failing_keeps_the_first_for_the_failed_row() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, _) = spawn_scripted_responder_with(|addr| {
         vec![
@@ -969,6 +996,7 @@ fn a_second_artifact_failing_keeps_the_first_for_the_failed_row() {
 
 #[test]
 fn a_create_retries_only_503_and_429() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(|addr| {
         vec![
@@ -1012,6 +1040,7 @@ fn a_create_retries_only_503_and_429() {
 
 #[test]
 fn the_upload_init_and_an_update_retry_a_502_and_a_429() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let rate_limited =
         "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 4\r\n\r\nslow";
@@ -1054,6 +1083,7 @@ fn the_upload_init_and_an_update_retry_a_502_and_a_429() {
 
 #[test]
 fn a_missing_file_fails_before_any_upload() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder_with(create_routes);
     let a = artifact(
         PathBuf::from("/nonexistent/iru/demo.pkg"),
@@ -1093,6 +1123,7 @@ fn sha_of(bytes: &[u8]) -> String {
 }
 
 fn reconcile_update(item: &'static str) -> ReconcileState {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, _) = spawn_scripted_responder_with(move |_| {
         vec![route(
@@ -1132,6 +1163,7 @@ fn reconcile_in_update_mode_compares_the_item_sha256() {
 
 #[test]
 fn reconcile_in_create_mode_reads_every_page_and_matches_name_and_sha256() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let sha = sha_of(b"a");
     let (addr, log) = spawn_scripted_responder_with(move |addr| {
@@ -1163,6 +1195,7 @@ fn reconcile_in_create_mode_reads_every_page_and_matches_name_and_sha256() {
 
 #[test]
 fn a_partial_match_reconciles_absent_and_the_run_uploads_only_the_rest() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let sha = sha_of(b"a");
     let (addr, log) = spawn_scripted_responder_with(move |addr| {
@@ -1207,6 +1240,7 @@ fn a_partial_match_reconciles_absent_and_the_run_uploads_only_the_rest() {
 
 #[test]
 fn a_rejected_token_reconciles_unknown() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, _) = spawn_scripted_responder_with(|_| {
         vec![route(
@@ -1260,6 +1294,8 @@ fn rollback(
     routes: impl FnOnce(std::net::SocketAddr) -> Vec<ScriptedRoute>,
     left: Option<&str>,
 ) -> (Requests, LogCapture, String) {
+    // Every caller holds the env lock, which is not reentrant.
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (addr, log) = spawn_scripted_responder_with(routes);
     let base = format!("http://{addr}");
     let mut evidence = evidence.clone();
@@ -1290,6 +1326,7 @@ fn rollback(
 /// one, so its rollback names the Iru API by its origin only.
 #[test]
 fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let mut json = serde_json::to_value(snapshot("", "i1", IruMode::Created)).unwrap();
     json.as_object_mut().unwrap().remove("url_carries_secret");
     let old: IruTargetSnapshot = serde_json::from_value(json).expect("an old record decodes");
@@ -1338,6 +1375,7 @@ fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
 /// tell an absent item from one the token cannot see.
 #[test]
 fn rollback_reads_a_404_as_gone_only_when_the_library_listing_leaves_it_out() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let evidence = evidence_of(vec![
         snapshot("", "i1", IruMode::Created),
         snapshot("", "i2", IruMode::Created),
@@ -1455,6 +1493,7 @@ fn rollback_reads_a_404_as_gone_only_when_the_library_listing_leaves_it_out() {
 
 #[test]
 fn rollback_points_an_updated_item_back_at_its_previous_file() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let mut t = snapshot("", "42", IruMode::Updated);
     t.previous_file_key = Some("fk-old".to_string());
     t.previous_name = Some("Old".to_string());
@@ -1484,6 +1523,7 @@ fn rollback_points_an_updated_item_back_at_its_previous_file() {
 
 #[test]
 fn a_rejected_restore_warns_with_the_item_the_key_and_the_fields_left_changed() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let mut t = snapshot("", "42", IruMode::Updated);
     t.previous_file_key = Some("fk-old".to_string());
     let evidence = evidence_of(vec![t]);
@@ -1519,6 +1559,7 @@ fn a_rejected_restore_warns_with_the_item_the_key_and_the_fields_left_changed() 
 
 #[test]
 fn rollback_leaves_an_existing_item_and_warns_on_empty_evidence() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let evidence = evidence_of(vec![snapshot("", "1", IruMode::Existing)]);
     let (log, capture, _) = rollback(
         base_cfg("http://iru.invalid"),
@@ -1546,6 +1587,7 @@ fn preflight(
     library_item_id: Option<&str>,
     routes: impl FnOnce(std::net::SocketAddr) -> Vec<ScriptedRoute>,
 ) -> (PreflightCheck, Requests) {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder_with(routes);
     let mut cfg = base_cfg(&format!("http://{addr}"));
     cfg.library_item_id = library_item_id.map(str::to_string);
@@ -1619,6 +1661,7 @@ fn dry_run(
     artifacts: impl FnOnce(&Path) -> Vec<Artifact>,
     setup: impl FnOnce(&mut Context),
 ) -> (Vec<String>, Requests, String) {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(create_routes);
     let base = format!("http://{addr}");
@@ -1700,6 +1743,7 @@ fn a_dry_run_prints_one_line_per_artifact_and_a_count_without_a_call() {
 
 #[test]
 fn a_snapshot_run_does_not_dispatch_the_publisher() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::stage::Stage;
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(create_routes);
@@ -1826,6 +1870,7 @@ fn quoted_text_blocks() -> Vec<Vec<String>> {
 
 #[test]
 fn the_lines_quoted_in_the_iru_docs_are_what_the_publisher_prints() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let blocks = quoted_text_blocks();
     assert_eq!(blocks.len(), 4, "{blocks:?}");
 
@@ -1979,6 +2024,7 @@ fn a_relative_next_link_is_resolved_against_the_page_it_came_from() {
 fn reconcile_listing(
     routes: impl FnOnce(std::net::SocketAddr) -> Vec<ScriptedRoute>,
 ) -> (ReconcileState, Requests, LogCapture, String) {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(routes);
     let a = file_artifact(dir.path(), "a.pkg", ArtifactKind::MacOsPackage, b"a");
@@ -2100,6 +2146,7 @@ fn an_error_body_is_cut_to_a_bounded_excerpt() {
 
 #[test]
 fn a_listing_longer_than_the_page_bound_stops() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder_with(|addr| {
         (1..=3)
             .map(|n| {
@@ -2135,6 +2182,7 @@ fn a_listing_longer_than_the_page_bound_stops() {
 
 #[test]
 fn an_update_records_the_file_and_name_the_item_held_before() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(|addr| {
         vec![
@@ -2175,6 +2223,7 @@ fn an_update_records_the_file_and_name_the_item_held_before() {
 
 #[test]
 fn a_failed_read_of_the_item_stops_an_update_before_any_upload() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (text, log, kept) = run_failing(
         |_| {
             vec![route(
@@ -2197,6 +2246,7 @@ fn a_failed_read_of_the_item_stops_an_update_before_any_upload() {
 
 #[test]
 fn a_rate_limited_update_waits_the_seconds_retry_after_asks_for() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(|addr| {
         vec![
@@ -2240,6 +2290,7 @@ fn a_rate_limited_update_waits_the_seconds_retry_after_asks_for() {
 
 #[test]
 fn a_create_answered_429_is_sent_again() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(|addr| {
         vec![
@@ -2263,6 +2314,7 @@ fn a_create_answered_429_is_sent_again() {
 
 #[test]
 fn an_s3_upload_retries_a_5xx_and_sends_a_4xx_once() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(|addr| {
         let mut routes = create_routes(addr);
@@ -2360,6 +2412,7 @@ fn create_mode_reconciles_unknown_when_no_item_of_the_name_reports_a_sha256() {
 /// keeps the tags.
 #[test]
 fn rollback_of_an_update_with_no_recorded_file_leaves_it_by_design() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder_with(|_| Vec::new());
     let evidence = evidence_of(vec![snapshot(
         &format!("http://{addr}"),
@@ -2387,6 +2440,7 @@ fn rollback_of_an_update_with_no_recorded_file_leaves_it_by_design() {
 
 #[test]
 fn rollback_without_a_token_warns_and_sends_nothing() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder_with(|_| Vec::new());
     let t = snapshot(&format!("http://{addr}"), "i1", IruMode::Created);
     let (mut ctx, capture) = ctx_with_env(base_cfg("http://iru.invalid"), Vec::new(), &[], false);
@@ -2403,6 +2457,7 @@ fn rollback_without_a_token_warns_and_sends_nothing() {
 
 #[test]
 fn a_defaulted_snapshot_is_left_alone_by_rollback() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     assert_eq!(IruTargetSnapshot::default().mode, IruMode::Existing);
     let t = IruTargetSnapshot {
         library_item_id: "1".to_string(),
@@ -2445,6 +2500,7 @@ fn preflight_refuses_a_library_item_id_that_renders_empty() {
 
 #[test]
 fn the_closing_line_counts_created_updated_and_existing_apart() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let sha = sha_of(b"a");
     let (addr, _) = spawn_scripted_responder_with(move |addr| {
@@ -2475,6 +2531,7 @@ fn the_closing_line_counts_created_updated_and_existing_apart() {
 
 #[test]
 fn a_file_upload_outlasts_the_api_request_limit() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.pkg");
     std::fs::write(&path, vec![7u8; 64 * 1024]).unwrap();
@@ -2511,6 +2568,7 @@ fn a_file_upload_outlasts_the_api_request_limit() {
 /// the API's errors.
 #[test]
 fn an_api_base_carrying_a_secret_prints_its_origin_only() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _calls) =
         anodizer_core::test_helpers::responder::spawn_oneshot_http_responder(vec![
             "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nnot json",

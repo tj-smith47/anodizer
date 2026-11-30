@@ -85,6 +85,7 @@ mod tests {
 
     #[test]
     fn happy_path_posts_with_api_headers() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, captured) =
             spawn_request_capturing_responder("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         let server = format!("http://{addr}");
@@ -125,6 +126,7 @@ mod tests {
 
     #[test]
     fn retries_5xx_then_succeeds() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, counter) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n",
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
@@ -146,6 +148,7 @@ mod tests {
 
     #[test]
     fn fast_fails_on_403() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 403 Forbidden\r\nContent-Length: 7\r\n\r\nnope :(",
         ]);

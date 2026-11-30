@@ -2660,6 +2660,7 @@ fn preflight_ctx(
 /// runner environment offers.
 #[test]
 fn preflight_invalid_token_blocks_under_auth_token() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) = spawn_oneshot_http_responder(vec![
         canned_http_response("401 Unauthorized", ""),
         canned_http_response("404 Not Found", ""),
@@ -2675,6 +2676,7 @@ fn preflight_invalid_token_blocks_under_auth_token() {
 /// token still blocks.
 #[test]
 fn preflight_invalid_token_blocks_under_auto_without_oidc() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) = spawn_oneshot_http_responder(vec![
         canned_http_response("401 Unauthorized", ""),
         canned_http_response("404 Not Found", ""),
@@ -2691,6 +2693,7 @@ fn preflight_invalid_token_blocks_under_auto_without_oidc() {
 /// never touch that token — did not publish either.
 #[test]
 fn preflight_invalid_token_warns_under_auto_with_oidc() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) = spawn_oneshot_http_responder(vec![
         canned_http_response("401 Unauthorized", ""),
         canned_http_response("404 Not Found", ""),
@@ -2709,6 +2712,7 @@ fn preflight_invalid_token_warns_under_auto_with_oidc() {
 /// validating it: only the version probe reaches the responder.
 #[test]
 fn preflight_skips_the_whoami_probe_under_auth_oidc() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) =
         spawn_oneshot_http_responder(vec![canned_http_response("404 Not Found", "")]);
     let ctx = preflight_ctx(addr, NpmAuthMode::Oidc, true, Some("stale-token"));
@@ -2736,6 +2740,7 @@ fn unverifiable_whoami_then_version_404() -> Vec<&'static str> {
 /// an empty `Bearer` would report a dead token that was never set.
 #[test]
 fn preflight_skips_the_whoami_probe_under_auth_token_without_a_token() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) =
         spawn_oneshot_http_responder(vec![canned_http_response("404 Not Found", "")]);
     let ctx = preflight_ctx(addr, NpmAuthMode::Token, false, None);
@@ -2754,6 +2759,7 @@ fn preflight_skips_the_whoami_probe_under_auth_token_without_a_token() {
 /// unverifiable token to a Blocker is correct there.
 #[test]
 fn preflight_unverifiable_token_blocks_under_strict_auth_token() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) = spawn_oneshot_http_responder(unverifiable_whoami_then_version_404());
     let mut ctx = preflight_ctx(addr, NpmAuthMode::Token, false, Some("stale-token"));
     ctx.options.strict = true;
@@ -2768,6 +2774,7 @@ fn preflight_unverifiable_token_blocks_under_strict_auth_token() {
 /// and a Blocker would take the sibling publishers down with it.
 #[test]
 fn preflight_unverifiable_token_warns_under_strict_auto_with_oidc() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) = spawn_oneshot_http_responder(unverifiable_whoami_then_version_404());
     let mut ctx = preflight_ctx(addr, NpmAuthMode::Auto, true, Some("stale-token"));
     ctx.options.strict = true;
@@ -2781,6 +2788,7 @@ fn preflight_unverifiable_token_warns_under_strict_auto_with_oidc() {
 /// version is absent, nothing is reported.
 #[test]
 fn preflight_valid_token_passes_under_auto_with_oidc() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) = spawn_oneshot_http_responder(vec![
         canned_http_response("200 OK", r#"{"username":"me"}"#),
         canned_http_response("404 Not Found", ""),
@@ -2796,6 +2804,7 @@ fn preflight_valid_token_passes_under_auto_with_oidc() {
 /// Publishing setup: no token exists to probe, and its absence is not a defect.
 #[test]
 fn preflight_absent_token_passes_under_auto_with_oidc() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) =
         spawn_oneshot_http_responder(vec![canned_http_response("404 Not Found", "")]);
     let ctx = preflight_ctx(addr, NpmAuthMode::Auto, true, None);
@@ -2815,6 +2824,7 @@ fn preflight_absent_token_passes_under_auto_with_oidc() {
 /// `auto` in an OIDC context, where only a brand-new package would need it.
 #[test]
 fn preflight_unrenderable_token_warns_under_auto_with_oidc() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) = spawn_oneshot_http_responder(vec![canned_http_response("404 Not Found", "")]);
     let ctx = preflight_ctx(
         addr,
@@ -2839,6 +2849,7 @@ fn preflight_unrenderable_token_warns_under_auto_with_oidc() {
 /// token is the only credential, so the publish cannot survive it.
 #[test]
 fn preflight_unrenderable_token_blocks_under_auth_token() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) = spawn_oneshot_http_responder(vec![canned_http_response("404 Not Found", "")]);
     let ctx = preflight_ctx(
         addr,
@@ -2863,6 +2874,7 @@ fn preflight_unrenderable_token_blocks_under_auth_token() {
 /// Publishing never reads.
 #[test]
 fn preflight_unrenderable_token_is_inert_under_auth_oidc() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) = spawn_oneshot_http_responder(vec![canned_http_response("404 Not Found", "")]);
     let ctx = preflight_ctx(
         addr,
@@ -2882,6 +2894,7 @@ fn preflight_unrenderable_token_is_inert_under_auth_oidc() {
 /// refuses to use.
 #[test]
 fn preflight_under_auth_oidc_skips_the_token_even_without_an_oidc_context() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) =
         spawn_oneshot_http_responder(vec![canned_http_response("404 Not Found", "")]);
     let ctx = preflight_ctx(addr, NpmAuthMode::Oidc, false, Some("stale-token"));
@@ -2900,6 +2913,7 @@ fn preflight_under_auth_oidc_skips_the_token_even_without_an_oidc_context() {
 /// one per entry, and a bare "the token is ignored" cannot be acted on.
 #[test]
 fn preflight_oidc_note_names_the_entry_and_registry() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) = spawn_oneshot_http_responder(vec![canned_http_response("404 Not Found", "")]);
     let capture = anodizer_core::log::LogCapture::new();
     let mut ctx = preflight_ctx(addr, NpmAuthMode::Oidc, true, Some("stale-token"));
@@ -2923,6 +2937,7 @@ fn preflight_oidc_note_names_the_entry_and_registry() {
 /// describes config the user never wrote.
 #[test]
 fn preflight_oidc_note_is_silent_without_a_token() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) = spawn_oneshot_http_responder(vec![canned_http_response("404 Not Found", "")]);
     let capture = anodizer_core::log::LogCapture::new();
     let mut ctx = preflight_ctx(addr, NpmAuthMode::Oidc, true, None);
@@ -3601,6 +3616,7 @@ fn encode_package_path_scoped_and_unscoped() {
 
 #[test]
 fn probe_existence_maps_200_to_exists() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"]);
     let registry = format!("http://{addr}");
@@ -3616,6 +3632,7 @@ fn probe_existence_maps_200_to_exists() {
 
 #[test]
 fn probe_existence_maps_404_to_new() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"]);
     let registry = format!("http://{addr}");
@@ -3631,6 +3648,7 @@ fn probe_existence_maps_404_to_new() {
 
 #[test]
 fn probe_existence_maps_5xx_to_unknown() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
     ]);
@@ -3779,6 +3797,7 @@ fn guard_demoted_tag_is_never_a_valid_semver_range() {
 
 #[test]
 fn probe_dist_tag_reads_latest_from_metadata() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 200 OK\r\nContent-Length: 33\r\n\r\n{\"dist-tags\":{\"latest\":\"0.21.0\"}}",
     ]);
@@ -3795,6 +3814,7 @@ fn probe_dist_tag_reads_latest_from_metadata() {
 
 #[test]
 fn probe_dist_tag_is_none_on_404() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"]);
     let registry = format!("http://{addr}");
@@ -3808,6 +3828,7 @@ fn probe_dist_tag_is_none_on_404() {
 
 #[test]
 fn probe_dist_tag_is_none_on_absent_field() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // 200 with metadata that has no dist-tags.latest → None (fail open).
     let (addr, _calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n{\"name\":\"x\"}",
@@ -3834,6 +3855,7 @@ fn probe_dist_tag_is_none_on_transport_error() {
 
 #[test]
 fn guarded_helper_demotes_against_a_live_newer_latest() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // End-to-end wiring: the integration helper probes the live registry and
     // demotes a backfill. Registry `latest` = 0.21.0, publishing 0.20.0.
     let (addr, calls) = spawn_oneshot_http_responder(vec![
@@ -3874,6 +3896,7 @@ fn guarded_helper_skips_the_probe_for_an_explicit_tag() {
 
 #[test]
 fn probe_existence_url_encodes_scoped_name_on_the_wire() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A scoped name's `/` must be `%2F` in the live URL path. The capturing
     // responder records the request line, proving `encode_package_path` is
     // wired into the GET, beyond its unit tests in isolation.
@@ -3904,6 +3927,7 @@ fn probe_existence_url_encodes_scoped_name_on_the_wire() {
 
 #[test]
 fn resolve_auth_auto_exists_prefers_oidc_over_token() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // auto mode, package Exists (200 from the mock), BOTH a token and an OIDC
     // context available → the existence-aware decision prefers OIDC (Trusted
     // Publishing) for an already-published package.
@@ -3934,6 +3958,7 @@ fn resolve_auth_auto_exists_prefers_oidc_over_token() {
 
 #[test]
 fn resolve_auth_auto_exists_token_only_resolves_token() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // auto mode, package Exists (200), only a token (no OIDC context) → Token.
     let (addr, calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"]);
@@ -3959,6 +3984,7 @@ fn resolve_auth_auto_exists_token_only_resolves_token() {
 
 #[test]
 fn resolve_auth_auto_new_token_only_resolves_token() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // auto mode, package New (404), only a token → Token (the initial publish
     // that Trusted Publishing cannot perform). Drives the probe → decide → New
     // branch live.
@@ -3986,6 +4012,7 @@ fn resolve_auth_auto_new_token_only_resolves_token() {
 
 #[test]
 fn resolve_auth_auto_renders_cfg_token_template() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // auto mode, package Exists (200), the token comes from a templated
     // `cfg.token` (not NPM_TOKEN) → the template is rendered and the resolved
     // auth carries the rendered value. Covers the `cfg.token` template branch
@@ -4024,6 +4051,7 @@ fn resolve_auth_auto_renders_cfg_token_template() {
 
 #[test]
 fn resolve_auth_auto_new_oidc_only_fails_needs_token_live_probe() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // auto mode, package New (404 from the mock), an OIDC context but NO token:
     // Trusted Publishing cannot create a non-existent package. The live probe →
     // decide → FailNewNeedsToken bail must fire with the package-naming, fixable

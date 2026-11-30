@@ -1238,6 +1238,7 @@ mod tests {
     /// returned `Some(Failed)` on 201 would gate every healthy PR.
     #[test]
     fn create_pr_via_api_returns_none_on_201() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\n{}",
         ]);
@@ -1261,6 +1262,7 @@ mod tests {
     /// URL the run summary names.
     #[test]
     fn create_pr_via_api_reads_the_pull_request_url_from_the_201_body() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body = "{\"number\":7,\"html_url\":\"https://github.com/o/n/pull/7\"}";
         let response = format!(
             "HTTP/1.1 201 Created\r\nContent-Length: {}\r\n\r\n{body}",
@@ -1374,6 +1376,7 @@ mod tests {
     /// publisher as `succeeded` even though no PR was created.
     #[test]
     fn create_pr_via_api_returns_pending_on_422_already_exists_no_update() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body = "{\"message\":\"Validation Failed\",\"errors\":[{\"message\":\"A pull request already exists for fork-owner:release/v1.2.3.\"}]}";
         let len = body.len();
         let resp =
@@ -1403,6 +1406,7 @@ mod tests {
     /// the open PR did not advance to the new manifest.
     #[test]
     fn create_pr_via_api_returns_pending_on_422_already_exists_with_update() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body = "{\"message\":\"Validation Failed\",\"errors\":[{\"message\":\"A pull request already exists for fork-owner:release/v1.2.3.\"}]}";
         let len = body.len();
         let resp =
@@ -1433,6 +1437,7 @@ mod tests {
     /// stage-publish).
     #[test]
     fn create_pr_via_api_returns_failed_on_500() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
         ]);
@@ -1458,6 +1463,7 @@ mod tests {
     /// for the catch-all branch in `create_pr_via_api`.
     #[test]
     fn create_pr_via_api_returns_failed_on_401() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body = "{\"message\":\"Bad credentials\"}";
         let len = body.len();
         let resp = format!("HTTP/1.1 401 Unauthorized\r\nContent-Length: {len}\r\n\r\n{body}");
@@ -1485,6 +1491,7 @@ mod tests {
     /// frequently). Confirms the catch-all branch is not 5xx-only.
     #[test]
     fn create_pr_via_api_returns_failed_on_403() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
         ]);
@@ -1504,6 +1511,7 @@ mod tests {
     /// 201 in practice, but the function's contract is "any 2xx").
     #[test]
     fn create_pr_via_api_returns_none_on_200_ok() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) =
             spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"]);
         let env = env_with_base(&format!("http://{addr}"));
@@ -1525,6 +1533,7 @@ mod tests {
     /// "PR already exists" duplicate case.
     #[test]
     fn create_pr_via_api_422_without_already_exists_phrase_is_failed() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body =
             "{\"message\":\"Validation Failed\",\"errors\":[{\"message\":\"Invalid base ref\"}]}";
         let len = body.len();
@@ -1852,7 +1861,18 @@ mod tests {
     #[serial(path_env)]
     fn maybe_submit_pr_cross_repo_force_pushes_and_targets_upstream() {
         let (_tools, _guard) = gh_absent_path();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (_origin_url, bare, work) = init_origin_with_work();
+        // The fork sync fetches the upstream from github.com; the bare
+        // origin stands in for it.
+        git_ok(
+            work.path(),
+            &[
+                "config",
+                &format!("url.{}.insteadOf", bare.path().display()),
+                "https://github.com/upstream-owner/upstream-repo.git",
+            ],
+        );
         git_ok(work.path(), &["checkout", "-b", "release/v9.9.9"]);
         write_commit(work.path(), "manifest.rb", "formula\n", "add manifest");
 
@@ -1954,6 +1974,7 @@ mod tests {
     #[serial(path_env)]
     fn maybe_submit_pr_same_repo_skips_sync_but_still_creates_pr() {
         let (_tools, _guard) = gh_absent_path();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (_origin_url, bare, work) = init_origin_with_work();
         git_ok(work.path(), &["checkout", "-b", "release/v8.8.8"]);
         write_commit(work.path(), "manifest.rb", "formula\n", "add manifest");
@@ -2098,6 +2119,7 @@ mod tests {
     #[serial(path_env)]
     fn maybe_submit_pr_applies_body_override_and_draft_flag() {
         let (_tools, _guard) = gh_absent_path();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (_origin_url, _bare, work) = init_origin_with_work();
         git_ok(work.path(), &["checkout", "-b", "release/v7.7.7"]);
         write_commit(work.path(), "manifest.rb", "formula\n", "add manifest");
@@ -2171,6 +2193,7 @@ mod tests {
     #[serial(path_env)]
     fn maybe_submit_pr_resolves_token_from_env_when_repo_token_absent() {
         let (_tools, _guard) = gh_absent_path();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (_origin_url, _bare, work) = init_origin_with_work();
         git_ok(work.path(), &["checkout", "-b", "release/v6.6.6"]);
         write_commit(work.path(), "manifest.rb", "formula\n", "add manifest");
@@ -2311,6 +2334,7 @@ mod tests {
     #[serial(path_env)]
     fn maybe_submit_pr_opens_the_pr_with_the_pull_request_token_over_the_repository_token() {
         let (_tools, _guard) = gh_absent_path();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (_origin_url, _bare, work) = init_origin_with_work();
         git_ok(work.path(), &["checkout", "-b", "release/v7.7.7"]);
         write_commit(work.path(), "manifest.rb", "formula\n", "add manifest");
@@ -2452,6 +2476,7 @@ mod tests {
     /// recorded request, not just the 201 outcome.
     #[test]
     fn create_pr_via_api_posts_expected_request_shape() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log_handle) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/repos/up-owner/up-repo/pulls",
@@ -2497,6 +2522,7 @@ mod tests {
     /// the request body, not just the return value.
     #[test]
     fn create_pr_via_api_serialises_non_draft_payload() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log_handle) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/repos/o/n/pulls",
@@ -2536,7 +2562,18 @@ mod tests {
     #[serial(path_env)]
     fn pr_body_and_base_fields_are_rendered_before_submission() {
         let (_tools, _guard) = gh_absent_path();
-        let (_origin_url, _bare, work) = init_origin_with_work();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
+        let (_origin_url, bare, work) = init_origin_with_work();
+        // The fork sync fetches the upstream from github.com; the bare
+        // origin stands in for it.
+        git_ok(
+            work.path(),
+            &[
+                "config",
+                &format!("url.{}.insteadOf", bare.path().display()),
+                "https://github.com/mytool-org/index.git",
+            ],
+        );
         git_ok(work.path(), &["checkout", "-b", "release/v1.0.0"]);
         write_commit(work.path(), "formula.rb", "formula\n", "add formula");
 
@@ -2655,6 +2692,7 @@ mod tests {
         targets: &[super::PrReconcileTarget],
         responses: Vec<&'static str>,
     ) -> anodizer_core::ReconcileState {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _hits) = spawn_oneshot_http_responder(responses);
         let aimed: Vec<super::PrReconcileTarget> = targets
             .iter()
@@ -2683,6 +2721,7 @@ mod tests {
     /// searched under the configured `/api/v3` path.
     #[test]
     fn the_open_pr_search_asks_the_targets_own_api_base() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, req_log) = spawn_scripted_responder(Vec::new());
         let mut t = probe_target("mytool", "Update mytool manifest to 1.2.3");
         t.api_base = format!("http://{addr}/api/v3");
@@ -2786,6 +2825,7 @@ mod tests {
     /// for nothing.
     #[test]
     fn a_merged_pr_in_the_users_own_repository_is_submitted_again() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let mut t = probe_target("mytool", "Update mytool manifest to 1.2.3");
         t.publisher = "scoop".to_string();
         t.merged_means_published = false;
@@ -2818,6 +2858,7 @@ mod tests {
     /// was never merged leaves the version unpublished.
     #[test]
     fn the_merged_pr_search_asks_for_merged_prs_only() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let search = |state: &str| -> &'static str {
             let q = format!("repo:upstream-org/bucket is:pr is:{state} mytool 1.2.3 in:title");
             Box::leak(

@@ -212,6 +212,7 @@ mod tests {
 
     #[tokio::test]
     async fn retries_5xx_then_succeeds() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Two 503s and then a 200 with an empty JSON array. The helper must
         // retry past both 503s and return Ok on the third attempt.
         let (addr, calls) = spawn_oneshot_http_responder(vec![
@@ -244,6 +245,7 @@ mod tests {
 
     #[tokio::test]
     async fn fast_fails_4xx_without_retry() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // A single 404 must fast-fail; the helper must NOT retry 4xx.
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 27\r\n\r\n{\"message\":\"Not Found\"}    ",
@@ -269,6 +271,7 @@ mod tests {
 
     #[tokio::test]
     async fn respects_max_attempts_one() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // `RetryConfig { attempts: 1 }` must produce exactly one octocrab
         // call even on a retriable 503. This checks the
         // `RetryConfig::to_policy` -> `retry_async` wiring contract.
@@ -333,6 +336,7 @@ mod tests {
 
     #[tokio::test]
     async fn is_octocrab_transport_error_true_for_transport_and_decode_false_for_404() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Direct coverage for the predicate the upload path now shares: a
         // real transport-class error and a JSON-decode failure must classify
         // as transport (retriable), while a status-bearing GitHub 404 must
@@ -442,6 +446,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(secondary_rl_env)]
     async fn secondary_rate_limit_403_retries_with_delay() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::time::Instant;
 
         // Secondary-RL body: 403 with the secondary-rate-limit message.
@@ -521,6 +526,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(secondary_rl_env)]
     async fn secondary_rate_limit_sleep_is_bounded_by_the_deadline() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::time::Instant;
 
         // A secondary-RL slot is the server's Retry-After, else 60s, capped at

@@ -306,6 +306,7 @@ fn npm_reconcile(
     npm_mode: anodizer_core::config::NpmMode,
     landed: &[String],
 ) -> (anodizer_core::ReconcileState, Vec<String>) {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::Publisher as _;
     let routes = landed.iter().map(|p| route(p.clone(), ok("{}"))).collect();
     let (addr, requests) = spawn_scripted_responder(routes);
@@ -398,6 +399,7 @@ fn an_npm_package_landed_at_the_normalized_version_reconciles_as_published_in_ev
 
 #[test]
 fn a_pypi_wheel_landed_at_the_normalized_version_reconciles_as_published_in_every_config_mode() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::Publisher as _;
     let repo = padded_family_repo();
     let bins = tempfile::tempdir().unwrap();
@@ -460,6 +462,7 @@ fn a_pypi_wheel_landed_at_the_normalized_version_reconciles_as_published_in_ever
 #[test]
 fn a_chocolatey_package_queued_at_the_normalized_version_reconciles_as_submitted_in_every_config_mode()
  {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::Publisher as _;
     let repo = padded_family_repo();
     for mode in SCOPE_MODES {
@@ -505,6 +508,7 @@ fn a_chocolatey_package_queued_at_the_normalized_version_reconciles_as_submitted
 
 #[test]
 fn a_crate_landed_at_the_normalized_version_is_found_and_linked_in_every_config_mode() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let repo = padded_family_repo();
     let log = test_logger();
     for mode in SCOPE_MODES {

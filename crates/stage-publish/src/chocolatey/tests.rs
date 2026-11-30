@@ -1041,6 +1041,7 @@ fn compute_nupkg_hash_algorithm_case_insensitive() {
 /// re-pushes of new versions.
 #[test]
 fn package_feed_hash_absent_when_responder_returns_404() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"]);
     let url = format!("http://{addr}");
@@ -1059,6 +1060,7 @@ fn package_feed_hash_absent_when_responder_returns_404() {
 /// version is not present (no `<entry>` / version marker).
 #[test]
 fn package_feed_hash_absent_when_body_lacks_version_marker() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = "<?xml version=\"1.0\"?><feed></feed>";
     let len = body.len();
     let resp = format!(
@@ -1083,6 +1085,7 @@ fn package_feed_hash_absent_when_body_lacks_version_marker() {
 /// `<d:PackageHashAlgorithm>` populated.
 #[test]
 fn package_feed_hash_present_with_hash_and_algorithm() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = "<entry><id>https://example.com/api/v2/Packages(Id='mytool',Version='1.0.0')</id>\
         <m:properties>\
         <d:PackageHash>SOMEHASH</d:PackageHash>\
@@ -1127,6 +1130,7 @@ fn package_feed_hash_present_with_hash_and_algorithm() {
 /// detection cannot run, so the caller logs and falls through to push.
 #[test]
 fn package_feed_hash_present_no_hash() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let body = "<entry><id>https://example.com/api/v2/Packages(Id='mytool',Version='1.0.0')</id>\
         <m:properties>\
         <d:PackageStatus>Approved</d:PackageStatus>\

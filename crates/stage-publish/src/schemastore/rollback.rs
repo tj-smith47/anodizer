@@ -358,6 +358,7 @@ mod tests {
     /// summary reports exactly one close.
     #[test]
     fn rollback_finds_then_closes_open_pr() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let capture = LogCapture::new();
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
@@ -411,6 +412,7 @@ mod tests {
     /// closed, so the rollback converges and fires no PATCH.
     #[test]
     fn rollback_of_a_closed_pr_converges_without_a_close() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let capture = LogCapture::new();
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
@@ -449,6 +451,7 @@ mod tests {
     /// place by design, with a warning asking for a revert PR.
     #[test]
     fn rollback_of_a_merged_pr_leaves_it_in_place_by_design() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let capture = LogCapture::new();
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
@@ -494,6 +497,7 @@ mod tests {
     /// warns with the upstream label and the PR counts as left in place.
     #[test]
     fn rollback_warns_on_list_query_error_and_reports_the_pr_left_open() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let capture = LogCapture::new();
         let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "GET",
@@ -526,6 +530,7 @@ mod tests {
     /// signal (the PR is gone): it buckets as already-closed, not failed.
     #[test]
     fn rollback_close_404_buckets_as_already_closed() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let capture = LogCapture::new();
         let (addr, _log) = spawn_scripted_responder(vec![
             ScriptedRoute {
@@ -557,6 +562,7 @@ mod tests {
     /// (with a per-failure warn) but the function still returns Ok.
     #[test]
     fn rollback_close_500_is_counted_failed_and_reported() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let capture = LogCapture::new();
         let (addr, _log) = spawn_scripted_responder(vec![
             ScriptedRoute {

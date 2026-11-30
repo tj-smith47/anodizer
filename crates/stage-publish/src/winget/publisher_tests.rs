@@ -1328,6 +1328,8 @@ fn run_winget_rollback(
     anodizer_core::log::LogCapture,
     Vec<anodizer_core::test_helpers::scripted_responder::RequestLog>,
 ) {
+    // Every caller holds the env lock, which is not reentrant.
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (addr, log) =
         anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder(routes);
     let capture = anodizer_core::log::LogCapture::new();
@@ -1345,6 +1347,7 @@ fn run_winget_rollback(
 /// An open winget PR is closed with the submission's token.
 #[test]
 fn winget_rollback_closes_the_open_pr() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::ScriptedRoute;
     let (result, capture, reqs) = run_winget_rollback(vec![
         ScriptedRoute {
@@ -1381,6 +1384,7 @@ fn winget_rollback_closes_the_open_pr() {
 /// rollback converges without a PATCH.
 #[test]
 fn winget_rollback_of_a_closed_pr_converges() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::ScriptedRoute;
     let (result, capture, reqs) = run_winget_rollback(vec![
         ScriptedRoute {
@@ -1405,6 +1409,7 @@ fn winget_rollback_of_a_closed_pr_converges() {
 /// undo: the row is left in place by design.
 #[test]
 fn winget_rollback_of_a_merged_pr_is_left_by_design() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::ScriptedRoute;
     let (result, capture, reqs) = run_winget_rollback(vec![
         ScriptedRoute {

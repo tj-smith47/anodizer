@@ -8490,6 +8490,7 @@ mod remote_time_limits {
 
     #[test]
     fn a_push_to_a_remote_that_never_answers_ends_at_its_limit() {
+        let _offline = crate::test_helpers::network_guard::offline_process_locked();
         if !crate::run::ToolLimit::bounds_a_terminal_prompt() {
             eprintln!(
                 "skipped: anodizer holds the terminal foreground, where a push runs unlimited"
@@ -8499,7 +8500,7 @@ mod remote_time_limits {
         let repo = tempfile::tempdir().unwrap();
         super::init_repo_with_tags(repo.path(), &["v1.0.0"]);
         let addr = crate::test_helpers::responder::spawn_silent_listener();
-        let url = format!("git://{addr}/never.git");
+        let url = format!("http://{addr}/never.git");
         let started = std::time::Instant::now();
         let err = git_capture_limited(
             repo.path(),

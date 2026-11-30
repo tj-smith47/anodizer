@@ -224,6 +224,7 @@ mod tests {
     #[test]
     #[serial_test::serial(cwd)]
     fn fetch_gitea_commits_retries_5xx_then_succeeds() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use std::sync::atomic::Ordering;
 
         // Gitea compare endpoint returns {"commits":[...]} with

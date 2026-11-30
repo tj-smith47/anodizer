@@ -340,6 +340,7 @@ fn the_shared_repository_dry_run_quoted_in_the_promote_docs_is_what_promote_prin
 /// compared by equality.
 #[test]
 fn the_tagless_refusal_quoted_in_the_promote_docs_is_what_promote_prints() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::config::{GitHubUrlsConfig, ReleaseConfig, ScmRepoConfig};
     use anodizer_core::log::{LogCapture, LogLevel};
     let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/promote.md");

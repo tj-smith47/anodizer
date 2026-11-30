@@ -201,6 +201,7 @@ fn check_config(dir: &Path) -> Option<String> {
 
 #[test]
 fn every_yaml_block_in_the_docs_loads_as_a_config() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (jobs, mut failures) = yaml_blocks();
     let (addr, _) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",

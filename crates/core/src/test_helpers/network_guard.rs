@@ -199,6 +199,43 @@ pub fn offline_process() -> OfflineProcess {
     }
 }
 
+/// [`offline_process`] with [`super::env::env_mutex`] held for its life;
+/// the guard is dropped (and checked) before the lock is released.
+///
+/// For a test that takes no other env lock: a test already holding the
+/// mutex, or a [`super::fake_tool::FakeToolDir`] activation, calls
+/// [`offline_process`] after it instead, since the mutex is not reentrant.
+/// An async test may hold it across `.await`: the test runtime runs no other
+/// task that takes the env lock.
+///
+/// ```no_run
+/// let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
+/// // … requests against loopback responders …
+/// ```
+pub struct LockedOfflineProcess {
+    offline: OfflineProcess,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+/// Takes the env lock, then puts this test process behind the recording
+/// proxy; see [`LockedOfflineProcess`].
+pub fn offline_process_locked() -> LockedOfflineProcess {
+    let lock = super::env::env_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    LockedOfflineProcess {
+        offline: offline_process(),
+        _lock: lock,
+    }
+}
+
+impl std::ops::Deref for LockedOfflineProcess {
+    type Target = OfflineProcess;
+    fn deref(&self) -> &OfflineProcess {
+        &self.offline
+    }
+}
+
 impl OfflineProcess {
     /// The first line of every request the proxy received so far, and
     /// forgets them, so a test that sends one on purpose passes on drop.
@@ -631,134 +668,20 @@ mod tests {
     /// new body in a listed file raises the count and fails until it calls
     /// [`offline_process`] or the entry is updated with its reason.
     const IN_PROCESS_UNGUARDED: &[(&str, usize, &str)] = &[
-        (
-            "cli/src/commands/tag/rollback/unwind.rs",
-            1,
-            CONFIGURED_LOOPBACK,
-        ),
-        (
-            "cli/src/commands/release/milestones.rs",
-            5,
-            CONFIGURED_LOOPBACK,
-        ),
-        ("cli/src/commands/promote/tests.rs", 1, CONFIGURED_LOOPBACK),
-        (
-            "cli/src/commands/tag/rollback/tests.rs",
-            4,
-            CONFIGURED_LOOPBACK,
-        ),
-        ("cli/src/commands/release/tests.rs", 4, CONFIGURED_LOOPBACK),
-        ("cli/tests/publish_only.rs", 1, BINARY_STUB),
-        ("cli/tests/preflight_integration.rs", 9, BINARY_STUB),
-        ("cli/tests/tag_rollback_integration.rs", 2, BINARY_STUB),
-        ("core/src/http/tests.rs", 10, HELPER_URL),
-        ("core/src/retry/tests.rs", 29, HELPER_URL),
-        ("core/src/context/tests.rs", 1, CONFIGURED_LOOPBACK),
-        ("core/src/git/tests.rs", 1, CONFIGURED_LOOPBACK),
-        ("stage-announce/src/run.rs", 5, CONFIGURED_LOOPBACK),
-        ("stage-blob/src/publisher.rs", 3, CONFIGURED_LOOPBACK),
-        (
-            "stage-publish/src/schemastore/preflight.rs",
-            1,
-            CONFIGURED_LOOPBACK,
-        ),
-        ("stage-publish/src/uploads.rs", 1, CONFIGURED_LOOPBACK),
-        (
-            "stage-publish/src/chocolatey/package.rs",
-            1,
-            CONFIGURED_LOOPBACK,
-        ),
-        (
-            "stage-publish/src/chocolatey/publisher.rs",
-            1,
-            CONFIGURED_LOOPBACK,
-        ),
-        ("stage-publish/src/iru/tests.rs", 2, CONFIGURED_LOOPBACK),
-        (
-            "stage-publish/src/cargo/publisher_tests.rs",
-            1,
-            CONFIGURED_LOOPBACK,
-        ),
+        ("cli/tests/preflight_integration.rs", 6, BINARY_STUB),
+        ("core/src/http/tests.rs", 2, HELPER_URL),
         (
             "stage-publish/src/cargo/partial_rollback_tests.rs",
             1,
             CONFIGURED_LOOPBACK,
         ),
-        ("stage-publish/src/cargo/tests.rs", 1, CONFIGURED_LOOPBACK),
+        ("stage-release/src/github/client.rs", 1, HELPER_URL),
         (
-            "stage-publish/src/artifactory/tests.rs",
-            2,
-            CONFIGURED_LOOPBACK,
-        ),
-        (
-            "stage-publish/src/krew/publisher_tests.rs",
-            2,
-            CONFIGURED_LOOPBACK,
-        ),
-        ("stage-publish/src/krew/tests.rs", 3, CONFIGURED_LOOPBACK),
-        (
-            "stage-publish/src/cloudsmith/publisher_tests.rs",
-            3,
-            CONFIGURED_LOOPBACK,
-        ),
-        (
-            "stage-publish/src/cloudsmith/tests.rs",
-            3,
-            CONFIGURED_LOOPBACK,
-        ),
-        (
-            "stage-publish/src/cloudsmith/preflight_live_tests.rs",
+            "stage-release/src/github/secondary_rate_limit.rs",
             1,
-            CONFIGURED_LOOPBACK,
+            HELPER_URL,
         ),
-        (
-            "stage-publish/src/homebrew/crate_cask_tests.rs",
-            2,
-            CONFIGURED_LOOPBACK,
-        ),
-        (
-            "stage-publish/src/dockerhub/tests.rs",
-            22,
-            CONFIGURED_LOOPBACK,
-        ),
-        ("stage-publish/src/mcp/tests.rs", 1, CONFIGURED_LOOPBACK),
-        (
-            "stage-publish/src/enterprise_host_tests.rs",
-            1,
-            CONFIGURED_LOOPBACK,
-        ),
-        ("stage-publish/src/pypi/tests.rs", 1, CONFIGURED_LOOPBACK),
-        (
-            "stage-publish/src/chocolatey/publish/tests.rs",
-            8,
-            CONFIGURED_LOOPBACK,
-        ),
-        ("stage-publish/src/npm/tests.rs", 1, CONFIGURED_LOOPBACK),
-        (
-            "stage-publish/src/gemfury/tests.rs",
-            17,
-            CONFIGURED_LOOPBACK,
-        ),
-        (
-            "stage-publish/src/winget/publisher_tests.rs",
-            4,
-            CONFIGURED_LOOPBACK,
-        ),
-        ("stage-release/src/github/client.rs", 1, CONFIGURED_LOOPBACK),
-        (
-            "stage-release/src/github/rate_limit.rs",
-            3,
-            CONFIGURED_LOOPBACK,
-        ),
-        ("stage-release/src/promote.rs", 13, CONFIGURED_LOOPBACK),
-        ("stage-release/src/preflight.rs", 7, CONFIGURED_LOOPBACK),
-        ("stage-release/src/gitea/tests.rs", 1, CONFIGURED_LOOPBACK),
-        ("stage-release/src/gitlab/tests.rs", 5, CONFIGURED_LOOPBACK),
-        (
-            "stage-verify-release/src/content.rs",
-            2,
-            CONFIGURED_LOOPBACK,
-        ),
+        ("stage-verify-release/src/content.rs", 1, HELPER_URL),
         ("stage-verify-release/src/tests.rs", 3, CONFIGURED_LOOPBACK),
     ];
 
@@ -774,10 +697,16 @@ mod tests {
     /// the code reads; `audit:test-live-host` holds the field.
     const CONFIGURED_LOOPBACK: &str = "the listener's 127.0.0.1 address is written into the config field or test hook the code reads (audit:test-live-host)";
 
-    /// A loopback forge, a listener, a function, type or `use` list reached
-    /// through a responder module's path (a constant read from it, such as
-    /// `responder::SLOW_BODY_READ_LIMIT`, is not a use), or a reqwest client.
-    const REACH: &str = r"git_forge::|\bspawn_\w*_listener\s*\(|responder::(?:[a-z_]|[A-Z]\w*[a-z]|\{[^}]*(?:\b[a-z_]\w*|\b[A-Z]\w*[a-z]\w*)\s*[,}])|reqwest::(?:blocking::)?Client\b|\bClient::builder\s*\(";
+    /// A loopback forge, a listener, a responder module's spawning function
+    /// (`spawn_…`) or client builder (`…_client`) reached through its path or
+    /// named in a `use` list, or a reqwest client. A responder's constant,
+    /// route type, canned response or certificate builds no request, so
+    /// naming one is not a use.
+    const REACH: &str = r"git_forge::|\bspawn_\w*_listener\s*\(|responder::(?:spawn_\w*|\w*_client)\b|responder::\{[^}]*\b(?:spawn_\w*|\w*_client)\b|reqwest::(?:blocking::)?Client\b|\bClient::builder\s*\(";
+
+    /// A responder function that sends or serves requests: the name decides,
+    /// as in [`REACH`].
+    const SPAWNING_NAME: &str = r"^(?:spawn_\w*|\w*_client)$";
 
     /// The function bodies of a source's test code (the whole file for a
     /// test source, else the text after its production half) that reach a
@@ -785,7 +714,8 @@ mod tests {
     /// never call [`offline_process`].
     fn unguarded_in_process_requests(path: &std::path::Path, text: &str) -> usize {
         use crate::test_helpers::test_sources::{
-            cached_regex, function_bodies, is_test_source_path, production_half, without_comments,
+            cached_regex, function_bodies, is_test_source_path, production_half,
+            without_comments_or_literals,
         };
         let test_code = if is_test_source_path(path) {
             text
@@ -793,13 +723,41 @@ mod tests {
             &text[production_half(text).len()..]
         };
         let reach = cached_regex(REACH);
-        function_bodies(&without_comments(test_code))
+        let code = without_comments_or_literals(test_code);
+        let imported = imported_functions(&code);
+        let call = cached_regex(r"(?:^|[^\w.:])([a-z_]\w*)\s*\(");
+        function_bodies(&code)
             .iter()
             .filter(|body| {
                 let inner = body.find('{').map_or("", |i| &body[i..]);
-                reach.is_match(inner) && !inner.contains("offline_process(")
+                let calls_imported = || call.captures_iter(inner).any(|c| imported.contains(&c[1]));
+                (reach.is_match(inner) || calls_imported())
+                    && !inner.contains("offline_process(")
+                    && !inner.contains("offline_process_locked(")
             })
             .count()
+    }
+
+    /// The spawning functions ([`SPAWNING_NAME`]) a source imports from a
+    /// responder module or `git_forge`, by the name a body calls them (after
+    /// any `as` rename), so a bare call counts as a call through the path
+    /// does.
+    fn imported_functions(code: &str) -> std::collections::BTreeSet<String> {
+        use crate::test_helpers::test_sources::cached_regex;
+        let spawning = cached_regex(SPAWNING_NAME);
+        cached_regex(r"\buse\s+[\w:]*(?:responder|git_forge)::(\{[^}]*\}|\w+(?:\s+as\s+\w+)?)\s*;")
+            .captures_iter(code)
+            .flat_map(|c| {
+                c[1].trim_matches(|ch| ch == '{' || ch == '}')
+                    .split(',')
+                    .filter_map(|part| {
+                        let words: Vec<&str> = part.split_whitespace().collect();
+                        let (name, called) = (*words.first()?, *words.last()?);
+                        spawning.is_match(name).then(|| called.to_string())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// Every test body that sends requests from the test process (a
@@ -871,9 +829,41 @@ mod tests {
             "fn t() { let l = responder::SLOW_BODY_READ_LIMIT; }",
             "fn t() { let l = anodizer_core::test_helpers::responder::SLOW_BODY_READ_LIMIT; }",
             "fn t() { use responder::{SLOW_BODY_READ_LIMIT, STALLED_BODY_ENDS_WITHIN}; }",
+            "fn t() { let r = responder::canned_http_response(200, \"ok\"); }",
+            "fn t() { let r = scripted_responder::ScriptedRoute { method: \"GET\" }; }",
+            "fn t() { use x::scripted_responder::{ScriptedRoute, RequestLog}; }",
+            "fn t() { let p = https_responder::self_signed_pem(); }",
+            "fn t() { let fixture = \"fn f() { let c = reqwest::Client::new(); }\"; }",
         ] {
             assert_eq!(unguarded_in_process_requests(path, body), 0, "{body}");
         }
+        for body in [
+            "fn t() { let c = https_responder::https_test_client(&pem); }",
+            "fn t() { use x::https_responder::{self_signed_pem, spawn_oneshot_https_responder}; }",
+        ] {
+            assert_eq!(unguarded_in_process_requests(path, body), 1, "{body}");
+        }
+        // Every public function of the responder modules is read as spawning
+        // by its name, or is one of the functions known to build no request,
+        // so a new spawner whose name the matcher would miss fails here.
+        let name_regex = crate::test_helpers::test_sources::cached_regex(r"(?m)^pub fn (\w+)");
+        let spawning = crate::test_helpers::test_sources::cached_regex(SPAWNING_NAME);
+        let mut quiet: Vec<&str> = [
+            include_str!("responder.rs"),
+            include_str!("scripted_responder.rs"),
+            include_str!("https_responder.rs"),
+            include_str!("git_forge.rs"),
+        ]
+        .into_iter()
+        .flat_map(|src| {
+            name_regex
+                .captures_iter(src)
+                .map(|c| c.get(1).map_or("", |m| m.as_str()))
+        })
+        .filter(|name| !spawning.is_match(name))
+        .collect();
+        quiet.sort_unstable();
+        assert_eq!(quiet, ["canned_http_response", "self_signed_pem"]);
         // Every spawning function the responder module offers is matched.
         let responder = include_str!("responder.rs");
         let spawners: Vec<&str> =
@@ -886,6 +876,61 @@ mod tests {
             let call = format!("fn t() {{ let a = responder::{name}(); }}");
             assert_eq!(unguarded_in_process_requests(path, &call), 1, "{call}");
         }
+        // A function imported at file level and called by its bare name
+        // counts; a constant or a type imported the same way does not, nor
+        // a method or a path call that shares the name.
+        for (text, want) in [
+            (
+                "use x::responder::spawn_oneshot_http_responder;\nfn t() { let a = spawn_oneshot_http_responder(R); }",
+                1,
+            ),
+            (
+                "use x::scripted_responder::{ScriptedRoute, spawn_scripted_responder};\nfn t() { let a = spawn_scripted_responder (v); }",
+                1,
+            ),
+            (
+                "use x::responder::spawn_oneshot_http_responder as serve;\nfn t() { let a = serve(R); }",
+                1,
+            ),
+            (
+                "use x::git_forge::spawn_git_forge;\nfn t() { let f = spawn_git_forge(); }",
+                1,
+            ),
+            (
+                "use x::https_responder::{\n    spawn_tls,\n};\nfn t() { let f = spawn_tls(); }",
+                1,
+            ),
+            (
+                "use x::responder::SLOW_BODY_READ_LIMIT;\nfn t() { let l = SLOW_BODY_READ_LIMIT; }",
+                0,
+            ),
+            (
+                "use x::scripted_responder::ScriptedRoute;\nfn t() { let r = ScriptedRoute::get(\"/\"); }",
+                0,
+            ),
+            (
+                "use x::responder::canned_http_response;\nfn t() { let r = canned_http_response(200, b); }",
+                0,
+            ),
+            (
+                "use x::https_responder::https_test_client as client;\nfn t() { let c = client(&pem); }",
+                1,
+            ),
+            (
+                "use x::responder::spawn_x;\nfn t() { s.spawn_x(); other::spawn_x(); }",
+                0,
+            ),
+            ("fn t() { let a = spawn_oneshot_http_responder(R); }", 0),
+        ] {
+            assert_eq!(unguarded_in_process_requests(path, text), want, "{text}");
+        }
+        assert_eq!(
+            unguarded_in_process_requests(
+                path,
+                "use x::responder::spawn_x;\nfn t() { let _o = offline_process(); spawn_x(); }"
+            ),
+            0
+        );
         // A helper's own definition is not a use of it.
         assert_eq!(
             unguarded_in_process_requests(path, "fn spawn_status_listener(code: u16) {}"),

@@ -560,6 +560,7 @@ mod preflight_live_tests {
 
     #[test]
     fn gemfury_preflight_blocks_on_invalid_token() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
         ]);
@@ -575,6 +576,7 @@ mod preflight_live_tests {
 
     #[test]
     fn gemfury_preflight_passes_when_version_absent() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
         ]);
@@ -589,6 +591,7 @@ mod preflight_live_tests {
 
     #[test]
     fn gemfury_preflight_skips_deselected_without_request() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
         ]);

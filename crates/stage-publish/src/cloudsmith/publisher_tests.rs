@@ -518,6 +518,7 @@ fn the_cloudsmith_page_states_the_rollback_key_order() {
 /// key that is only whitespace falls through to the next key in the order.
 #[test]
 fn rollback_sends_the_env_key_trimmed() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };
@@ -578,6 +579,7 @@ fn rollback_sends_the_env_key_trimmed() {
 /// with no further request.
 #[test]
 fn a_cloudsmith_delete_reads_absent_only_when_the_uploaders_key_no_longer_lists_the_package() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };
@@ -774,6 +776,7 @@ fn a_cloudsmith_delete_reads_absent_only_when_the_uploaders_key_no_longer_lists_
 /// on no page is absent after both pages were read.
 #[test]
 fn a_cloudsmith_absence_proof_reads_the_package_list_past_its_first_page() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };

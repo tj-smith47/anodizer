@@ -1000,6 +1000,7 @@ fn tmp_blob(bytes: &[u8]) -> (tempfile::TempDir, PathBuf) {
 
 #[test]
 fn handle_feed_state_absent_returns_none_to_proceed_to_push() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     let (addr, _calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"]);
@@ -1024,6 +1025,7 @@ fn handle_feed_state_absent_returns_none_to_proceed_to_push() {
 
 #[test]
 fn handle_feed_state_present_no_hash_warns_and_returns_none() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     let body = "<entry><id>https://example.com/api/v2/Packages(Id='mytool',Version='1.0.0')</id>\
             <m:properties><d:PackageStatus>Approved</d:PackageStatus></m:properties></entry>";
@@ -1057,6 +1059,7 @@ fn handle_feed_state_present_no_hash_warns_and_returns_none() {
 
 #[test]
 fn handle_feed_state_hash_match_short_circuits_to_skip() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     // Compute the SHA256 base64 of the local blob, then feed that
     // same hash back via the OData response — should match.
@@ -1101,6 +1104,7 @@ fn handle_feed_state_hash_match_short_circuits_to_skip() {
 
 #[test]
 fn handle_feed_state_hash_drift_bails_with_actionable_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     let (_d, pkg) = tmp_blob(b"local-bytes");
     let body = "<entry><id>https://example.com/api/v2/Packages(Id='mytool',Version='1.0.0')</id>\
@@ -1137,6 +1141,7 @@ fn handle_feed_state_hash_drift_bails_with_actionable_error() {
 
 #[test]
 fn handle_feed_state_rejected_bails_loudly() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     let body = "<entry><id>https://example.com/api/v2/Packages(Id='mytool',Version='1.0.0')</id>\
             <m:properties>\
@@ -1173,6 +1178,7 @@ fn handle_feed_state_rejected_bails_loudly() {
 
 #[test]
 fn handle_feed_state_in_moderation_skip_records_pending_outcome() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     let body = "<entry><id>https://example.com/api/v2/Packages(Id='mytool',Version='1.0.0')</id>\
             <m:properties>\
@@ -1218,6 +1224,7 @@ fn handle_feed_state_in_moderation_skip_records_pending_outcome() {
 
 #[test]
 fn handle_feed_state_in_moderation_with_republish_flag_proceeds_to_push() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     let body = "<entry><id>https://example.com/api/v2/Packages(Id='mytool',Version='1.0.0')</id>\
             <m:properties>\
@@ -1264,6 +1271,7 @@ fn handle_feed_state_in_moderation_with_republish_flag_proceeds_to_push() {
 /// state, never an approved/live version).
 #[test]
 fn handle_feed_state_approved_with_differing_nupkg_bails() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     let body = "<entry><id>https://example.com/api/v2/Packages(Id='mytool',Version='1.0.0')</id>\
             <m:properties>\

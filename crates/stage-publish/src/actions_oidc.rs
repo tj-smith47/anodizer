@@ -197,6 +197,7 @@ mod tests {
 
     #[test]
     fn mint_token_post_stops_on_an_already_elapsed_deadline() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder(vec![SERVER_ERROR; 10]);
         let url = format!("http://{addr}/_/oidc/mint-token");
         let start = Instant::now();
@@ -229,6 +230,7 @@ mod tests {
 
     #[test]
     fn an_id_token_answer_that_breaks_off_is_fetched_again() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"value\":",
             "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"value\":\"jwt\"}",
@@ -258,6 +260,7 @@ mod tests {
 
     #[test]
     fn mint_token_post_runs_the_full_ladder_without_a_deadline() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder(vec![SERVER_ERROR; 3]);
         let url = format!("http://{addr}/_/oidc/mint-token");
         let policy = RetryPolicy {

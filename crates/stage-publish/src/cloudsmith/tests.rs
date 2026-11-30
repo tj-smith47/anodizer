@@ -654,6 +654,7 @@ fn test_cloudsmith_dry_run_lists_matching_artifacts() {
 /// helper's error-message closure via a one-shot TCP responder.
 #[test]
 fn retry_request_redacts_bearer_in_error_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::{StageLogger, Verbosity};
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     use std::time::Duration;
@@ -706,6 +707,7 @@ fn retry_request_redacts_bearer_in_error_body() {
 /// 2 package-creates + the user read). The connection count is the assertion that matters.
 #[test]
 fn cloudsmith_multi_distribution_stages_one_file_per_distro() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::MapEnvSource;
     use anodizer_core::config::CloudSmithDistributions;
     use anodizer_core::log::{StageLogger, Verbosity};
@@ -1035,6 +1037,7 @@ fn files_create_ok(base: &str, id: &str) -> String {
 /// the returned target captures the response `slug_perm`.
 #[test]
 fn live_deb_full_three_step_records_slug_and_routes_deb() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::config::CloudSmithDistributions;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -1161,6 +1164,7 @@ fn run_one_format(
     expected_step3_path: &'static str,
     extra_cfg: impl FnOnce(&mut CloudSmithConfig),
 ) -> Vec<RequestLog> {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::tempdir().unwrap();
     let art = tmp.path().join(art_name);
     std::fs::write(&art, b"bytes").unwrap();
@@ -1359,6 +1363,7 @@ fn run_deb_with_routes<R>(
 where
     R: FnOnce(&str) -> Vec<ScriptedRoute> + Send + 'static,
 {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::tempdir().unwrap();
     let art = tmp.path().join("app_1.0.0_amd64.deb");
     std::fs::write(&art, b"deb-bytes").unwrap();
@@ -1641,6 +1646,7 @@ fn live_files_create_5xx_then_success_retries() {
 /// A missing artifact file bails before any HTTP call.
 #[test]
 fn live_missing_artifact_file_bails() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder_with(|_| Vec::new());
     let base = format!("http://{addr}");
     let cfg = CloudSmithConfig {
@@ -1672,6 +1678,7 @@ fn live_missing_artifact_file_bails() {
 /// no-match status and returns an empty target list (no HTTP traffic).
 #[test]
 fn live_no_matching_artifacts_is_noop() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A `.rpm` artifact but a `deb`-only filter ⇒ zero matches.
     let log = {
         let (addr, log) = spawn_scripted_responder_with(|_| Vec::new());
@@ -1938,6 +1945,7 @@ fn run_prune(
     version: &str,
     extra_routes: impl FnOnce(&str) -> Vec<ScriptedRoute> + Send + 'static,
 ) -> Vec<RequestLog> {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::tempdir().unwrap();
     let art = tmp.path().join("app_1.0.0_amd64.deb");
     std::fs::write(&art, b"deb-bytes").unwrap();
@@ -2185,6 +2193,7 @@ fn live_prune_delete_4xx_is_nonfatal() {
 /// this checks that the rendered values reach the wire.
 #[test]
 fn live_templated_org_repo_render_into_request_paths() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = tempfile::tempdir().unwrap();
     let art = tmp.path().join("app_1.0.0_amd64.deb");
     std::fs::write(&art, b"deb-bytes").unwrap();
@@ -2322,6 +2331,7 @@ fn live_auth_header_present_on_every_cloudsmith_call() {
 /// before any request is made.
 #[test]
 fn live_upload_sends_the_env_token_trimmed() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let upload_with = |token: &str| {
         let tmp = tempfile::tempdir().unwrap();
         let art = tmp.path().join("app_1.0.0_amd64.deb");
@@ -2403,6 +2413,7 @@ fn live_upload_sends_the_env_token_trimmed() {
 
 #[test]
 fn a_staged_file_upload_outlasts_the_api_request_limit() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder, spawn_scripted_responder_with_delays,
     };
@@ -2659,6 +2670,7 @@ const NOT_FOUND_404: &str = "HTTP/1.1 404 Not Found\r\nContent-Type: application
 /// the repository.
 #[test]
 fn a_list_of_exactly_one_full_page_ends_at_the_404_for_the_next_page() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page_1: &'static str =
         Box::leak(http_json(&a_full_page_of_other_packages()).into_boxed_str());
     for (first, second, want) in [

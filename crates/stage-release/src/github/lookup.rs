@@ -479,6 +479,7 @@ mod find_draft_by_name_tests {
 
     #[tokio::test]
     async fn single_page_with_matching_draft_returns_some() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body = build_release_list_body(3, Some(1), "v1.2.3");
         let (addr, calls) = spawn_oneshot_http_responder(vec![build_release_list_response(body)]);
         let octo = build_test_octocrab(addr);
@@ -498,6 +499,7 @@ mod find_draft_by_name_tests {
 
     #[tokio::test]
     async fn single_page_no_match_returns_none() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Three published releases, none match the target name; the
         // predicate must not coerce a non-draft into a match.
         let body = build_release_list_body(3, None, "v9.9.9");
@@ -515,6 +517,7 @@ mod find_draft_by_name_tests {
 
     #[tokio::test]
     async fn name_matches_but_not_draft_returns_none() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // A *published* release whose name equals the target must NOT
         // match — the predicate requires `draft && name match`.
         let body = build_release_list_body(2, None, "ignored");
@@ -537,6 +540,7 @@ mod find_draft_by_name_tests {
 
     #[tokio::test]
     async fn paginates_across_pages_until_match_found() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Page 1: 100 non-matching published releases (forces another page).
         // Page 2: a draft with the matching name in slot 0.
         let page_1 = build_release_list_body(100, None, "v1.2.3");
@@ -561,6 +565,7 @@ mod find_draft_by_name_tests {
 
     #[tokio::test]
     async fn paginates_to_exhaustion_returns_none() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Page 1: 100 non-matching entries (full page => continue).
         // Page 2: 50 non-matching entries (< page size => terminate).
         let page_1 = build_release_list_body(100, None, "missing");
@@ -659,6 +664,7 @@ mod published_asset_tests {
 
     #[tokio::test]
     async fn asset_size_and_digest_survive_deserialization_and_mapping() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body = release_body_with_content_assets();
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
@@ -750,6 +756,7 @@ mod get_by_tag_lookup_tests {
 
     #[tokio::test]
     async fn get_by_tag_404_fast_fails_through_helper_to_predicate() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // End-to-end: drive a 404 through `retry_octocrab_call` and confirm
         // the returned typed error satisfies `is_octocrab_404`, so the
         // backend's match arm maps the lookup to "no existing release"
@@ -787,6 +794,7 @@ mod get_by_tag_lookup_tests {
 
     #[tokio::test]
     async fn get_by_tag_5xx_retries_then_succeeds_under_helper() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Regression test: a transient 5xx on `get_by_tag` must retry
         // through `retry_octocrab_call`, NOT fall through to the
         // create-release POST (which would return a 422 "tag already
@@ -822,6 +830,7 @@ mod get_by_tag_lookup_tests {
 
     #[tokio::test]
     async fn get_by_tag_500_forever_returns_real_error_instead_of_404_fallthrough() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Regression test: if every retry sees 5xx, the helper must
         // return the typed 500 error (NOT swallow it into None). The
         // backend's match arm has only one non-error fall-through (a real

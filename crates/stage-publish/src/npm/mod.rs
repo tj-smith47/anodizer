@@ -182,6 +182,7 @@ mod version_visible_tests {
 
     #[test]
     fn scoped_name_probes_encoded_version_route() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // The scoped package's `/` must reach the registry as `%2F`; a 200 on
         // exactly that route proves both the encoding and the URL shape.
         let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -329,6 +330,7 @@ mod version_visible_tests {
 
     #[test]
     fn missing_version_is_absent_not_indeterminate() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // An unmatched route 404s: a definitive absence, distinct from an
         // unreachable registry, so the probe reports Ok(false) not Err.
         let (addr, _log) = spawn_scripted_responder(Vec::new());

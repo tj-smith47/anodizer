@@ -128,6 +128,7 @@ mod tests {
     /// receives the post envelope.
     #[test]
     fn happy_path_creates_session_then_record() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
                 method: "POST",
@@ -188,6 +189,7 @@ mod tests {
     fn the_post_is_dated_by_the_real_clock_under_a_source_date() {
         use anodizer_core::test_helpers::env::{EnvGuard, env_mutex};
         let _lock = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let _sde = EnvGuard::set("SOURCE_DATE_EPOCH", "1000000000");
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
@@ -228,6 +230,7 @@ mod tests {
     /// must carry a `facets` array pointing the byte range at the URL.
     #[test]
     fn release_url_in_message_emits_link_facet() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
                 method: "POST",
@@ -266,6 +269,7 @@ mod tests {
     /// message before `None` can reach the next request.
     #[test]
     fn missing_access_jwt_bails() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/xrpc/com.atproto.server.createSession",
@@ -294,6 +298,7 @@ mod tests {
     /// createRecord.
     #[test]
     fn missing_did_bails() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/xrpc/com.atproto.server.createSession",
@@ -319,6 +324,7 @@ mod tests {
     /// so users debugging a wrong PDS hostname see the cause.
     #[test]
     fn invalid_json_session_response_bails() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
             path_pattern: "/xrpc/com.atproto.server.createSession",
@@ -347,6 +353,7 @@ mod tests {
     /// succeeds.
     #[test]
     fn retries_session_5xx_then_succeeds() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, log) = spawn_scripted_responder(vec![
             ScriptedRoute {
                 method: "POST",

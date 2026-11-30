@@ -1745,6 +1745,7 @@ mod summary_tests {
     /// once, under the run's tag.
     #[test]
     fn every_separately_tagged_crate_announces_its_own_release_in_every_config_mode() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::config::WebhookConfig;
         use anodizer_core::test_helpers::scripted_responder::{
             ScriptedRoute, spawn_scripted_responder,
@@ -1806,6 +1807,7 @@ mod summary_tests {
     /// a single crate and a lockstep workspace render it in the run's scope.
     #[test]
     fn the_announce_skip_renders_only_in_each_crates_scope_in_every_config_mode() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::config::WebhookConfig;
         use anodizer_core::test_helpers::scripted_responder::{
             ScriptedRoute, spawn_scripted_responder,
@@ -1855,6 +1857,7 @@ mod summary_tests {
     /// workspace with one crate released announces once under the run's tag.
     #[test]
     fn only_the_crates_released_in_this_run_are_announced_in_every_config_mode() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::config::WebhookConfig;
         use anodizer_core::test_helpers::scripted_responder::{
             ScriptedRoute, spawn_scripted_responder,
@@ -1922,6 +1925,7 @@ mod summary_tests {
     /// (`a_workspace_skip_is_applied_or_named_in_every_config_mode`).
     #[test]
     fn a_workspace_announce_skip_and_a_crate_without_a_release_hold_in_every_config_mode() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::config::{WebhookConfig, WorkspaceConfig};
         use anodizer_core::test_helpers::scripted_responder::{
             ScriptedRoute, spawn_scripted_responder,
@@ -2008,6 +2012,7 @@ mod summary_tests {
     /// skips neither sends, so the skip is what keeps the webhook quiet.
     #[test]
     fn a_run_that_skips_the_release_announces_nothing_in_every_config_mode() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         use anodizer_core::config::WebhookConfig;
         use anodizer_core::log::{LogCapture, LogLevel};
         use anodizer_core::test_helpers::scripted_responder::{

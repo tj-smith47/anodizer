@@ -109,6 +109,7 @@ fn roll_back(
     Vec<String>,
     Vec<String>,
 ) {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, requests) = spawn_scripted_responder(routes);
     let mut ctx = TestContextBuilder::new().build();
     on_forge(
@@ -265,6 +266,7 @@ fn a_forge_release_that_cannot_be_reached_or_has_no_token_stays_and_names_its_pa
 /// crates tagging separately.
 #[test]
 fn each_crates_forge_release_is_deleted_with_its_own_token_in_every_config_mode() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::tag_families::{SCOPE_MODES, scope_mode_config};
     for shape in &FORGES {
         let name = shape.forge.name();

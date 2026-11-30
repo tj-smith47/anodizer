@@ -51,6 +51,7 @@ fn run(mode: &str, shape: Shape) -> Ran {
 /// runs first and its rows are kept, as `release` prints them before the
 /// publish pass.
 fn run_with(mode: &str, shape: Shape, gate: &str, plan: bool) -> Ran {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
     const CREATED: &str = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n";
     let (addr, recorded) = spawn_scripted_responder(vec![

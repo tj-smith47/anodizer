@@ -1614,6 +1614,7 @@ fn http_client() -> reqwest::blocking::Client {
 
 #[test]
 fn fetch_raw_required_returns_body_on_200() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/catalog.json",
@@ -1627,6 +1628,7 @@ fn fetch_raw_required_returns_body_on_200() {
 
 #[test]
 fn fetch_raw_required_errors_on_404_with_status_in_message() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // For a REQUIRED fetch, even a 404 is an error (the probe falls
     // through to the clone); the message must carry the URL + status.
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -1646,6 +1648,7 @@ fn fetch_raw_required_errors_on_404_with_status_in_message() {
 
 #[test]
 fn fetch_raw_optional_maps_200_to_some_404_to_none() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Success ⇒ Some(body); a 404 ⇒ None (absent upstream ⇒ the
     // change-decision reads None as change-needed).
     let (addr, _log) = spawn_scripted_responder(vec![
@@ -1677,6 +1680,7 @@ fn fetch_raw_optional_maps_200_to_some_404_to_none() {
 
 #[test]
 fn fetch_raw_optional_errors_on_non_404_non_success() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A 500 is neither "absent" (404 ⇒ None) nor success ⇒ the optional
     // fetch must ERROR so the probe falls through rather than guessing.
     let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -1715,6 +1719,7 @@ fn http_response_with_body(body: &str) -> String {
 
 #[test]
 fn an_all_external_probe_requests_the_catalog_and_nothing_else() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The dialect allowlist is read only for a vendor plan, so a config
     // whose every entry is external must spend exactly one request per
     // release on the probe: the catalog.
@@ -1754,6 +1759,7 @@ fn an_all_external_probe_requests_the_catalog_and_nothing_else() {
 
 #[test]
 fn a_probe_with_a_vendor_entry_still_requests_the_dialect_allowlist() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The other direction of the same rule: a vendor plan DOES read the
     // allowlist, so the fetch must survive for a config that has one.
     let root = tempfile::tempdir().expect("root");

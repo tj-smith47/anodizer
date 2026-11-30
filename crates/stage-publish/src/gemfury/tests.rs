@@ -531,6 +531,7 @@ impl From<GemFuryTarget> for anodizer_core::publish_evidence::GemFuryTargetSnaps
 
 #[test]
 fn version_already_published_returns_false_on_404() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use super::publish::version_already_published;
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
 
@@ -577,6 +578,7 @@ fn version_already_published_returns_false_on_404() {
 /// and approving a push to a registry that is irreversible for up to 72h.
 #[test]
 fn version_already_published_bails_on_non_404() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use super::publish::version_already_published;
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
 
@@ -717,6 +719,7 @@ fn fury_package_name_version_at_start_falls_through_to_ext_strip() {
 /// (400) still errors.
 #[test]
 fn gemfury_push_conflict_is_idempotent_success() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::{StageLogger, Verbosity};
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
 
@@ -781,6 +784,7 @@ fn gemfury_push_conflict_is_idempotent_success() {
 /// A genuine non-conflict failure (HTTP 400) on push still errors.
 #[test]
 fn gemfury_push_genuine_failure_still_errors() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::{StageLogger, Verbosity};
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
 
@@ -838,6 +842,7 @@ fn gemfury_push_genuine_failure_still_errors() {
 /// a full-filename key 404s and orphans the artifact.
 #[test]
 fn gemfury_recorded_rollback_target_uses_derived_package_name() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::{StageLogger, Verbosity};
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
 
@@ -903,6 +908,7 @@ fn gemfury_recorded_rollback_target_uses_derived_package_name() {
 /// record says the name is known.
 #[test]
 fn gemfury_records_the_package_name_the_build_wrote_over_the_file_name() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::{StageLogger, Verbosity};
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
@@ -970,6 +976,7 @@ fn gemfury_records_the_package_name_the_build_wrote_over_the_file_name() {
 /// the push SUCCEEDS and the responder was hit twice.
 #[test]
 fn gemfury_push_transient_503_retries_under_single_attempt_policy() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::config::{HumanDuration, RetryConfig};
     use anodizer_core::log::{StageLogger, Verbosity};
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
@@ -1043,6 +1050,7 @@ fn gemfury_push_transient_503_retries_under_single_attempt_policy() {
 /// orphaning the first artifact on a second-artifact failure.
 #[test]
 fn gemfury_partial_push_records_landed_target_on_later_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::{StageLogger, Verbosity};
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
 
@@ -1129,6 +1137,7 @@ fn gemfury_partial_push_records_landed_target_on_later_failure() {
 /// order-agnostic: exactly one published, and it is one of the two candidates.
 #[test]
 fn gemfury_concurrent_push_records_landed_target_despite_sibling_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::{StageLogger, Verbosity};
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
 
@@ -1247,6 +1256,7 @@ fn ctx_one_deb(
 
 #[test]
 fn gemfury_push_wire_uses_basic_auth_and_account_path() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::{StageLogger, Verbosity};
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
@@ -1347,6 +1357,7 @@ fn gemfury_evidence_for(account: &str, package: &str, version: &str) -> PublishE
 
 #[test]
 fn gemfury_rollback_deletes_recorded_version_with_basic_auth() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::LogCapture;
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
@@ -1407,6 +1418,7 @@ fn gemfury_rollback_deletes_recorded_version_with_basic_auth() {
 
 #[test]
 fn gemfury_rollback_delete_http_error_is_warned_not_raised() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::LogCapture;
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
@@ -1489,6 +1501,7 @@ struct FuryAnswer {
 /// package; every other answer leaves the row failed.
 #[test]
 fn a_gemfury_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::LogCapture;
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
@@ -1722,6 +1735,7 @@ fn a_gemfury_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
 /// cfg), proving the override path reaches the wire.
 #[test]
 fn gemfury_rollback_resolves_api_token_from_cfg_override() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::log::LogCapture;
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
@@ -1771,6 +1785,7 @@ fn gemfury_rollback_resolves_api_token_from_cfg_override() {
 
 #[test]
 fn a_package_push_outlasts_the_api_request_limit() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder_with_delays,
     };
@@ -1841,6 +1856,7 @@ fn a_package_push_outlasts_the_api_request_limit() {
 /// crate and a lockstep workspace.
 #[test]
 fn every_crates_packages_are_pushed_under_its_own_version_in_every_config_mode() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
 
     let probe_404 = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
@@ -1949,6 +1965,7 @@ fn every_crates_packages_are_pushed_under_its_own_version_in_every_config_mode()
 /// `every_crates_packages_are_pushed_under_its_own_version_in_every_config_mode`.
 #[test]
 fn a_package_landed_at_the_normalized_version_is_found_for_a_zero_padded_tag() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };

@@ -335,6 +335,7 @@ fn run_backend_capturing(
 /// nothing.
 #[test]
 fn the_draft_is_looked_for_in_the_listing_while_it_exists() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let listing = "/repos/o/r/releases?per_page=100&page=1";
     for (case, listed, want, token, fingerprinted) in [
         ("held", Some(true), Some(true), "github_pat_test", true),
@@ -419,6 +420,7 @@ fn the_draft_is_looked_for_in_the_listing_while_it_exists() {
 // 1. Happy path — create new release, upload one asset.
 #[test]
 fn create_release_and_upload_one_asset_succeeds() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"hello world");
     let artifact_len = std::fs::metadata(&artifact_path).expect("meta").len();
@@ -522,6 +524,7 @@ fn create_release_and_upload_one_asset_succeeds() {
 /// names the draft for `tag rollback`.
 #[test]
 fn the_run_record_names_the_draft_before_the_first_upload() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"hello world");
     let artifact_len = std::fs::metadata(&artifact_path).expect("meta").len();
@@ -597,6 +600,7 @@ fn the_run_record_names_the_draft_before_the_first_upload() {
 // then create a new release.
 #[test]
 fn replace_existing_draft_deletes_then_creates() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"payload");
     let artifact_len = std::fs::metadata(&artifact_path).expect("meta").len();
@@ -684,6 +688,7 @@ fn replace_existing_draft_deletes_then_creates() {
 // not the source repo (o/r) resolved from release.github.
 #[test]
 fn publish_repo_override_redirects_create_and_upload() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"hello world");
     let artifact_len = std::fs::metadata(&artifact_path).expect("meta").len();
@@ -779,6 +784,7 @@ fn publish_repo_override_redirects_create_and_upload() {
 // release AND its distinct git tag.
 #[test]
 fn retention_keep_last_prunes_old_release_and_tag() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"x");
     let artifact_len = std::fs::metadata(&artifact_path).expect("meta").len();
@@ -918,6 +924,7 @@ fn retention_keep_last_prunes_old_release_and_tag() {
 // draft flag would skip cleanup and the stale id later 404s on upload.
 #[test]
 fn replace_existing_draft_deletes_when_publishing() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"payload");
     let artifact_len = std::fs::metadata(&artifact_path).expect("meta").len();
@@ -1000,6 +1007,7 @@ fn replace_existing_draft_deletes_when_publishing() {
 // 3. use_existing_draft = true — find existing draft, PATCH it (no POST).
 #[test]
 fn use_existing_draft_patches_instead_of_posting() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"data");
     let artifact_len = std::fs::metadata(&artifact_path).expect("meta").len();
@@ -1079,6 +1087,7 @@ fn use_existing_draft_patches_instead_of_posting() {
 //     as the release will be named is PATCHed.
 #[test]
 fn use_existing_draft_matches_the_rendered_title_not_the_tag() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"data");
     let artifact_len = std::fs::metadata(&artifact_path).expect("meta").len();
@@ -1162,6 +1171,7 @@ fn use_existing_draft_matches_the_rendered_title_not_the_tag() {
 //     create/publish log lines collapse to a single `release already live`.
 #[test]
 fn keep_existing_retouch_of_live_release_logs_already_live_only() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
 
@@ -1244,6 +1254,7 @@ fn keep_existing_retouch_of_live_release_logs_already_live_only() {
 /// zero DELETEs).
 #[test]
 fn publish_only_retouch_live_without_replace_uploads_nothing() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"already-attached");
 
@@ -1341,6 +1352,7 @@ fn publish_only_retouch_live_without_replace_uploads_nothing() {
 /// uploaded, so crates that share one release each add their assets to it.
 #[test]
 fn a_retouched_live_release_gets_only_the_assets_it_does_not_hold() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let held = write_artifact(tmp.path(), "demo.tar.gz", b"already-attached");
     let missing = write_artifact(tmp.path(), "other.tar.gz", b"new-bytes");
@@ -1433,6 +1445,7 @@ fn a_retouched_live_release_gets_only_the_assets_it_does_not_hold() {
 /// stops before any upload, naming that asset and no other.
 #[test]
 fn a_rerun_without_resume_uploads_only_what_the_live_release_lacks() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     for held_size in [16_u64, 99] {
         let tmp = TempDir::new().expect("tempdir");
         let held = write_artifact(tmp.path(), "demo.tar.gz", b"already-attached");
@@ -1531,6 +1544,7 @@ fn a_rerun_without_resume_uploads_only_what_the_live_release_lacks() {
 /// the asset, so a second crate cannot replace the first crate's file.
 #[test]
 fn a_retouched_live_release_holding_other_bytes_under_the_name_fails_the_upload() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let local = write_artifact(tmp.path(), "demo.tar.gz", b"already-attached");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -1607,6 +1621,7 @@ fn a_retouched_live_release_holding_other_bytes_under_the_name_fails_the_upload(
 /// the new one renamed, so the release never lacks the asset.
 #[test]
 fn publish_only_retouch_live_with_replace_swaps_the_asset() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let bytes = b"fresh bytes";
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", bytes);
@@ -1751,6 +1766,7 @@ fn publish_only_retouch_live_with_replace_swaps_the_asset() {
 // 4. No artifacts — release is created but upload loop runs zero times.
 #[test]
 fn empty_artifacts_creates_release_but_uploads_nothing() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
 
@@ -1798,6 +1814,7 @@ fn empty_artifacts_creates_release_but_uploads_nothing() {
 // delete, no error, success).
 #[test]
 fn upload_422_with_matching_remote_size_is_idempotent_skip() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let bytes = b"identical bytes";
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", bytes);
@@ -1867,6 +1884,7 @@ fn upload_422_with_matching_remote_size_is_idempotent_skip() {
 // → BailReplaceForbidden returns an error.
 #[test]
 fn upload_422_size_mismatch_without_replace_forbidden_bails() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let bytes = b"local content";
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", bytes);
@@ -1937,6 +1955,7 @@ fn upload_422_size_mismatch_without_replace_forbidden_bails() {
 // → DeleteAndRetry succeeds on the second attempt.
 #[test]
 fn upload_422_size_mismatch_with_replace_allowed_deletes_and_retries() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let bytes = b"new content";
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", bytes);
@@ -2048,6 +2067,7 @@ fn upload_422_size_mismatch_with_replace_allowed_deletes_and_retries() {
 // operator passing --resume-release / --replace-existing.
 #[test]
 fn draft_found_by_tag_auto_resumes_overwriting_leftover_assets() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let bytes = b"fresh content";
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", bytes);
@@ -2179,6 +2199,7 @@ fn draft_found_by_tag_auto_resumes_overwriting_leftover_assets() {
 // 8. Missing token returns a clear error without any HTTP traffic.
 #[test]
 fn missing_token_errs_before_any_http_call() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
 
@@ -2218,6 +2239,7 @@ fn missing_token_errs_before_any_http_call() {
 // 9. Missing artifact file returns a clear error after release create.
 #[test]
 fn missing_artifact_file_errs_with_path_in_message() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
 
@@ -2258,6 +2280,7 @@ fn missing_artifact_file_errs_with_path_in_message() {
 // 10. skip_upload = true creates the release but skips every upload POST.
 #[test]
 fn skip_upload_creates_release_but_skips_uploads() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"unused");
 
@@ -2339,6 +2362,7 @@ fn build_ctx_attempts_one(addr: SocketAddr) -> Context {
 // Without the guard the first `upload_asset` GET 404s and the run dies.
 #[test]
 fn readiness_guard_absorbs_transient_404_before_upload() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"hello world");
     let artifact_len = std::fs::metadata(&artifact_path).expect("meta").len();
@@ -2413,6 +2437,7 @@ fn readiness_guard_absorbs_transient_404_before_upload() {
 // per-upload bounded-404 minimum must retry it instead.
 #[test]
 fn per_upload_404_retries_under_stateful_attempts_one() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"hello world");
     let artifact_len = std::fs::metadata(&artifact_path).expect("meta").len();
@@ -2553,6 +2578,7 @@ fn multi_asset_routes(release: String, names: &[(&'static str, u64)]) -> Vec<Scr
 /// noise yet fast enough to keep the test cheap.
 #[test]
 fn upload_pace_spaces_successive_upload_starts() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::time::Instant;
 
     let tmp = TempDir::new().expect("tempdir");
@@ -2609,6 +2635,7 @@ fn upload_pace_spaces_successive_upload_starts() {
 // An immutable release for the tag: fail fast, upload nothing.
 #[test]
 fn immutable_release_for_the_tag_fails_before_any_upload() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let tmp = TempDir::new().expect("tempdir");
     let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"hello world");
 
@@ -2676,6 +2703,7 @@ fn immutable_release_for_the_tag_fails_before_any_upload() {
 /// rather than as "0 assets".
 #[test]
 fn a_retouched_live_release_is_recorded_with_its_planned_assets() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::artifact::{Artifact, ArtifactKind};
     use anodizer_core::stage::Stage;
 
@@ -2756,6 +2784,7 @@ fn a_retouched_live_release_is_recorded_with_its_planned_assets() {
 /// record for a rollback and nothing for the crate whose create failed.
 #[test]
 fn the_stage_records_the_releases_it_wrote_before_a_later_crate_failed() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::stage::Stage;
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -2818,6 +2847,7 @@ fn the_stage_records_the_releases_it_wrote_before_a_later_crate_failed() {
 /// a draft too, as the GitHub Releases page states.
 #[test]
 fn a_release_whose_upload_fails_keeps_its_draft_listing_on_record() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::artifact::{Artifact, ArtifactKind};
     use anodizer_core::stage::Stage;
 
@@ -2948,6 +2978,7 @@ fn a_release_whose_upload_fails_keeps_its_draft_listing_on_record() {
 /// withdrawn like a draft.
 #[test]
 fn a_release_published_before_a_later_step_fails_is_recorded_live_and_rolled_back() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::Publisher as _;
     use anodizer_core::artifact::{Artifact, ArtifactKind};
     use anodizer_core::stage::Stage;

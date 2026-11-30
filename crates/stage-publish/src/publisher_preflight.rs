@@ -790,6 +790,7 @@ mod tests {
 
     #[test]
     fn token_auth_valid_on_200() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("200 OK", r#"{"username":"me"}"#).into_boxed_str(),
         )]);
@@ -810,6 +811,7 @@ mod tests {
 
     #[test]
     fn token_auth_invalid_on_401() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("401 Unauthorized", "").into_boxed_str(),
         )]);
@@ -830,6 +832,7 @@ mod tests {
 
     #[test]
     fn token_auth_invalid_on_403() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("403 Forbidden", "").into_boxed_str(),
         )]);
@@ -850,6 +853,7 @@ mod tests {
 
     #[test]
     fn token_auth_valid_on_403_matching_authenticated_denial() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http(
                 "403 Forbidden",
@@ -874,6 +878,7 @@ mod tests {
 
     #[test]
     fn token_auth_invalid_on_403_when_body_matches_no_denial_marker() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http(
                 "403 Forbidden",
@@ -916,6 +921,7 @@ mod tests {
 
     #[test]
     fn version_published_true_on_200() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("200 OK", r#"{"version":"1.0.0"}"#).into_boxed_str(),
         )]);
@@ -931,6 +937,7 @@ mod tests {
 
     #[test]
     fn version_published_false_on_404() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("404 Not Found", "").into_boxed_str(),
         )]);
@@ -946,6 +953,7 @@ mod tests {
 
     #[test]
     fn github_repo_pass_when_push_true() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("200 OK", r#"{"permissions":{"push":true}}"#).into_boxed_str(),
         )]);
@@ -969,6 +977,7 @@ mod tests {
 
     #[test]
     fn github_repo_check_resolves_base_from_env_override() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // The probe must route through the shared github_host::api_base resolver:
         // the env override redirects it to the local responder instead of
         // the hardcoded public host.
@@ -1002,6 +1011,7 @@ mod tests {
 
     #[test]
     fn github_repo_warns_when_push_false() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("200 OK", r#"{"permissions":{"push":false}}"#).into_boxed_str(),
         )]);
@@ -1025,6 +1035,7 @@ mod tests {
 
     #[test]
     fn github_repo_warns_when_permissions_absent() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("200 OK", r#"{"full_name":"o/r"}"#).into_boxed_str(),
         )]);
@@ -1048,6 +1059,7 @@ mod tests {
 
     #[test]
     fn github_repo_blocks_on_404() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("404 Not Found", "").into_boxed_str(),
         )]);
@@ -1071,6 +1083,7 @@ mod tests {
 
     #[test]
     fn github_repo_blocks_on_403() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("403 Forbidden", "").into_boxed_str(),
         )]);
@@ -1103,6 +1116,7 @@ mod tests {
 
     #[test]
     fn github_repo_warns_on_rate_limited_403() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // A secondary-rate-limit 403 carries `X-RateLimit-Remaining: 0`; it is
         // transient and must NOT block a release whose token is actually valid.
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
@@ -1131,6 +1145,7 @@ mod tests {
 
     #[test]
     fn github_repo_warns_on_retry_after_403() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http_with_header("403 Forbidden", "Retry-After: 60", "").into_boxed_str(),
         )]);
@@ -1154,6 +1169,7 @@ mod tests {
 
     #[test]
     fn github_repo_warns_on_429() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("429 Too Many Requests", "").into_boxed_str(),
         )]);
@@ -1227,6 +1243,7 @@ mod tests {
 
     #[test]
     fn classify_reachable_on_200() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) =
             spawn_oneshot_http_responder(vec![Box::leak(http("200 OK", "ok").into_boxed_str())]);
         let client = default_probe_client().expect("client");
@@ -1248,6 +1265,7 @@ mod tests {
 
     #[test]
     fn classify_auth_rejected_on_401() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("401 Unauthorized", "").into_boxed_str(),
         )]);
@@ -1273,6 +1291,7 @@ mod tests {
 
     #[test]
     fn classify_not_found_on_404() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("404 Not Found", "").into_boxed_str(),
         )]);
@@ -1315,6 +1334,7 @@ mod tests {
 
     #[test]
     fn probe_http_endpoint_blocks_on_404_when_required() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("404 Not Found", "").into_boxed_str(),
         )]);
@@ -1339,6 +1359,7 @@ mod tests {
 
     #[test]
     fn probe_http_endpoint_warns_on_404_when_optional() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
             http("404 Not Found", "").into_boxed_str(),
         )]);
@@ -1417,6 +1438,7 @@ mod tests {
 
     #[test]
     fn probe_http_endpoint_indeterminate_warns_lenient_blocks_strict() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // 500 twice: one response per probe run (the responder is one-shot per
         // scripted line).
         for (strict, want_blocker) in [(false, false), (true, true)] {
@@ -1447,6 +1469,7 @@ mod tests {
 
     #[test]
     fn probe_http_endpoint_strict_keeps_definitive_severity() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // A definitive 404 under strict keeps the caller's fail severity —
         // strict only touches indeterminate outcomes.
         let (addr, _c) = spawn_oneshot_http_responder(vec![Box::leak(
@@ -1473,6 +1496,7 @@ mod tests {
 
     #[test]
     fn probe_post_json_reaches_login_endpoint() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder(vec![Box::leak(
             http("200 OK", r#"{"token":"jwt"}"#).into_boxed_str(),
         )]);

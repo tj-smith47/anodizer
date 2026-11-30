@@ -708,6 +708,7 @@ mod publisher_tests {
 
     #[test]
     fn mcp_publish_with_registry_returns_none_when_name_unset() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Missing name short-circuits before the POST; no target produced.
         let _g = warn_once_lock();
         let (addr, calls) = spawn_oneshot_http_responder(vec![
@@ -727,6 +728,7 @@ mod publisher_tests {
 
     #[test]
     fn mcp_publish_with_registry_returns_some_on_publish_success() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // The success path produces a populated McpTarget reflecting what
         // the registry stored — used by Publisher::run to assemble evidence.
         let _g = warn_once_lock();
@@ -749,6 +751,7 @@ mod publisher_tests {
 
     #[test]
     fn mcp_run_writes_no_extra_under_dry_run() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Regression guard for the v0 phantom-evidence bug: under --dry-run
         // the publish path short-circuits without POSTing, so Publisher::run
         // must produce evidence with no `mcp_targets` key (otherwise a later
@@ -776,6 +779,7 @@ mod publisher_tests {
 
     #[test]
     fn mcp_run_writes_no_extra_when_skip_evaluates_true() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Same phantom-evidence guard for the skip-template short-circuit.
         let _g = warn_once_lock();
         let (addr, calls) = spawn_oneshot_http_responder(vec![
@@ -799,6 +803,7 @@ mod publisher_tests {
 
     #[test]
     fn mcp_rollback_warns_per_target_when_auth_token_template_invalid() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Token re-render at rollback time can fail (e.g. unclosed tera tag).
         // The per-target failure must be caught and reported as a warn so
         // sibling publishers continue rolling back.
@@ -834,6 +839,7 @@ mod publisher_tests {
 
     #[test]
     fn mcp_rollback_patches_status_to_deleted_with_responder() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) =
             spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"]);
         let registry = format!("http://{addr}");
@@ -850,6 +856,7 @@ mod publisher_tests {
     /// rather than sleeping through the whole ladder per target.
     #[test]
     fn mcp_rollback_stops_on_a_spent_wall_clock_budget() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
             10
@@ -884,6 +891,7 @@ mod publisher_tests {
     /// The control: an ample budget leaves the PATCH attempt ladder intact.
     #[test]
     fn mcp_rollback_runs_the_full_ladder_under_an_ample_wall_clock_budget() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
             3
@@ -909,6 +917,7 @@ mod publisher_tests {
 
     #[test]
     fn mcp_rollback_leaves_a_version_in_place_by_design_on_501() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // retry_http_blocking retries 5xx, so enough 501s are needed to exhaust
         // the 3-attempt budget.
         let (addr, calls) = spawn_oneshot_http_responder(vec![
@@ -932,6 +941,7 @@ mod publisher_tests {
 
     #[test]
     fn mcp_rollback_fails_a_version_it_may_not_mark_deleted_on_403() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // 4xx fast-fails after one attempt.
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
@@ -960,6 +970,7 @@ mod publisher_tests {
     /// carrying one, so its rollback names the registry by its origin only.
     #[test]
     fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
             2
@@ -1002,6 +1013,7 @@ mod publisher_tests {
     /// read that answers nothing useful cannot tell.
     #[test]
     fn mcp_rollback_reads_a_404_as_absent_only_when_the_version_read_shows_it_gone() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         enum Read {
             Absent,
             LeftInPlace,
@@ -1082,6 +1094,7 @@ mod publisher_tests {
 
     #[test]
     fn mcp_rollback_url_encodes_server_name_and_version() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // server_name contains `/` (must become %2F) and version contains `+`
         // (must become %2B) — both are outside the RFC 3986 unreserved set
         // and must not appear as literal characters in the URL path segment.

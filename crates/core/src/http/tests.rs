@@ -373,6 +373,7 @@ const SLOW_MINIMUM: UploadPolicy = UploadPolicy {
 
 #[test]
 fn a_download_outlasts_the_clients_request_limit() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let addr = crate::test_helpers::responder::spawn_slow_five_byte_body(
         "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
     );
@@ -1852,6 +1853,7 @@ fn every_production_reqwest_client_has_a_request_limit() {
 
 #[test]
 fn the_client_scan_reports_a_client_with_no_request_limit() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     for code in [
         "fn f() {\n    let client = reqwest::Client::new();\n}",
         "fn f() {\n    let client = reqwest::blocking::Client::default();\n}",
@@ -2469,6 +2471,7 @@ fn every_upload_page_states_the_policys_time_limits() {
 /// userinfo, path, query or fragment.
 #[test]
 fn a_failed_request_keeps_its_origin_and_drops_the_rest_of_the_url() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     let addr = crate::test_helpers::refusing_addr::refusing_addr();
     let url = format!("http://user:PASSWORD@{addr}/api/SECRETPATH?token=SECRETQUERY#FRAG");
     let err = reqwest::blocking::Client::new()
@@ -2517,8 +2520,11 @@ fn a_failed_request_keeps_its_origin_and_drops_the_rest_of_the_url() {
 /// A mistyped API host is named in the error, so the typo can be found.
 #[test]
 fn a_host_that_does_not_resolve_is_named_in_the_error() {
+    let _offline = crate::test_helpers::network_guard::offline_process_locked();
+    // No proxy may take the request: the name has to fail to resolve here.
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
+        .no_proxy()
         .build()
         .unwrap();
     let err = client

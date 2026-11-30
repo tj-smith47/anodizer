@@ -309,6 +309,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_returns_some_when_asset_matches_first_page() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let body = format!("[{}]", asset_json("anodizer-v1.tar.gz", 4242, 42));
         let (addr, calls) = spawn_oneshot_http_responder(vec![ok_json(body)]);
         let octo = build_test_octocrab(addr);
@@ -336,6 +337,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_reports_partial_state_for_interrupted_upload() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // An interrupted upload leaves the asset registered with
         // state "starter" (not "uploaded"). The probe must report
         // `uploaded: false` so the retry loop deletes the partial
@@ -365,6 +367,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_returns_none_when_no_asset_matches() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder(vec![ok_json("[]".to_string())]);
         let octo = build_test_octocrab(addr);
         let policy = test_retry_policy();
@@ -383,6 +386,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_returns_remote_digest_when_the_api_serves_one() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Digest-aware idempotency (upload.rs's classify_already_exists)
         // needs the remote's `sha256:` digest, not just its size — this
         // checks that the probe actually threads `Asset.digest` through.
@@ -417,6 +421,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_paginates_to_page_two_when_page_one_is_full() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Page 1: 100 non-matching entries -> loop must fetch page 2.
         // Page 2: one match -> Some(probe).
         let page1 = ok_json(full_page_no_match(100));
@@ -443,6 +448,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_retries_on_transient_5xx() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // 503 then a 200 with a match. The retry helper should swallow the
         // 503 and return the eventual match.
         let body = format!("[{}]", asset_json("retry-me.tar.gz", 7, 11));
@@ -466,6 +472,7 @@ mod tests {
 
     #[tokio::test]
     async fn delete_returns_false_when_asset_absent() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder(vec![ok_json("[]".to_string())]);
         let octo = build_test_octocrab(addr);
         let policy = test_retry_policy();
@@ -484,6 +491,7 @@ mod tests {
 
     #[tokio::test]
     async fn delete_returns_true_after_successful_delete() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // List returns the match, then DELETE responds 204.
         let list_body = format!("[{}]", asset_json("kill.tar.gz", 1, 99));
         let (addr, calls) = spawn_oneshot_http_responder(vec![ok_json(list_body), RESP_204]);
@@ -504,6 +512,7 @@ mod tests {
 
     #[tokio::test]
     async fn delete_retries_on_transient_5xx_in_list_call() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // 503 on first list -> retry -> list-with-match -> 204 delete.
         let list_body = format!("[{}]", asset_json("kill.tar.gz", 1, 99));
         let (addr, calls) =

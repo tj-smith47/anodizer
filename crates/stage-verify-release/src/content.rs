@@ -492,6 +492,7 @@ mod tests {
 
     #[test]
     fn an_asset_whose_body_stalls_ends_at_the_request_limit() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let addr = anodizer_core::test_helpers::responder::spawn_trickling_http_responder(
             "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n",
             10,

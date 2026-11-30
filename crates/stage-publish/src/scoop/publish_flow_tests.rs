@@ -1188,6 +1188,7 @@ mod e2e {
     #[serial(path_env)]
     fn publish_to_scoop_pushes_manifest_and_opens_pr() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bucket_url, bare) = init_bare_bucket();
         let pr_url = "https://github.com/acme/scoop-bucket/pull/8";
         let body = format!("{{\"html_url\":\"{pr_url}\"}}");
@@ -1257,6 +1258,7 @@ mod e2e {
     #[serial(path_env)]
     fn publish_to_scoop_defaults_manifest_into_bucket_subdir() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bucket_url, bare) = init_bare_bucket();
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -1297,6 +1299,7 @@ mod e2e {
     #[serial(path_env)]
     fn publish_to_scoop_migrates_stale_root_manifest_into_bucket() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bucket_url, bare) =
             init_bare_bucket_with_files(&[("widget.json", "{\"version\":\"0.9.0\"}\n")]);
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
@@ -1344,6 +1347,7 @@ mod e2e {
     #[serial(path_env)]
     fn publish_to_scoop_empty_directory_targets_repo_root() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bucket_url, bare) = init_bare_bucket();
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -1382,6 +1386,7 @@ mod e2e {
     #[serial(path_env)]
     fn publish_to_scoop_honors_directory_subdir() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bucket_url, bare) = init_bare_bucket();
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -1420,6 +1425,7 @@ mod e2e {
     #[serial(path_env)]
     fn publish_to_scoop_idempotent_no_changes() {
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bucket_url, bare) = init_bare_bucket();
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",
@@ -1466,6 +1472,7 @@ mod e2e {
     fn scoop_publisher_run_records_rollback_target_after_push() {
         use anodizer_core::Publisher;
         let (_tools, _guard) = gh_absent();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (bucket_url, bare) = init_bare_bucket();
         let (addr, _l) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "POST",

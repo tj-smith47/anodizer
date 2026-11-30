@@ -28,6 +28,7 @@ fn make_ctx(base: &str, token: Option<&str>, deselect: bool) -> Context {
 
 #[test]
 fn cloudsmith_preflight_blocks_on_invalid_token_when_required() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
     ]);
@@ -43,6 +44,7 @@ fn cloudsmith_preflight_blocks_on_invalid_token_when_required() {
 
 #[test]
 fn cloudsmith_preflight_passes_on_reachable() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _c) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]"]);
     let ctx = make_ctx(&format!("http://{addr}"), Some("good-token"), false);
@@ -56,6 +58,7 @@ fn cloudsmith_preflight_passes_on_reachable() {
 
 #[test]
 fn cloudsmith_preflight_skips_deselected_without_request() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]"]);
     let ctx = make_ctx(&format!("http://{addr}"), Some("good-token"), true);
@@ -73,6 +76,7 @@ fn cloudsmith_preflight_skips_deselected_without_request() {
 /// not probed at all.
 #[test]
 fn cloudsmith_preflight_sends_the_env_token_trimmed() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };

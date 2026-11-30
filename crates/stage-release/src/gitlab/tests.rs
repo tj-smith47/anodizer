@@ -202,6 +202,7 @@ fn link_host_guard_matches_api_and_download_hosts_only() {
 
 #[tokio::test]
 async fn head_probe_skips_off_host_link_without_any_request() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     // A foreign responder standing in for an attacker-chosen link
     // target: the probe must return None WITHOUT connecting to it (the
@@ -227,6 +228,7 @@ async fn head_probe_skips_off_host_link_without_any_request() {
 
 #[tokio::test]
 async fn head_probe_skips_scheme_downgrade_link_without_any_request() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     // Same host and explicit port as the configured https base, but an
     // http link scheme: matching would carry the token cleartext, so
@@ -256,6 +258,7 @@ async fn head_probe_skips_scheme_downgrade_link_without_any_request() {
 
 #[tokio::test]
 async fn head_probe_reads_size_from_on_host_link() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     let (addr, calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n"]);
@@ -273,6 +276,7 @@ async fn head_probe_reads_size_from_on_host_link() {
 
 #[tokio::test]
 async fn head_probe_does_not_follow_redirects() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder_with;
     // Object storage with proxy_download off answers the on-host link
@@ -367,6 +371,7 @@ use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
 
 #[tokio::test]
 async fn gitlab_create_release_retries_5xx_on_get_probe() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
@@ -426,6 +431,7 @@ async fn gitlab_create_release_retries_5xx_on_get_probe() {
 /// the same redaction wrap.
 #[tokio::test]
 async fn gitlab_create_release_redacts_bearer_in_error_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::time::Duration;
 
     let leaky =
@@ -531,6 +537,7 @@ async fn gitlab_release_tag_empty_bails_with_actionable_error() {
 
 #[tokio::test]
 async fn gitlab_release_commit_empty_bails_with_actionable_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The create-branch path requires `ref` (commit SHA). Empty `ref`
     // comes back as a vague GitLab 400 (`ref is missing`); bail upfront
     // so the user sees that `ctx.git_info.commit` was not populated.
@@ -589,6 +596,7 @@ async fn gitlab_release_commit_empty_bails_with_actionable_error() {
 /// delete-and-retry code path in `gitlab_upload_asset`.
 #[tokio::test]
 async fn gitlab_upload_asset_replace_existing_422_deletes_and_retries() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
@@ -742,6 +750,7 @@ fn http_json(status: &str, body: String) -> &'static str {
 /// description in the body.
 #[tokio::test]
 async fn create_release_posts_when_get_probe_404s() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "GET",
@@ -808,6 +817,7 @@ async fn create_release_posts_when_get_probe_404s() {
 /// proceeds to create rather than propagating the 403.
 #[tokio::test]
 async fn create_release_treats_403_probe_as_absent() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "GET",
@@ -854,6 +864,7 @@ async fn create_release_treats_403_probe_as_absent() {
 /// error (no create POST is issued).
 #[tokio::test]
 async fn create_release_propagates_non_404_probe_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/projects/o%2Fr/releases/v1.0.0",
@@ -904,6 +915,7 @@ async fn create_release_propagates_non_404_probe_error() {
 /// sends the new description verbatim (existing body ignored).
 #[tokio::test]
 async fn update_release_puts_existing_replace_mode() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let existing = serde_json::json!({"description": "old body"}).to_string();
     let (addr, log) = spawn_scripted_responder(vec![
         ScriptedRoute {
@@ -966,6 +978,7 @@ async fn update_release_puts_existing_replace_mode() {
 /// payload (new body first, then the existing description).
 #[tokio::test]
 async fn update_release_prepend_mode_composes_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let existing = serde_json::json!({"description": "EXISTING"}).to_string();
     let (addr, log) = spawn_scripted_responder(vec![
         ScriptedRoute {
@@ -1026,6 +1039,7 @@ async fn update_release_prepend_mode_composes_body() {
 /// succeeds; the log records both PUTs.
 #[tokio::test]
 async fn update_release_retries_5xx_on_put() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let existing = serde_json::json!({"description": "old"}).to_string();
     let (addr, log) = spawn_scripted_responder(vec![
         ScriptedRoute {
@@ -1084,6 +1098,7 @@ async fn update_release_retries_5xx_on_put() {
 /// On a v17 server the path field is `direct_asset_path`.
 #[tokio::test]
 async fn upload_asset_project_uploads_creates_link() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("asset.tar.gz");
     tokio::fs::write(&file, b"ARTIFACT-BYTES")
@@ -1191,6 +1206,7 @@ async fn upload_asset_project_uploads_creates_link() {
 /// `direct_asset_path`.
 #[tokio::test]
 async fn upload_asset_pre_v17_uses_legacy_filepath_field() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.bin");
     tokio::fs::write(&file, b"xyz")
@@ -1271,6 +1287,7 @@ async fn upload_asset_pre_v17_uses_legacy_filepath_field() {
 /// explicit error rather than constructing a broken link URL.
 #[tokio::test]
 async fn upload_asset_project_uploads_missing_full_path_errors() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.bin");
     tokio::fs::write(&file, b"xyz")
@@ -1329,6 +1346,7 @@ async fn upload_asset_project_uploads_missing_full_path_errors() {
 /// the release link's `url`.
 #[tokio::test]
 async fn upload_asset_package_registry_puts_then_links() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("asset.tar.gz");
     tokio::fs::write(&file, b"RAW-BYTES")
@@ -1421,6 +1439,7 @@ async fn upload_asset_package_registry_puts_then_links() {
 /// succeeds and the flow proceeds to the version probe + link POST.
 #[tokio::test]
 async fn upload_asset_package_registry_retries_5xx_on_put() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.bin");
     tokio::fs::write(&file, b"xyz")
@@ -1500,6 +1519,7 @@ async fn upload_asset_package_registry_retries_5xx_on_put() {
 /// name + status in the error.
 #[tokio::test]
 async fn upload_asset_link_conflict_without_replace_bails() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.bin");
     tokio::fs::write(&file, b"xyz")
@@ -1581,6 +1601,7 @@ async fn upload_asset_link_conflict_without_replace_bails() {
 /// a 400/422 duplicate, not a 5xx.
 #[tokio::test]
 async fn upload_asset_link_500_is_retried_then_bails_without_a_delete() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.bin");
     tokio::fs::write(&file, b"xyz")
@@ -1663,6 +1684,7 @@ async fn upload_asset_link_500_is_retried_then_bails_without_a_delete() {
 /// with no second POST.
 #[tokio::test]
 async fn upload_asset_replace_with_no_matching_link_reports_the_create_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.bin");
     tokio::fs::write(&file, b"xyz")
@@ -1748,6 +1770,7 @@ async fn upload_asset_replace_with_no_matching_link_reports_the_create_failure()
 /// budget, so the answer is the server's version and not `None`.
 #[tokio::test]
 async fn detect_pre_v17_retries_a_transient_probe_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "GET",
@@ -1781,6 +1804,7 @@ async fn detect_pre_v17_retries_a_transient_probe_failure() {
 /// second page is found, deleted and the link created again.
 #[tokio::test]
 async fn upload_asset_replace_finds_the_existing_link_on_a_later_page() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.bin");
     tokio::fs::write(&file, b"xyz")
@@ -1891,6 +1915,7 @@ async fn upload_asset_replace_finds_the_existing_link_on_a_later_page() {
 /// assets the run uploads.
 #[tokio::test]
 async fn the_version_probe_is_asked_once_for_every_asset() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let a = dir.path().join("a.bin");
     let b = dir.path().join("b.bin");
@@ -1974,6 +1999,7 @@ async fn the_version_probe_is_asked_once_for_every_asset() {
 /// first repeat instead of reading the same page for ever.
 #[tokio::test]
 async fn find_asset_link_stops_on_a_listing_that_repeats_a_page() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page: Vec<serde_json::Value> = (0..100u64)
         .map(|i| serde_json::json!({"id": 1000 + i, "name": format!("other-{i}"), "url": "https://x/o"}))
         .collect();
@@ -2019,6 +2045,7 @@ async fn find_asset_link_stops_on_a_listing_that_repeats_a_page() {
 /// compares the ids, so the second page ends it with the repeat error.
 #[tokio::test]
 async fn find_asset_link_stops_on_a_repeat_whose_counter_field_changed() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page_body = |count: u64| {
         let page: Vec<serde_json::Value> = (0..100u64)
             .map(|i| {
@@ -2075,6 +2102,7 @@ async fn find_asset_link_stops_on_a_repeat_whose_counter_field_changed() {
 /// sweep with the repeat error.
 #[tokio::test]
 async fn find_asset_link_stops_on_an_identical_page_without_numeric_ids() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page_body: String = serde_json::Value::Array(
         (0..100u64)
             .map(|i| {
@@ -2130,6 +2158,7 @@ async fn find_asset_link_stops_on_an_identical_page_without_numeric_ids() {
 /// the short third page.
 #[tokio::test]
 async fn find_asset_link_compares_pages_without_numeric_ids_by_their_text() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page_body = |page: u64| {
         let links: Vec<serde_json::Value> = (0..100u64)
             .map(|i| {
@@ -2185,6 +2214,7 @@ async fn find_asset_link_compares_pages_without_numeric_ids_by_their_text() {
 /// page two is never requested once the deadline has passed.
 #[tokio::test]
 async fn find_asset_link_stops_when_the_deadline_passes() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page: Vec<serde_json::Value> = (0..100u64)
         .map(|i| serde_json::json!({"id": 1000 + i, "name": format!("other-{i}"), "url": "https://x/o"}))
         .collect();
@@ -2232,6 +2262,7 @@ async fn find_asset_link_stops_when_the_deadline_passes() {
 /// followed by the cleanup failure, and keeps the create failure's status.
 #[tokio::test]
 async fn a_failed_cleanup_reports_the_create_failure_once_then_the_cleanup_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.bin");
     tokio::fs::write(&file, b"xyz")
@@ -2340,6 +2371,7 @@ async fn a_failed_cleanup_reports_the_create_failure_once_then_the_cleanup_failu
 /// the probe the first started instead of asking the server again.
 #[tokio::test]
 async fn concurrent_uploads_share_one_version_probe() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     for name in ["a.bin", "b.bin"] {
         tokio::fs::write(dir.path().join(name), b"xyz")
@@ -2452,6 +2484,7 @@ async fn concurrent_uploads_share_one_version_probe() {
 /// the server gives is the one every later asset reuses.
 #[tokio::test]
 async fn a_failed_version_probe_is_not_cached() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let names = ["a.bin", "b.bin", "c.bin"];
     for name in names {
@@ -2565,6 +2598,7 @@ async fn a_failed_version_probe_is_not_cached() {
 /// no `/version` HTTP call is made when the env reports a version.
 #[tokio::test]
 async fn detect_pre_v17_env_short_circuits_without_http() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Responder serves nothing useful; if a /version call escaped it would
     // 404 and report no answer (`None`), so the assertions below
     // distinguish the env path from the HTTP path.
@@ -2595,6 +2629,7 @@ async fn detect_pre_v17_env_short_circuits_without_http() {
 /// `/version` API call and parses the `version` field.
 #[tokio::test]
 async fn detect_pre_v17_falls_back_to_version_api() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/version",
@@ -2621,6 +2656,7 @@ async fn detect_pre_v17_falls_back_to_version_api() {
 /// detector has no answer (`None`), so the caller does not cache one.
 #[tokio::test]
 async fn detect_pre_v17_has_no_answer_on_api_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(vec![]);
     let client = test_client();
     let api_url = format!("http://{addr}");
@@ -2639,6 +2675,7 @@ async fn detect_pre_v17_has_no_answer_on_api_failure() {
 /// rather than panicking.
 #[tokio::test]
 async fn detect_pre_v17_unparseable_version_field_has_no_answer() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/version",
@@ -2669,6 +2706,7 @@ async fn detect_pre_v17_unparseable_version_field_has_no_answer() {
 /// HTTP status, and `max_attempts: 1` proves the 4xx fast-fails.
 #[tokio::test]
 async fn create_release_post_4xx_returns_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, log) = spawn_scripted_responder(vec![
         ScriptedRoute {
             method: "GET",
@@ -2725,6 +2763,7 @@ async fn create_release_post_4xx_returns_error() {
 /// upload + status and no version probe / link POST is attempted.
 #[tokio::test]
 async fn upload_asset_project_uploads_4xx_returns_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.bin");
     tokio::fs::write(&file, b"xyz")
@@ -2788,6 +2827,7 @@ async fn upload_asset_project_uploads_4xx_returns_error() {
 /// status (asset of line range 472-535 Err arm), never issuing a DELETE.
 #[tokio::test]
 async fn upload_asset_replace_list_links_failure_bails_with_original_status() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("a.bin");
     tokio::fs::write(&file, b"xyz")
@@ -2962,6 +3002,7 @@ fn default_gitlab_spec() -> GitlabBackendSpec<'static> {
 /// registry PUT + the link POST all hit the loopback.
 #[test]
 fn run_backend_creates_release_and_uploads_one_asset() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let artifact = dir.path().join("demo.tar.gz");
     std::fs::write(&artifact, b"PAYLOAD").expect("write artifact");
@@ -3087,6 +3128,7 @@ fn run_backend_creates_release_and_uploads_one_asset() {
 /// exercised).
 #[test]
 fn run_backend_rerun_with_identical_remote_asset_skips_upload() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let artifact = dir.path().join("demo.tar.gz");
     std::fs::write(&artifact, b"PAYLOAD").expect("write artifact");
@@ -3222,6 +3264,7 @@ fn run_backend_rerun_with_identical_remote_asset_skips_upload() {
 /// uploaded first, then the stale link is deleted and the new one made.
 #[test]
 fn run_backend_rerun_with_differing_remote_asset_replaces_when_opted_in() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let artifact = dir.path().join("demo.tar.gz");
     std::fs::write(&artifact, b"PAYLOAD").expect("write artifact");
@@ -3363,6 +3406,7 @@ fn run_backend_rerun_with_differing_remote_asset_replaces_when_opted_in() {
 /// issues no upload calls (no PUT / no /version / no assets/links).
 #[test]
 fn run_backend_skip_upload_creates_release_only() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let artifact = dir.path().join("demo.tar.gz");
     std::fs::write(&artifact, b"PAYLOAD").expect("write artifact");
@@ -3425,6 +3469,7 @@ fn run_backend_skip_upload_creates_release_only() {
 /// draft flags change nothing about the issued HTTP calls).
 #[test]
 fn run_backend_draft_flags_warn_but_create_proceeds() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let artifact = dir.path().join("demo.tar.gz");
     std::fs::write(&artifact, b"PAYLOAD").expect("write artifact");
@@ -3585,6 +3630,7 @@ fn run_backend_no_gitlab_config_returns_none() {
 /// with a "files are missing" error AFTER the release is created.
 #[test]
 fn run_backend_missing_artifact_file_errors() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     let routes = vec![
@@ -3638,6 +3684,7 @@ fn run_backend_missing_artifact_file_errors() {
 
 #[tokio::test]
 async fn an_asset_upload_outlasts_the_api_request_limit_on_both_paths() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder_with_delays;
     use std::time::Duration;
     let dir = tempfile::tempdir().expect("tempdir");
@@ -3740,6 +3787,7 @@ async fn an_asset_upload_outlasts_the_api_request_limit_on_both_paths() {
 /// configured host is read with the token and nothing is written.
 #[test]
 fn a_live_gitlab_checksums_link_is_merged_into_the_runs_own() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().expect("tempdir");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");

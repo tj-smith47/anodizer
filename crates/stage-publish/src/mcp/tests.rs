@@ -74,6 +74,7 @@ fn mcp_ctx(mcp_overrides: impl FnOnce(&mut McpConfig)) -> Context {
 
 #[test]
 fn skip_when_no_name() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // An empty `name` skips the entire publisher
     // BEFORE any token exchange or network call. The responder is bound but
     // intentionally never accepts a connection — the test would hang on
@@ -99,6 +100,7 @@ fn skip_when_no_name() {
 
 #[test]
 fn skip_when_skip_evaluates_true() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // skip: "{{ true }}" → publisher returns Ok(()) and emits no HTTP
     // calls. Mirrors the standard `--skip=mcp` semantics enforced by every
     // top-level publisher.
@@ -123,6 +125,7 @@ fn skip_when_skip_evaluates_true() {
 
 #[test]
 fn skip_true_records_skipped_outcome() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A `skip: true` mcp publisher must record a `Skipped` outcome before
     // returning `Ok(None)`. Without it the dispatch layer defaults the
     // outcome to `Succeeded` and the summary reports a skipped server as
@@ -150,6 +153,7 @@ fn skip_true_records_skipped_outcome() {
 
 #[test]
 fn if_falsy_records_skipped_outcome() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // An `if:` condition that evaluates falsy must record a `Skipped`
     // outcome before returning `Ok(None)` — same reasoning as the
     // `skip: true` path.
@@ -176,6 +180,7 @@ fn if_falsy_records_skipped_outcome() {
 
 #[test]
 fn metadata_fallback_is_rendered_in_published_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A templated project-metadata fallback (e.g. `metadata.homepage`
     // carrying a `{{ .Version }}` token) must be rendered before the POST,
     // not shipped raw. The metadata fill therefore runs BEFORE
@@ -217,6 +222,7 @@ fn metadata_fallback_is_rendered_in_published_body() {
 /// through the whole attempt budget against a wedged registry.
 #[test]
 fn publish_stops_on_a_spent_wall_clock_budget() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let _g = warn_once_lock();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
@@ -253,6 +259,7 @@ fn publish_stops_on_a_spent_wall_clock_budget() {
 /// exactly as it was, so bounding the call did not silently shorten it.
 #[test]
 fn publish_runs_the_full_ladder_under_an_ample_wall_clock_budget() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let _g = warn_once_lock();
     let (addr, calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
@@ -280,6 +287,7 @@ fn publish_runs_the_full_ladder_under_an_ample_wall_clock_budget() {
 
 #[test]
 fn publish_retries_on_500_then_succeeds() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // wiremock-equivalent: 500 then 201. With a 3-attempt 1ms-base policy
     // this completes in low single-digit ms. The
     // `TestPublishRetryable` behaviour — `retry_http_blocking` classifies
@@ -304,6 +312,7 @@ fn publish_retries_on_500_then_succeeds() {
 
 #[test]
 fn publish_unrecoverable_on_400() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // 4xx is Break (fast-fail) — the retry helper classifies it as
     // unrecoverable so a bad payload fails on the first attempt and
     // spends none of the retry budget. With responses limited to 1, a
@@ -333,6 +342,7 @@ fn publish_unrecoverable_on_400() {
 
 #[test]
 fn duplicate_version_400_is_idempotent_skip() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Re-running a release at an already-published version: the registry
     // rejects the re-POST with 400 `cannot publish duplicate version`. That
     // is the desired end-state on a re-run, so the publisher must record a
@@ -400,6 +410,7 @@ fn is_duplicate_version_rejection_matches_signal_not_other_400s() {
 
 #[test]
 fn oci_annotation_rejection_appends_actionable_hint() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The registry's OCI validator fails closed when the published image
     // lacks the `io.modelcontextprotocol.server.name` config label, returning
     // a body that names the label. The raw registry text only mentions a
@@ -483,6 +494,7 @@ fn experimental_warning_emitted_once_per_process() {
 
 #[test]
 fn dry_run_short_circuits_before_network() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Per mcp/mod.rs:106 — when ctx.is_dry_run() is true the publisher
     // logs the intended POST and returns Ok(()) without contacting the
     // registry. The listener bound here intentionally never serves any
@@ -1289,6 +1301,7 @@ fn render_strings_renders_the_auth_token_and_header_values_as_credentials() {
 /// in the publish error and in every log line of the attempt.
 #[test]
 fn a_registry_url_carrying_a_secret_prints_its_origin_only() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let _g = warn_once_lock();
     let (addr, _calls) = spawn_oneshot_http_responder(vec![
         "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n",

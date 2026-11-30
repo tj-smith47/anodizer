@@ -507,6 +507,7 @@ mod tests {
 
     #[test]
     fn none_provider_exchanges_via_auth_none() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| {
             vec![http_response(
                 "200 OK",
@@ -526,6 +527,7 @@ mod tests {
 
     #[test]
     fn none_provider_missing_registry_token_errors() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) =
             spawn_oneshot_http_responder_with(|_| vec![http_response("200 OK", "{}")]);
         let p = NoneAuthProvider {
@@ -540,6 +542,7 @@ mod tests {
 
     #[test]
     fn none_provider_unparseable_body_errors() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) =
             spawn_oneshot_http_responder_with(|_| vec![http_response("200 OK", "not-json")]);
         let p = NoneAuthProvider {
@@ -554,6 +557,7 @@ mod tests {
 
     #[test]
     fn none_provider_4xx_fast_fails_with_status_and_body() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| {
             vec![http_response(
                 "401 Unauthorized",
@@ -576,6 +580,7 @@ mod tests {
 
     #[test]
     fn github_at_exchanges_config_token() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| {
             vec![http_response(
                 "200 OK",
@@ -596,6 +601,7 @@ mod tests {
 
     #[test]
     fn github_at_falls_back_to_env_token() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| {
             vec![http_response(
                 "200 OK",
@@ -632,6 +638,7 @@ mod tests {
 
     #[test]
     fn github_at_missing_registry_token_errors() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) =
             spawn_oneshot_http_responder_with(|_| vec![http_response("200 OK", "{}")]);
         let p = provider_for_with_env(
@@ -651,6 +658,7 @@ mod tests {
 
     #[test]
     fn github_at_4xx_fast_fails_with_status() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| {
             vec![http_response("403 Forbidden", r#"{"error":"bad PAT"}"#)]
         });
@@ -725,6 +733,7 @@ mod tests {
 
     #[test]
     fn oidc_two_step_exchange_succeeds() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // One responder serves both steps in order: the Actions id-token GET,
         // then the registry POST /v0/auth/github-oidc.
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| {
@@ -752,6 +761,7 @@ mod tests {
 
     #[test]
     fn oidc_appends_audience_with_ampersand_when_url_has_query() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| {
             vec![
                 http_response("200 OK", r#"{"value":"actions-oidc-jwt"}"#),
@@ -780,6 +790,7 @@ mod tests {
 
     #[test]
     fn oidc_empty_id_token_value_errors() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) =
             spawn_oneshot_http_responder_with(|_| vec![http_response("200 OK", r#"{"value":""}"#)]);
         let env = Arc::new(
@@ -804,6 +815,7 @@ mod tests {
 
     #[test]
     fn oidc_exchange_missing_registry_token_errors() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, _calls) = spawn_oneshot_http_responder_with(|_| {
             vec![
                 http_response("200 OK", r#"{"value":"actions-oidc-jwt"}"#),
@@ -832,6 +844,7 @@ mod tests {
 
     #[test]
     fn oidc_id_token_fetch_4xx_fast_fails() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| {
             vec![http_response(
                 "401 Unauthorized",
@@ -887,6 +900,7 @@ mod tests {
 
     #[test]
     fn auth_none_stops_on_an_already_elapsed_deadline() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| server_errors(10));
         let p = NoneAuthProvider {
             registry: RenderedUrl::new(format!("http://{addr}"), false),
@@ -910,6 +924,7 @@ mod tests {
 
     #[test]
     fn auth_none_runs_the_full_ladder_without_a_deadline() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| server_errors(3));
         let p = NoneAuthProvider {
             registry: RenderedUrl::new(format!("http://{addr}"), false),
@@ -927,6 +942,7 @@ mod tests {
 
     #[test]
     fn auth_github_at_stops_on_an_already_elapsed_deadline() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| server_errors(10));
         let p = provider_for_with_env(
             McpAuthMethod::Github,
@@ -945,6 +961,7 @@ mod tests {
 
     #[test]
     fn auth_github_at_runs_the_full_ladder_without_a_deadline() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| server_errors(3));
         let p = provider_for_with_env(
             McpAuthMethod::Github,
@@ -964,6 +981,7 @@ mod tests {
 
     #[test]
     fn auth_github_oidc_exchange_stops_on_an_already_elapsed_deadline() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Hop 1 (the Actions id-token GET) succeeds on its first attempt, so
         // an already-spent budget only shows up on hop 2's ladder: one
         // exchange attempt, then stop.
@@ -1001,6 +1019,7 @@ mod tests {
 
     #[test]
     fn auth_github_oidc_exchange_runs_the_full_ladder_without_a_deadline() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| {
             let mut r = vec![http_response("200 OK", r#"{"value":"actions-oidc-jwt"}"#)];
             r.extend(server_errors(3));
@@ -1029,6 +1048,7 @@ mod tests {
 
     #[test]
     fn auth_github_oidc_id_token_fetch_stops_on_an_already_elapsed_deadline() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Hop 1 shares `crate::actions_oidc::request_id_token` with cargo and
         // pypi; a wedged runner endpoint must not spend the budget here either.
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| server_errors(10));
@@ -1053,6 +1073,7 @@ mod tests {
 
     #[test]
     fn auth_github_oidc_id_token_fetch_runs_the_full_ladder_without_a_deadline() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| server_errors(3));
         let env = Arc::new(
             MapEnvSource::new()
