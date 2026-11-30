@@ -27,6 +27,13 @@ pub fn shorten_fixed_limits(limit: Duration) -> FixedLimitOverride {
     FixedLimitOverride { previous }
 }
 
+/// The limit a test on this thread shortened every fixed limit to, if any,
+/// so a worker thread the call moves to can shorten its own the same way.
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn shortened_fixed_limit() -> Option<Duration> {
+    OVERRIDE.with(std::cell::Cell::get)
+}
+
 /// Restores the fixed limits of this thread when dropped.
 #[cfg(any(test, feature = "test-helpers"))]
 #[must_use = "the fixed limits are restored when the guard is dropped"]

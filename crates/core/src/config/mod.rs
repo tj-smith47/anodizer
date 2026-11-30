@@ -597,43 +597,62 @@ pub use accessors::crate_is_selected;
 mod schema;
 pub use schema::*;
 
-/// Run a deserialization closure on a worker thread sized large enough that
-/// the `Config` derive (60+ `Option<NestedStruct>` fields) cannot exhaust
-/// the host's main-thread stack. The closure logs through the caller's
-/// `tracing` subscriber.
+/// Run a whole config load (the raw-YAML checks, the typed deserialization,
+/// the folds, validators and defaults, the `include:` fetches and the
+/// Cargo.toml derivations) on a worker thread with an 8 MiB stack, and hand
+/// back its result.
 ///
-/// Background: debug builds of `serde_yaml_ng::from_value::<Config>` and
-/// `toml::from_str::<Config>` consume several MiB of stack because each
-/// generated visitor branch for the giant struct lives in a single
-/// monomorphised frame and debug builds neither inline nor tail-call. The
-/// Windows main-thread default reservation is 1 MiB, so any debug-built
-/// integration test that triggers full-config deserialization overflows
-/// before reaching the visitor's body.
+/// A debug build gives every `Config`-sized temporary of the load its own
+/// stack slot (`Config` is about 16 KiB), and the generated visitors of
+/// `serde_yaml_ng::from_value::<Config>` and `toml::from_str::<Config>` hold
+/// their whole struct in one frame. The Windows main thread reserves 1 MiB, a
+/// test thread 2 MiB, so a debug-built caller there overflows before the
+/// load ends. Every full-`Config` deserialization in production goes through
+/// here; `every_full_config_deserialization_runs_on_the_config_worker` holds
+/// that.
 ///
-/// Routing every full-`Config` deserialization through this helper keeps
-/// every entry-point platform-agnostic without resorting to per-platform
-/// linker flags or `RUST_MIN_STACK`.
-pub fn deserialize_on_worker<F, T>(f: F) -> anyhow::Result<T>
+/// The worker inherits from the calling thread:
+///
+/// - the default `tracing` dispatcher and the current span, so a warning the
+///   load emits reaches a subscriber scoped to the caller (a test capturing
+///   the deprecation lines) under the caller's span;
+/// - the retry attribution scope ([`crate::retry::current_scope`]);
+/// - a test's shortened fixed limits (`run::shorten_fixed_limits`).
+///
+/// It does not inherit the other thread-local state, none of which the load
+/// reads: the writeback guard's journal (`git::tree_guard`, read when a file
+/// is written; the load writes none), the publisher budget anchor (read only
+/// through a `Context`, which the load has none of), the spawn gate held at
+/// exit (`run::process_tree`, set only while the process ends) and the `tag`
+/// command's held-back refusals.
+/// `the_config_load_reads_no_thread_state_the_worker_leaves_behind` holds
+/// that the load's sources call none of their readers.
+pub fn on_config_worker<F, T>(f: F) -> anyhow::Result<T>
 where
     F: FnOnce() -> anyhow::Result<T> + Send + 'static,
     T: Send + 'static,
 {
     use anyhow::Context as _;
 
-    // 8 MiB matches the Linux/macOS process default and comfortably exceeds
-    // the ~2 MiB peak observed for debug `Config` deserialization.
     const WORKER_STACK_SIZE: usize = 8 * 1024 * 1024;
 
-    // A warning the load emits reaches the caller's subscriber, which may be
-    // scoped to the calling thread (a test capturing the deprecation lines).
     let dispatch = tracing::dispatcher::get_default(|d| d.clone());
+    let span = tracing::Span::current();
+    let retry_scope = crate::retry::current_scope();
+    #[cfg(any(test, feature = "test-helpers"))]
+    let fixed_limit = crate::run::shortened_fixed_limit();
     let handle = std::thread::Builder::new()
         .stack_size(WORKER_STACK_SIZE)
-        .name("anodizer-config-deserialize".to_string())
-        // The value comes back boxed: a debug build gives every `Config`
-        // the join result passes through its own slot in this frame.
-        .spawn(move || tracing::dispatcher::with_default(&dispatch, f).map(Box::new))
-        .context("failed to spawn config deserialization worker thread")?;
+        .name("anodizer-config-load".to_string())
+        .spawn(move || {
+            let _scope = crate::retry::RetryScope::inherit(retry_scope);
+            #[cfg(any(test, feature = "test-helpers"))]
+            let _short = fixed_limit.map(crate::run::shorten_fixed_limits);
+            // The value comes back boxed: a debug build gives every `Config`
+            // the join result passes through its own slot in this frame.
+            tracing::dispatcher::with_default(&dispatch, || span.in_scope(f)).map(Box::new)
+        })
+        .context("failed to spawn the config load worker thread")?;
     match handle.join() {
         Ok(result) => result.map(|boxed| *boxed),
         Err(payload) => std::panic::resume_unwind(payload),
@@ -948,3 +967,6 @@ pub use discovery::*;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod worker_tests;

@@ -194,14 +194,11 @@ pub fn load_config(path: &Path) -> Result<Config> {
 /// write would produce — an entry an include already declares included.
 pub(crate) fn load_config_from_str(path: &Path, content: &str) -> Result<Config> {
     // A debug build gives every `Config`-sized temporary of the load its own
-    // stack slot (about 240 KiB in this function alone on Linux, more under
-    // MSVC), so the whole load runs on the large-stack worker and the
+    // stack slot, so the whole load runs on the large-stack worker and the
     // caller's stack holds only the result.
     let path = path.to_path_buf();
     let content = content.to_string();
-    anodizer_core::config::deserialize_on_worker(move || {
-        load_config_on_this_thread(&path, &content)
-    })
+    anodizer_core::config::on_config_worker(move || load_config_on_this_thread(&path, &content))
 }
 
 fn load_config_on_this_thread(path: &Path, content: &str) -> Result<Config> {
@@ -2139,17 +2136,6 @@ url = "https://example.com/config.yaml"
         );
     }
 
-    // Regression: full-`Config` deserialization must not depend on the
-    // caller's thread stack size. Debug-built `serde_yaml_ng::from_value::
-    // <Config>` and `toml::from_str::<Config>` consume several MiB of stack
-    // because each generated visitor branch lives in one monomorphised
-    // frame. Routing through `core::config::deserialize_on_worker` keeps
-    // every caller safe regardless of the host's main-thread reservation
-    // (Windows: 1 MiB). The test below checks the contract by invoking
-    // `load_config` from a deliberately small (512 KiB) caller thread.
-    // Pre-fix this overflows on every platform under debug builds; post-fix
-    // it succeeds because the worker thread carries its own 8 MiB stack.
-
     #[test]
     fn load_config_succeeds_on_small_caller_stack() {
         let tmp = TempDir::new().unwrap();
@@ -2166,12 +2152,8 @@ crates:
         )
         .unwrap();
 
-        // 512 KiB is half the Windows main-thread reservation. A debug
-        // build holds a separate stack slot for every `Config`-sized
-        // temporary a function makes, so the loader's own frame was about
-        // 240 KiB on Linux and past 512 KiB with the frames under it on
-        // Windows. The whole load runs on the 8 MiB worker and the caller
-        // only spawns it and joins: about 128 KiB is enough on Linux.
+        // A config load holds none of its frames on the caller's stack, so a
+        // caller with half the Windows main-thread reservation loads one.
         let cfg_path_string = cfg_path.to_string_lossy().to_string();
         let handle = std::thread::Builder::new()
             .stack_size(512 * 1024)

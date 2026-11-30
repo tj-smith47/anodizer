@@ -68,6 +68,8 @@ pub use exec::{
 };
 pub use fixed_limit::fixed_limit;
 #[cfg(any(test, feature = "test-helpers"))]
+pub(crate) use fixed_limit::shortened_fixed_limit;
+#[cfg(any(test, feature = "test-helpers"))]
 pub use fixed_limit::{FixedLimitOverride, shorten_fixed_limits};
 pub use process_tree::{
     end_children_and_restore_console, exit_ending_children, install_termination_handler,

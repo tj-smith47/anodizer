@@ -234,10 +234,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarnCollector {
 
 /// Parse `block` as a [`Config`] and run every load-time legacy check the
 /// config loader runs, returning the deprecation warnings they print.
-fn load_with_warnings(
-    block: &str,
-    raw: &serde_yaml_ng::Value,
-) -> Result<Vec<String>, serde_yaml_ng::Error> {
+fn load_with_warnings(block: &str, raw: &serde_yaml_ng::Value) -> Result<Vec<String>, String> {
     use anodizer_core::config as cfg;
     let sink = Arc::new(Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(WarnCollector(Arc::clone(&sink)));
@@ -246,10 +243,13 @@ fn load_with_warnings(
         cfg::warn_on_legacy_furies_alias(raw);
         cfg::warn_on_legacy_nfpm_builds(raw);
         cfg::warn_on_legacy_disable_alias(raw);
-        let mut config = serde_yaml_ng::from_str::<Config>(block)?;
+        let block = block.to_string();
+        let mut config =
+            cfg::on_config_worker(move || Ok(serde_yaml_ng::from_str::<Config>(&block)?))
+                .map_err(|e| format!("{e:#}"))?;
         cfg::warn_on_legacy_homebrew_formula(&config);
         cfg::warn_on_legacy_docker_retry(&config);
-        Ok::<_, serde_yaml_ng::Error>(cfg::homebrew_cask_legacy_warnings(&mut config))
+        Ok::<_, String>(cfg::homebrew_cask_legacy_warnings(&mut config))
     })?;
     let mut warnings = std::mem::take(&mut *sink.lock().expect("warning sink"));
     warnings.extend(cask_warnings);
