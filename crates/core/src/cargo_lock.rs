@@ -7,7 +7,6 @@
 
 use anyhow::Context as _;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 /// How long `cargo update --workspace` may take before it is ended with its
@@ -27,7 +26,7 @@ pub const CARGO_UPDATE_TIMEOUT: Duration = Duration::from_secs(600);
 ///   denied, ...) or ran past its limit and was ended. Distinct from
 ///   `Ok(Err(_))` so callers can report why it did not run to the end.
 pub fn cargo_update_workspace(dir: &Path) -> anyhow::Result<std::result::Result<(), String>> {
-    let mut cmd = Command::new("cargo");
+    let mut cmd = crate::tool_detect::command("cargo");
     cmd.args(["update", "--workspace"]).current_dir(dir);
     cmd.stdin(std::process::Stdio::null());
     crate::tool_detect::plain_cargo_output(&mut cmd);
