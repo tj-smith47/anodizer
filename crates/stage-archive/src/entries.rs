@@ -113,6 +113,7 @@ pub(crate) fn write_zip_entries<W: std::io::Write + std::io::Seek>(
     strict: bool,
 ) -> Result<()> {
     let mut base_options = zip::write::SimpleFileOptions::default()
+        .system(zip::System::Unix)
         .compression_method(zip::CompressionMethod::Deflated);
 
     if let Some(ts) = mtime

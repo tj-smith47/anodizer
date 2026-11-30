@@ -64,7 +64,9 @@ pub(super) fn create_nupkg(
         )
     })?;
     let mut zip = zip::ZipWriter::new(file);
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let options = SimpleFileOptions::default()
+        .system(zip::System::Unix)
+        .compression_method(zip::CompressionMethod::Deflated);
 
     // [Content_Types].xml (must be at root of ZIP)
     zip.start_file("[Content_Types].xml", options)?;

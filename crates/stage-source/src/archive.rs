@@ -227,8 +227,9 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
                 if source_compression.is_none() && !entry.is_dir() {
                     source_compression = Some(entry_method);
                 }
-                let mut options =
-                    zip::write::SimpleFileOptions::default().compression_method(entry_method);
+                let mut options = zip::write::SimpleFileOptions::default()
+                    .system(zip::System::Unix)
+                    .compression_method(entry_method);
                 // An executable committed to the repo must stay executable
                 // after the rewrite; the default options reset every entry to
                 // 0o644.
@@ -299,8 +300,9 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
                 let file_data = std::fs::read(src)
                     .with_context(|| format!("source: read extra file '{}'", file_entry.src))?;
 
-                let mut options =
-                    zip::write::SimpleFileOptions::default().compression_method(extras_method);
+                let mut options = zip::write::SimpleFileOptions::default()
+                    .system(zip::System::Unix)
+                    .compression_method(extras_method);
                 if let Some(t) = sde_zip_time {
                     options = options.last_modified_time(t);
                 }

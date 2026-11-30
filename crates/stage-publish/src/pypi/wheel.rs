@@ -432,6 +432,7 @@ pub(crate) fn build_wheel(
     })?;
     let mut zip = zip::ZipWriter::new(file);
     let mut base = zip::write::SimpleFileOptions::default()
+        .system(zip::System::Unix)
         .compression_method(zip::CompressionMethod::Deflated);
     if let Some(dt) = zip_mtime(mtime) {
         base = base.last_modified_time(dt);

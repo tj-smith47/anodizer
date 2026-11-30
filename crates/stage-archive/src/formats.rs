@@ -487,6 +487,7 @@ pub fn create_zip(
     file_info: Option<&anodizer_core::config::ArchiveFileInfo>,
 ) -> Result<()> {
     let mut options = zip::write::SimpleFileOptions::default()
+        .system(zip::System::Unix)
         .compression_method(zip::CompressionMethod::Deflated);
 
     if let Some(info) = file_info

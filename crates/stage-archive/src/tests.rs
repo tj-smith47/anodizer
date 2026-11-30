@@ -7614,3 +7614,56 @@ fn an_archive_whose_if_is_falsy_is_reported_for_its_crate_once() {
     assert_eq!(archives.len(), 1);
     assert!(archives[0].path.to_string_lossy().ends_with(".tar.gz"));
 }
+
+/// A zip records the system that wrote it, and an unzipper reads an entry's
+/// unix mode only from a unix-made entry. The zip crate defaults to the host,
+/// so a zip written on Windows dropped the executable bit and differed byte
+/// for byte from the same zip written on Linux.
+#[test]
+fn a_zip_entry_keeps_its_unix_mode_whatever_host_writes_it() {
+    use anodizer_core::config::ArchiveFileInfo;
+
+    let tmp = TempDir::new().unwrap();
+    let bin_path = tmp.path().join("mybin");
+    fs::write(&bin_path, b"binary content").unwrap();
+    let archive_path = tmp.path().join("test.zip");
+    let info = ArchiveFileInfo {
+        mode: Some(anodizer_core::config::StringOrU32(0o755)),
+        owner: None,
+        group: None,
+        mtime: None,
+    };
+    create_zip(&[&bin_path], &archive_path, None, Some(&info)).unwrap();
+
+    let mut zip = zip::ZipArchive::new(File::open(&archive_path).unwrap()).unwrap();
+    let entry = zip.by_index(0).unwrap();
+    assert_eq!(entry.system(), zip::System::Unix);
+    assert_eq!(entry.unix_mode().map(|m| m & 0o777), Some(0o755));
+}
+
+/// Every zip the workspace writes names unix as its system, so the bytes and
+/// the entry modes do not depend on the host (the test above, through one
+/// writer). A new `SimpleFileOptions::default()` without it fails here.
+#[test]
+fn every_zip_writer_names_unix_as_its_system() {
+    let mut writers = 0;
+    let mut missing = Vec::new();
+    for source in anodizer_core::test_helpers::test_sources::production_corpus() {
+        let squeezed: String = source.text.split_whitespace().collect();
+        for statement in squeezed.split("SimpleFileOptions::default()").skip(1) {
+            writers += 1;
+            let statement = statement.split(';').next().unwrap_or_default();
+            if !statement.contains(".system(zip::System::Unix)") {
+                missing.push(anodizer_core::path_util::display_path(&source.path));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "a zip writer without .system(zip::System::Unix): {missing:?}"
+    );
+    assert!(
+        writers >= 6,
+        "the scan reads every zip writer, found {writers}"
+    );
+}
