@@ -321,7 +321,7 @@ fn a_crate_inheriting_a_version_above_its_config_is_refused_alike_by_tag_bump_an
         "Cargo.toml takes its version from [workspace.package].version (1.0.0) in {} \
              through `version.workspace = true`, so a bump of this crate alone cannot change \
              the version cargo builds; write the crate's own `version = \"1.0.0\"` in Cargo.toml",
-        outer.display()
+        outer.display().to_string().replace('\\', "/")
     );
     let (ok, out) = anodizer(&x, &["tag", "--dry-run"]);
     assert!(!ok, "lockstep={lockstep}: {out}");

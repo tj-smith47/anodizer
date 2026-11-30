@@ -345,7 +345,9 @@ fn a_config_below_its_cargo_workspace_is_refused_alike_by_tag_and_release() {
          in {}/Cargo.toml through `version.workspace = true`",
         dir.display(),
         shown.display()
-    );
+    )
+    // The run's output is read with `/` for every separator.
+    .replace('\\', "/");
 
     let (ok, out, err) = anodizer(dir, &["-f", config, "tag", "--dry-run"]);
     assert!(!ok, "{out}{err}");

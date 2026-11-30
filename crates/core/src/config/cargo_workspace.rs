@@ -1049,7 +1049,11 @@ mod tests {
         );
         write(tmp.path(), "a/Cargo.toml", "[package\n");
         let err = cargo_workspace_members(tmp.path()).unwrap_err();
-        assert!(format!("{err:#}").contains("a/Cargo.toml"), "{err:#}");
+        let named = Path::new("a").join("Cargo.toml");
+        assert!(
+            format!("{err:#}").contains(&named.display().to_string()),
+            "{err:#}"
+        );
         let err = members_by_hand(&canon(tmp.path())).unwrap_err();
         assert!(format!("{err:#}").contains("failed to parse"), "{err:#}");
     }

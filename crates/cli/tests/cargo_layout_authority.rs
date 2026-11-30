@@ -161,7 +161,7 @@ fn a_workspace_above_the_repository_is_the_one_cargo_reads_in_every_config_mode(
             "single crate" => "Cargo.toml".to_string(),
             _ => "r/Cargo.toml".to_string(),
         };
-        let member_abs = repo.join(&member_rel);
+        let member_abs = member_rel.split('/').fold(repo.clone(), |p, c| p.join(c));
         let config = repo.join(".anodizer.yaml");
         let elsewhere = TempDir::new().unwrap();
         for (cwd, member, prefix) in [

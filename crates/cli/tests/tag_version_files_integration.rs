@@ -814,7 +814,7 @@ fn unmatched_anchor_names_the_repo_relative_path() {
     // The run started in crates/app and moved into the config's directory, so
     // a manifest it names prints whole: `crates/app/Cargo.toml` would not be
     // found from where the command was typed.
-    let manifest = root.join("crates/app/Cargo.toml");
+    let manifest = root.join("crates").join("app").join("Cargo.toml");
     let synced = stderr
         .lines()
         .chain(std::str::from_utf8(&out.stdout).unwrap_or_default().lines())

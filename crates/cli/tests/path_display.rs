@@ -263,7 +263,7 @@ fn a_missing_release_notes_file_stops_every_run_shape_naming_the_path_as_typed_i
 fn a_config_named_through_a_detour_prints_its_paths_under_the_directory_it_names() {
     assert!(tool_on_path("git"), "this test runs git");
     let base = TempDir::new().unwrap();
-    let base_path = std::fs::canonicalize(base.path()).unwrap();
+    let base_path = anodizer_core::path_util::canonicalize(base.path()).unwrap();
     let repo = base_path.join("s1");
     std::fs::create_dir_all(base_path.join("other")).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
