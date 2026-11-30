@@ -172,6 +172,7 @@ sha2 = "0.11"
 uuid = { version = "1", default-features = false, features = ["v5"] }
 blake2 = "0.11"
 hyper-timeout = "0.5"
+hyper = { version = "1", default-features = false }
 # `jwt-aws-lc-rs` replaces octocrab's default `jwt-rust-crypto`, which pulls the
 # `rsa` crate (RUSTSEC-2023-0071, "Marvin Attack" — no fixed release exists).
 # octocrab's JWT path serves GitHub *App* auth only; anodizer authenticates with

@@ -1235,8 +1235,9 @@ fn every_whole_file_upload_takes_its_deadline_from_the_upload_policy() {
     use crate::test_helpers::test_sources::production_corpus;
 
     // octocrab takes a hyper service, which the policy's reqwest
-    // builders cannot build; the connector reads the policy's fields
-    // and restarts its read limit on every write.
+    // builders cannot build; the connector reads the policy's fields,
+    // restarts its read limit on every write, and caps each write so
+    // Windows cannot take a whole body into the kernel at once.
     const OWN_CLIENT: &[(&str, &[&str])] = &[(
         "crates/stage-release/src/github/client.rs",
         &[
@@ -1245,6 +1246,8 @@ fn every_whole_file_upload_takes_its_deadline_from_the_upload_policy() {
             "set_read_timeout(Some(policy.answer))",
             "set_write_timeout(Some(policy.idle))",
             "set_reset_reader_on_write(true)",
+            "CappedWrites(timeout)",
+            "upload_connector(connector, &anodizer_core::http::UPLOAD_POLICY)",
         ],
     )];
 

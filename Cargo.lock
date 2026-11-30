@@ -473,6 +473,7 @@ dependencies = [
  "anyhow",
  "glob",
  "http",
+ "hyper",
  "hyper-rustls",
  "hyper-timeout",
  "hyper-util",

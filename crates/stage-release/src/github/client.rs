@@ -116,11 +116,10 @@ pub(crate) fn build_octocrab_client(
             .build()
     };
 
-    let mut timeout = hyper_timeout::TimeoutConnector::new(connector);
-    apply_upload_policy(&mut timeout, &anodizer_core::http::UPLOAD_POLICY);
+    let connector = upload_connector(connector, &anodizer_core::http::UPLOAD_POLICY);
 
     let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-        .build(timeout);
+        .build(connector);
 
     let octo = octocrab::OctocrabBuilder::new_empty()
         .with_service(client)
@@ -133,6 +132,136 @@ pub(crate) fn build_octocrab_client(
         .map_err(|e| match e {})?;
 
     Ok((octo, capture))
+}
+
+/// `inner` with each connection bounded by `policy`, handing the socket at
+/// most [`MAX_WRITE`] bytes per write.
+fn upload_connector<C>(
+    inner: C,
+    policy: &anodizer_core::http::UploadPolicy,
+) -> CappedWrites<hyper_timeout::TimeoutConnector<C>>
+where
+    C: tower::Service<http::Uri> + Send,
+    C::Response: hyper::rt::Read
+        + hyper::rt::Write
+        + hyper_util::client::legacy::connect::Connection
+        + Send
+        + Unpin,
+    C::Future: Send + 'static,
+    C::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let mut timeout = hyper_timeout::TimeoutConnector::new(inner);
+    apply_upload_policy(&mut timeout, policy);
+    CappedWrites(timeout)
+}
+
+/// The most bytes one write hands the socket.
+///
+/// Windows takes the whole of one large send into the kernel at once (a
+/// 64 MiB send to a reader that reads nothing completed at once on
+/// Windows Server), so a plain-HTTP upload whose body hyper writes in one
+/// call finished writing at once, and the read limit then ran out while
+/// the bytes were still moving. Writes of this size are taken only as the
+/// peer reads, so each one restarts the read limit.
+const MAX_WRITE: usize = 64 * 1024;
+
+/// A connector whose connections write at most [`MAX_WRITE`] bytes per call.
+#[derive(Clone)]
+struct CappedWrites<C>(C);
+
+impl<C> tower::Service<http::Uri> for CappedWrites<C>
+where
+    C: tower::Service<http::Uri>,
+    C::Future: Send + 'static,
+{
+    type Response = CappedIo<C::Response>;
+    type Error = C::Error;
+    type Future = std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = std::result::Result<Self::Response, Self::Error>>
+                + Send,
+        >,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+        self.0.poll_ready(cx)
+    }
+
+    fn call(&mut self, uri: http::Uri) -> Self::Future {
+        let connecting = self.0.call(uri);
+        Box::pin(async move { connecting.await.map(CappedIo) })
+    }
+}
+
+/// A connection writing at most [`MAX_WRITE`] bytes per call.
+struct CappedIo<T>(T);
+
+impl<T: hyper::rt::Read + Unpin> hyper::rt::Read for CappedIo<T> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: hyper::rt::ReadBufCursor<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl<T: hyper::rt::Write + Unpin> hyper::rt::Write for CappedIo<T> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let n = buf.len().min(MAX_WRITE);
+        std::pin::Pin::new(&mut self.0).poll_write(cx, &buf[..n])
+    }
+
+    fn poll_write_vectored(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let mut capped = Vec::with_capacity(bufs.len());
+        let mut room = MAX_WRITE;
+        for buf in bufs {
+            if room == 0 {
+                break;
+            }
+            let n = buf.len().min(room);
+            capped.push(std::io::IoSlice::new(&buf[..n]));
+            room -= n;
+        }
+        std::pin::Pin::new(&mut self.0).poll_write_vectored(cx, &capped)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.0.is_write_vectored()
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+impl<T: hyper_util::client::legacy::connect::Connection>
+    hyper_util::client::legacy::connect::Connection for CappedIo<T>
+{
+    fn connected(&self) -> hyper_util::client::legacy::connect::Connected {
+        self.0.connected()
+    }
 }
 
 /// Bound each connection of the GitHub client by `policy`.
@@ -278,13 +407,13 @@ mod tests {
                 .await;
             tokio::time::sleep(Duration::from_secs(5)).await;
         });
-        let mut timeout = hyper_timeout::TimeoutConnector::new(
+        let connector = upload_connector(
             hyper_util::client::legacy::connect::HttpConnector::new(),
+            &TWO_SECONDS,
         );
-        apply_upload_policy(&mut timeout, &TWO_SECONDS);
         let client =
             hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-                .build::<_, String>(timeout);
+                .build::<_, String>(connector);
         let request = http::Request::post(format!("http://{addr}/upload"))
             .body("a".repeat(body_len))
             .unwrap();

@@ -19,6 +19,7 @@ anodizer-stage-sign.workspace = true
 anyhow.workspace = true
 glob.workspace = true
 http.workspace = true
+hyper.workspace = true
 hyper-rustls.workspace = true
 hyper-timeout.workspace = true
 hyper-util.workspace = true
