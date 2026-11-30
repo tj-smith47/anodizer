@@ -894,7 +894,7 @@ fn rollback_repositories(ctx: &Context) -> Vec<&anodizer_core::config::Repositor
 }
 
 /// The `repository:` block of every tap an active formula or cask pushes
-/// to, under the gates [`HomebrewPublisher::preflight`] probes with.
+/// to, under the gates `HomebrewPublisher::preflight` probes with.
 fn active_tap_repositories(ctx: &Context) -> Vec<Option<&anodizer_core::config::RepositoryConfig>> {
     let universe = ctx.config.crate_universe();
     let formulae = universe

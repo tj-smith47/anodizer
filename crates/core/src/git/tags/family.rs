@@ -343,7 +343,7 @@ pub fn tag_in_family_excluding_siblings(
 /// [`tag_in_family_excluding_siblings`] decides); `None` otherwise.
 ///
 /// The tag is read by the whole template, the text before the version
-/// placeholder and the text after it, with the same [`TagTemplateMatcher`]
+/// placeholder and the text after it, with the same `TagTemplateMatcher`
 /// the latest tag a release reads is found with, so `v1.2.0-linux` under
 /// `v{{ Version }}-linux` is the stable `1.2.0`. The version text between
 /// them is read by [`parse_semver`](crate::git::parse_semver), which orders

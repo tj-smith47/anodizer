@@ -286,7 +286,7 @@ pub(super) fn spawn_recorded(cmd: &mut Command) -> io::Result<(Child, UntimedChi
 /// Run a short-lived tool that ends a child, reads the process table for
 /// that (`taskkill`, `ps`), or puts back a version writeback as the run
 /// ends (`git update-index`), and collect its output. Started through
-/// [`spawn_recorded`], so an exit while it runs ends it too, except on the
+/// `spawn_recorded`, so an exit while it runs ends it too, except on the
 /// thread that took the spawn gate for good: that thread would wait for the
 /// gate it holds, and no child can start after the tool, so the tool is
 /// started directly.
@@ -296,7 +296,7 @@ pub fn ending_tool_output(cmd: &mut Command) -> io::Result<Output> {
 
 /// [`ending_tool_output`] with `input` as the tool's stdin
 /// (`git update-index --index-info`). The input is read from an unnamed
-/// temporary file, so no thread has to write a pipe while the tool runs.
+/// file the system removes once it is closed, so no thread has to write a pipe while the tool runs.
 pub fn ending_tool_output_with_input(cmd: &mut Command, input: &[u8]) -> io::Result<Output> {
     use std::io::{Seek as _, Write as _};
     let mut file = tempfile::tempfile()?;

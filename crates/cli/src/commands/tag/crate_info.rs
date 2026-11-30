@@ -37,7 +37,7 @@ pub(crate) fn load_crate_tag_info(
 
 /// The version `tag` carries as a tag of the family `anodizer tag` creates
 /// for `cfg` (`<tag_prefix><version>`), read through the same template
-/// matcher and parser as the base listing [`find_previous_tag_in`] picks from.
+/// matcher and parser as the base listing [`git::find_previous_tag_in`] picks from.
 pub(crate) fn tag_version(cfg: &ResolvedConfig, tag: &str) -> Option<git::SemVer> {
     git::family_tag_version(tag, &git::prefix_tag_template(&cfg.tag_prefix), None, &[])
 }

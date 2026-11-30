@@ -1,10 +1,10 @@
 //! A run's assets meeting a release that already holds some, on every forge.
 //!
 //! A release several runs attach to (a re-run, a `--crate` run, a second
-//! crate sharing the tag) is read once: [`reconcile`] sorts the run's assets
+//! crate sharing the tag) is read once: [`reconcile`](fn@reconcile) sorts the run's assets
 //! into the ones to upload, the ones to replace and the ones that stop the
 //! run, [`merge`] folds the release's combined checksums file into the local
-//! one before it is signed, and [`place`] attaches the assets so the
+//! one before it is signed, and [`place`](fn@place) attaches the assets so the
 //! checksums file and its signature are replaced last, never leaving the
 //! release without one.
 

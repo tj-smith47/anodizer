@@ -608,7 +608,7 @@ pub(crate) fn top_level_cask_owner(ctx: &Context, ids: Option<&[String]>) -> Str
 }
 
 /// What a top-level `homebrew_casks:` entry packs: the run's macOS cask
-/// downloads ([`is_macos_cask_download`]).
+/// downloads (`is_macos_cask_download`).
 pub const PACKS: anodizer_core::crate_scope::EntryPacks = anodizer_core::crate_scope::EntryPacks {
     artifact: is_macos_cask_download,
     output: anodizer_core::crate_scope::PackedOutput::MacosDownloads,

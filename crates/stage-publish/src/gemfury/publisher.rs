@@ -1,5 +1,5 @@
 //! `GemFuryPublisher` — Manager-group `Publisher` impl wrapping
-//! [`publish_to_gemfury`].
+//! [`publish_to_gemfury`](super::publish_to_gemfury).
 //!
 //! Classification:
 //! * **Group**: Manager — Fury repositories are mutable state in a

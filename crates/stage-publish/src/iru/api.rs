@@ -90,8 +90,8 @@ pub(crate) struct IruApi<'a> {
 /// otherwise fill the error line.
 const BODY_EXCERPT: usize = 512;
 
-/// The error text of a non-success response: `got status code <code>:
-/// <body>`, with any bearer token in the body masked and the body cut to
+/// The error text of a non-success response:
+/// `got status code <code>: <body>`, with any bearer token in the body masked and the body cut to
 /// [`BODY_EXCERPT`] bytes.
 pub(crate) fn status_text(status: reqwest::StatusCode, body: &str) -> String {
     format!(

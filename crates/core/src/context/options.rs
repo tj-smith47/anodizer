@@ -57,7 +57,7 @@ pub struct ContextOptions {
     /// ([`Context::project_dir`](super::Context::project_dir)): the
     /// directory of the run's config. Every command of the `anodizer` binary
     /// sets it; a program that builds a `Context` itself must set it, since
-    /// `project_dir` panics with [`UNROOTED_CONTEXT`](super::UNROOTED_CONTEXT)
+    /// `project_dir` panics with [`UNROOTED_CONTEXT`]
     /// without it.
     pub project_root: Option<PathBuf>,
     /// Strict mode: configured features that would silently skip become errors.

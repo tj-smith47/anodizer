@@ -78,7 +78,7 @@ fn one_target_per_release(
 /// does not name, one per crate in a run whose crates publish in passes of
 /// their own and one for the run otherwise, `in_flight` (a release the
 /// release stage is still working on) among them. Each row's outcome is
-/// [`written_row_outcome`] of its own releases.
+/// `written_row_outcome` of its own releases.
 pub fn unreported_release_rows(
     ctx: &Context,
     report: &anodizer_core::publish_report::PublishReport,

@@ -176,6 +176,13 @@ else
     done
 fi
 
+# cargo and nextest hand every test binary `CARGO`, and the workspace metadata
+# read runs that program instead of the `cargo` on PATH. A test started here
+# without it would reach the cargo tripwire through a spawn no real run makes.
+if [[ -z "${CARGO:-}" ]] && cargo_path="$(command -v cargo)"; then
+    export CARGO="$cargo_path"
+fi
+
 HAVE_TIMEOUT=0
 command -v timeout >/dev/null 2>&1 && HAVE_TIMEOUT=1
 # Runs one test alone. The test process is registered under its pid before it

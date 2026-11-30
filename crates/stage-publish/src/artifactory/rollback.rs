@@ -473,7 +473,7 @@ pub(crate) struct DeleteTally {
     pub(crate) unproven: Vec<String>,
 }
 
-/// Fan out per-URL DELETE requests under [`crate::util::ROLLBACK_PARALLELISM`], applying
+/// Fan out per-URL DELETE requests under `ROLLBACK_PARALLELISM`, applying
 /// the resolved auth per request. Each request is sent and classified by
 /// [`delete_one`].
 pub(crate) fn parallel_delete(jobs: &[RollbackJob], log: &StageLogger) -> DeleteTally {

@@ -594,7 +594,7 @@ pub fn persist_summary_snapshot(
 
 /// Write the run record as it stands mid-run: `summary.json` from `report`
 /// and the context, and `report.json` from `report` with the earlier run's
-/// work carried ([`crate::report::write_run_report`]), the write shown only
+/// work carried (`write_run_report`), the write shown only
 /// under `-v`. No-op for a snapshot or a dry run, except an explicit
 /// `--summary-json`, which is written in every mode.
 ///

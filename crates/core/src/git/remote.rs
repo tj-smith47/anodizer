@@ -372,7 +372,7 @@ pub struct ReleaseRemote {
     /// when a remote matched or the config names no repository.
     pub unmatched: Option<String>,
     /// The release repository the config names, its owner and name rendered
-    /// ([`release_repository`]); `None` when the config names none or it
+    /// (`release_repository`); `None` when the config names none or it
     /// does not render outside a run.
     pub repository: Option<ReleaseRepository>,
 }
@@ -445,7 +445,7 @@ impl ReleaseRemote {
 /// `gitlab` or `gitea` block of the release owner crate's `release:`, else of
 /// the top-level `release:`), `origin` first when several do:
 ///
-/// 1. a remote on that forge's host ([`release_forge_hosts`]) whose path,
+/// 1. a remote on that forge's host (`release_forge_hosts`) whose path,
 ///    after the forge's own base path (a `github_urls.download` of
 ///    `https://corp.example/git/`), is the repository;
 /// 2. else an ssh remote written without a port whose host is no known

@@ -42,7 +42,8 @@ pub const RELEASE_URL_VAR: &str = "ReleaseURL";
 
 /// Every variable a crate's scope may set, restored when the scope ends:
 /// [`CRATE_TAG_VARS`](crate::release_tag::CRATE_TAG_VARS), the
-/// [`NAME_VARS`] and [`RELEASE_URL_VAR`].
+/// name variables (`ProjectName`, `Name`, `CrateName`) and
+/// [`RELEASE_URL_VAR`].
 pub fn crate_scoped_var_names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = crate::release_tag::CRATE_TAG_VARS.to_vec();
     names.extend_from_slice(NAME_VARS);
@@ -877,7 +878,7 @@ fn own_scope_tag(ctx: &Context, crate_cfg: &CrateConfig) -> Result<Option<String
 /// that has no release tag, naming the tag and version its artifacts render
 /// under instead, and record each warning in
 /// [`Context::release_stops`] so the run's summary repeats it: a real run
-/// stops on such a crate ([`own_scope_tag`]).
+/// stops on such a crate.
 pub fn report_untagged_crates_in_dry_run(ctx: &mut Context, log: &StageLogger) {
     if !ctx.is_dry_run() || ctx.is_snapshot() || ctx.is_nightly() || !crates_tagged_separately(ctx)
     {

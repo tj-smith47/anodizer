@@ -181,7 +181,7 @@ pub const REPOSITORY_TOKEN_ORDER: [&str; 3] = [
 /// Where a rollback gets the token the release used, for a release on
 /// `host` (`None` is github.com): the rollback takes the token in
 /// [`REPOSITORY_TOKEN_ORDER`], as the release did, and hands it to gh in the
-/// first variable gh reads for that host ([`gh_token_vars`]); with none of
+/// first variable gh reads for that host ([`gh_token_vars`](crate::git::gh_token_vars)); with none of
 /// them set, gh reads its own variables, then its login for the host.
 pub fn rollback_token_remedy(host: Option<&str>) -> String {
     let order: Vec<String> = REPOSITORY_TOKEN_ORDER

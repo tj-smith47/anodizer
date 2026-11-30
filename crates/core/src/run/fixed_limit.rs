@@ -9,7 +9,7 @@ thread_local! {
 
 /// The limit a spawn bounded by the fixed `limit` runs under: `limit`
 /// itself, unless a test on this thread has shortened every fixed limit
-/// through [`shorten_fixed_limits`], so a test can watch a call that never
+/// through `shorten_fixed_limits`, so a test can watch a call that never
 /// answers end at its limit without waiting minutes for it.
 pub fn fixed_limit(limit: Duration) -> Duration {
     #[cfg(any(test, feature = "test-helpers"))]

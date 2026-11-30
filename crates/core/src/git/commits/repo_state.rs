@@ -199,7 +199,7 @@ pub fn get_short_commit_in(cwd: &Path) -> Result<String> {
 /// Default short-commit length used across error messages, log
 /// output, and any place that needs to truncate a full SHA for
 /// human display. Matches git's `--short` default (7) — and the
-/// `ShortCommit` template var populated by [`crate::git::detect_git_info`]
+/// `ShortCommit` template var populated by [`crate::git::detect_git_info_in`]
 /// (which delegates to `git rev-parse --short`).
 pub const SHORT_COMMIT_LEN: usize = 7;
 

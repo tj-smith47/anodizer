@@ -421,8 +421,8 @@ impl TagFamily {
     /// or `None` when it has only prereleases. Holding no
     /// tag of the family at all is an error: a shallow clone
     /// without its tags would otherwise read as a family with no stable
-    /// release, and every tag would take latest. `purpose` completes "read
-    /// the tags of crate '<name>' (<family>) to …".
+    /// release, and every tag would take latest. `purpose` completes
+    /// `read the tags of crate '<name>' (<family>) to …`.
     pub(crate) fn newest_stable(
         &self,
         ctx: &Context,

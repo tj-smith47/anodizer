@@ -533,7 +533,7 @@ fn listing_memo() -> std::sync::MutexGuard<'static, ListingMemo> {
 
 /// Whether this process has not reported `text` yet, marking it reported:
 /// a caller that prints the line itself takes it here, so
-/// [`report_once`] does not print it a second time.
+/// `report_once` does not print it a second time.
 pub fn first_report_of(text: &str) -> bool {
     static PRINTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
         std::sync::OnceLock::new();
@@ -661,7 +661,7 @@ impl RemoteTags {
     /// clone's tags instead and warns once.
     ///
     /// A refusal no retry can change (access refused, no such repository,
-    /// [`is_refusal`]) stops at once. `remedy` is the caller's way on
+    /// `is_refusal`) stops at once. `remedy` is the caller's way on
     /// without this remote, appended to the error.
     pub fn read_for_a_tag_run(
         cwd: &Path,
