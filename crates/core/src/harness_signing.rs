@@ -78,6 +78,20 @@ pub struct EphemeralSigningKeys {
     _tmpdir: TempDir,
 }
 
+impl Drop for EphemeralSigningKeys {
+    /// Ends the gpg-agent gpg started for the keyring. Left running, it
+    /// outlives the deleted home, and on Windows it holds the handles it
+    /// inherited from the run that started it.
+    fn drop(&mut self) {
+        if self.gnupg_home.is_dir() {
+            let _ = Command::new("gpgconf")
+                .args(["--kill", "gpg-agent"])
+                .env("GNUPGHOME", path_for_subprocess_env(&self.gnupg_home))
+                .recorded_output();
+        }
+    }
+}
+
 #[cfg(feature = "test-helpers")]
 impl EphemeralSigningKeys {
     /// Construct an instance with caller-supplied field values for tests that
@@ -550,6 +564,38 @@ mod provision_tests {
             ))
             .install();
         tools.tool("gpgconf").install();
+    }
+
+    /// Dropping the keys ends the gpg-agent of their keyring, named by its
+    /// home, while the home still exists.
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn dropping_the_keys_ends_the_agent_of_their_keyring() {
+        let tools = FakeToolDir::new();
+        stub_cosign_ok(&tools);
+        stub_gpg_ok(&tools);
+        stub_openssl_ok(&tools);
+        let record = tempfile::tempdir().unwrap();
+        let calls = record.path().join("gpgconf-calls");
+        tools
+            .tool("gpgconf")
+            .script(format!(
+                "if [ -d \"$GNUPGHOME\" ]; then printf '%s %s\\n' \"$*\" \"$GNUPGHOME\" >> '{}'; fi",
+                calls.display()
+            ))
+            .install();
+        let _g = tools.activate();
+
+        let keys = provision_ephemeral_keys(1735689600).expect("provision succeeds");
+        let home = path_for_subprocess_env(&keys.gnupg_home);
+        drop(keys);
+
+        let lines = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(
+            lines.lines().last(),
+            Some(format!("--kill gpg-agent {home}").as_str()),
+            "{lines}"
+        );
     }
 
     #[test]
