@@ -415,11 +415,7 @@ fn a_refused_lock_refresh_puts_back_every_rewritten_file_in_every_config_mode() 
             .stderr("error: the lock refresh was refused\n")
             .exit(101)
             .install();
-        let path = std::env::join_paths(
-            std::iter::once(tools.bin_dir().to_path_buf())
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-        )
-        .unwrap();
+        let path = tools.path();
         let head = git_out(&repo, &["rev-parse", "HEAD"]);
         let tags = git_out(&repo, &["tag", "--list"]);
 

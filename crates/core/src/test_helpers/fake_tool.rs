@@ -135,16 +135,7 @@ impl FakeToolDir {
     /// stub to run fails on the missing program.
     pub fn activate(&self) -> PathGuard {
         let lock = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
-        let prior = std::env::var_os("PATH");
-        let mut entries: Vec<PathBuf> = vec![self.dir.path().to_path_buf()];
-        if let Some(ref p) = prior {
-            let shadows = self.real_binary_names();
-            entries.extend(
-                std::env::split_paths(p)
-                    .filter(|dir| !shadows.iter().any(|name| dir.join(name).is_file())),
-            );
-        }
-        let joined = std::env::join_paths(entries).expect("fake_tool: join PATH");
+        let joined = self.path();
         // PATH is resolved by spawned children via execvp(3), not through any
         // injectable EnvSource, so binary-stub tests must mutate the real
         // process PATH; env_mutex (held for the guard's life) + the documented
@@ -153,6 +144,23 @@ impl FakeToolDir {
             _path: super::env::EnvGuard::set("PATH", &joined),
             _lock: lock,
         }
+    }
+
+    /// The `PATH` [`activate`](Self::activate) sets, for a test that sets it
+    /// on a child or under a guard it already holds: [`bin_dir`](Self::bin_dir)
+    /// first, then the process `PATH` less every directory holding a real
+    /// `<name>.exe` for a stub installed before this call (Windows only;
+    /// see `activate`).
+    pub fn path(&self) -> std::ffi::OsString {
+        let mut entries: Vec<PathBuf> = vec![self.dir.path().to_path_buf()];
+        if let Some(prior) = std::env::var_os("PATH") {
+            let shadows = self.real_binary_names();
+            entries.extend(
+                std::env::split_paths(&prior)
+                    .filter(|dir| !shadows.iter().any(|name| dir.join(name).is_file())),
+            );
+        }
+        std::env::join_paths(entries).expect("fake_tool: join PATH")
     }
 
     /// The file names a bare spawn of an installed stub's name looks for on
@@ -898,6 +906,40 @@ mod windows_tests {
         assert_eq!(
             spawn.map(|_| ()).map_err(|e| e.kind()),
             Err(std::io::ErrorKind::NotFound)
+        );
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    /// A stub directory joined onto `PATH` by hand keeps the directory of a
+    /// real `<name>.exe` on Windows, where a bare spawn never reaches the
+    /// `.cmd` stub, so the host's own program runs with the test's
+    /// arguments: a crates.io fetch left the machine that way.
+    /// [`FakeToolDir::path`](super::FakeToolDir::path) drops it.
+    #[test]
+    fn no_test_joins_a_stub_directory_onto_path_by_hand() {
+        let mut found = Vec::new();
+        for path in crate::test_helpers::test_sources::workspace_sources() {
+            if path.ends_with("test_helpers/fake_tool.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("readable source");
+            let squeezed: String = text.split_whitespace().collect();
+            for statement in squeezed.split("join_paths(").skip(1) {
+                if statement
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .contains("bin_dir()")
+                {
+                    found.push(crate::path_util::display_path(&path));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "join the stub directory with FakeToolDir::path(): {found:?}"
         );
     }
 }

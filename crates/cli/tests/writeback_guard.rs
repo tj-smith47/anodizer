@@ -187,11 +187,7 @@ fn anodizer_status(
 
 /// `PATH` with the stub directory in front.
 fn path_with(tools: &FakeToolDir) -> std::ffi::OsString {
-    std::env::join_paths(
-        std::iter::once(tools.bin_dir().to_path_buf())
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap()
+    tools.path()
 }
 
 /// A `cargo` that rewrites `Cargo.lock` and refuses.

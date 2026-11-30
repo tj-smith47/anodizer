@@ -3701,11 +3701,23 @@ fn reconcile_packages_with_the_binstall_table_and_restores_the_manifest() {
         "ANODIZER_TEST_CRATES_IO_INDEX_BASE",
         format!("http://{addr}"),
     );
+    // A packaging that succeeds goes on to fetch the published `.crate`;
+    // that fetch is refused, and any request off the loopback fails here.
+    let _static = EnvGuard::set(
+        "ANODIZER_TEST_CRATES_IO_STATIC_BASE",
+        format!(
+            "http://{}",
+            anodizer_core::test_helpers::refusing_addr::refusing_addr()
+        ),
+    );
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let tools = FakeToolDir::new();
     // The stub captures the manifest as it stands when `cargo package` runs,
     // then fails so the probe stops at the content check. The capture is a
-    // shell script, which the fake tool renders on unix only; the Windows
-    // stub just fails, and the restore half is still checked there.
+    // shell script, which the fake tool renders on unix only. On Windows the
+    // `.cmd` stub is out of reach of a bare `cargo` spawn and `tools.path()`
+    // leaves off the directory of the real `cargo.exe`, so packaging fails to
+    // start; the restore half is still checked there.
     let captured = tmp.path().join("captured-Cargo.toml");
     #[cfg(unix)]
     tools
@@ -3715,11 +3727,7 @@ fn reconcile_packages_with_the_binstall_table_and_restores_the_manifest() {
     #[cfg(not(unix))]
     tools.tool("cargo").exit(1).install();
     // The stub cargo goes first; git stays reachable for the tag lookup.
-    let path = std::env::join_paths(std::iter::once(tools.bin_dir().to_path_buf()).chain(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-    ))
-    .expect("join PATH");
-    let _path = EnvGuard::set("PATH", path);
+    let _path = EnvGuard::set("PATH", tools.path());
 
     let mut ctx = TestContextBuilder::new()
         .tag("v0.1.0")

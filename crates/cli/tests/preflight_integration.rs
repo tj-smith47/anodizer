@@ -1300,10 +1300,7 @@ crates:
         anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder(vec![]);
     let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
     tools.tool("cargo").stdout("cargo 1.0.0\n").install();
-    let path = std::env::join_paths(std::iter::once(tools.bin_dir().to_path_buf()).chain(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-    ))
-    .expect("join PATH");
+    let path = tools.path();
     let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .current_dir(tmp.path())
         .args([
@@ -1391,10 +1388,7 @@ crates:
         anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder(vec![]);
     let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
     tools.tool("cargo").stdout("cargo 1.0.0\n").install();
-    let path = std::env::join_paths(std::iter::once(tools.bin_dir().to_path_buf()).chain(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-    ))
-    .expect("join PATH");
+    let path = tools.path();
 
     let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .current_dir(tmp.path())

@@ -822,11 +822,7 @@ fn healthcheck_output() -> std::process::Output {
     for name in ["aws", "az", "gh", "gsutil"] {
         tools.tool(name).stdout(format!("{name} 1.0.0")).install();
     }
-    let path = std::env::join_paths(
-        std::iter::once(tools.bin_dir().to_path_buf())
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
+    let path = tools.path();
     anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .arg("healthcheck")
         .env("PATH", path)

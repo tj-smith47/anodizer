@@ -260,7 +260,10 @@ pub(crate) fn fetch_published_crate(
         .blocking_builder(anodizer_core::http::request_limit::CARGO_PUBLISHED_CRATE)
         .build()
         .context("publish: build HTTP client for published .crate fetch")?;
-    let url = format!("https://static.crates.io/crates/{name}/{name}-{version}.crate");
+    let url = format!(
+        "{}/crates/{name}/{name}-{version}.crate",
+        super::index::crates_io_static_base()
+    );
     fetch_crate_from(&client, &url, name, version, policy, deadline, log)
 }
 

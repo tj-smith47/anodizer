@@ -74,6 +74,21 @@ pub(crate) fn crates_io_api_base() -> String {
     }
 }
 
+/// The crates.io download host the content check fetches a published
+/// `.crate` from.
+///
+/// A third twin of [`crates_io_index_base`]: a test whose packaging step
+/// succeeds reaches this fetch, so its base moves with the other registry
+/// hooks. Honored ONLY under `ANODIZE_TEST_HARNESS=1`.
+pub(crate) fn crates_io_static_base() -> String {
+    match std::env::var("ANODIZER_TEST_CRATES_IO_STATIC_BASE") {
+        Ok(base) if std::env::var("ANODIZE_TEST_HARNESS").as_deref() == Ok("1") => {
+            base.trim_end_matches('/').to_string()
+        }
+        _ => "https://static.crates.io".to_string(),
+    }
+}
+
 /// The registry-relative sparse-index path for a crate (`1/a`, `2/ab`,
 /// `3/a/abc`, `ab/cd/abcdef`). [`sparse_index_url`] joins it onto
 /// [`crates_io_index_base`], so the sharding scheme exists exactly once.

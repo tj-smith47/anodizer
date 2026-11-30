@@ -54,9 +54,10 @@ pub const GIT_PROTOCOLS: &str = "file:http:https";
 
 /// The base hooks [`Offline::registries_refused`] points at the refusing
 /// address.
-pub const REGISTRY_HOOKS: [&str; 4] = [
+pub const REGISTRY_HOOKS: [&str; 5] = [
     "ANODIZER_TEST_CRATES_IO_INDEX_BASE",
     "ANODIZER_TEST_CRATES_IO_API_BASE",
+    "ANODIZER_TEST_CRATES_IO_STATIC_BASE",
     "ANODIZER_TEST_AUR_RPC_BASE",
     "ANODIZER_TEST_SNAP_INFO_BASE",
 ];
@@ -270,9 +271,9 @@ impl Offline {
     }
 
     /// Sends the registry probes whose bases a test can move (the crates.io
-    /// index and API, the AUR RPC, the Snap Store) to an address that
-    /// refuses every connect, for a test that stands up no registry of its
-    /// own. The hooks are honored only under `ANODIZE_TEST_HARNESS=1`, which
+    /// index, API and download host, the AUR RPC, the Snap Store) to an
+    /// address that refuses every connect, for a test that stands up no
+    /// registry of its own. The hooks are honored only under `ANODIZE_TEST_HARNESS=1`, which
     /// this sets.
     pub fn registries_refused(mut self) -> Self {
         let refused = format!("http://{}", super::refusing_addr::refusing_addr());
@@ -683,7 +684,7 @@ mod tests {
             1,
             CONFIGURED_LOOPBACK,
         ),
-        ("stage-publish/src/cargo/tests.rs", 2, CONFIGURED_LOOPBACK),
+        ("stage-publish/src/cargo/tests.rs", 1, CONFIGURED_LOOPBACK),
         (
             "stage-publish/src/artifactory/tests.rs",
             2,
