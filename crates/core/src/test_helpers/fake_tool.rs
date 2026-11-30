@@ -917,29 +917,109 @@ mod path_tests {
     /// `.cmd` stub, so the host's own program runs with the test's
     /// arguments: a crates.io fetch left the machine that way.
     /// [`FakeToolDir::path`](super::FakeToolDir::path) drops it.
+    /// The statements of one function body that join the stub directory
+    /// (`bin_dir()`, or a name bound from it) onto a search path by hand:
+    /// through `join_paths(`, a `format!` whose string puts a `:` or `;`
+    /// beside a placeholder, or a `push` of a separator. Read with comments
+    /// left out and whitespace squeezed.
+    fn hand_joins(body: &str) -> usize {
+        use crate::test_helpers::test_sources::{cached_regex, without_comments};
+        let squeezed: String = without_comments(body).split_whitespace().collect();
+        let bound = cached_regex(r"let(?:mut)?([A-Za-z_]\w*)(?::[^=;]+)?=[^;]*bin_dir\(\)");
+        let names: Vec<String> = bound
+            .captures_iter(&squeezed)
+            .map(|c| c[1].to_string())
+            .collect();
+        let join = cached_regex(r#"join_paths\(|format!\("[^"]*(\}[:;]|[:;]\{)"#);
+        let separator_push = cached_regex(r#"\.push\("[:;]"\)"#);
+        // A `;` inside a string literal is a path separator, not the end of
+        // the statement.
+        let mut statements: Vec<&str> = Vec::new();
+        let (mut start, mut quoted, mut escaped) = (0, false, false);
+        for (i, c) in squeezed.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if quoted => escaped = true,
+                '"' => quoted = !quoted,
+                ';' if !quoted => {
+                    statements.push(&squeezed[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        statements.push(&squeezed[start..]);
+        let names_stub = |statement: &str| {
+            statement.contains("bin_dir()")
+                || names.iter().any(|name| {
+                    cached_regex(format!(r"(^|[^A-Za-z0-9_]){name}([^A-Za-z0-9_]|$)"))
+                        .is_match(statement)
+                })
+        };
+        let pushes_stub = statements
+            .iter()
+            .any(|statement| statement.contains(".push(") && names_stub(statement));
+        statements
+            .iter()
+            .filter(|statement| {
+                (join.is_match(statement) && names_stub(statement))
+                    || (pushes_stub && separator_push.is_match(statement))
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_hand_join_of_the_stub_directory_is_found_in_every_spelling() {
+        for body in [
+            "fn t() { let p = std::env::join_paths(vec![tools.bin_dir().to_path_buf()]).unwrap(); }",
+            "fn t() { cmd.env(\"PATH\", format!(\"{}:{}\", tools.bin_dir().display(), prior)); }",
+            "fn t() { let _g = EnvGuard::set(\"PATH\", format!(\"{};{}\", tools.bin_dir().display(), p)); }",
+            "fn t() { let bin = tools.bin_dir().display(); cmd.env(\"PATH\", format!(\"{bin}:{prior}\")); }",
+            "fn t() { let dir = tools.bin_dir().to_path_buf(); cmd.env(\"PATH\", format!(\"{}:{}\", dir.display(), p)); }",
+            "fn t() { let mut p = OsString::from(tools.bin_dir()); p.push(\":\"); p.push(prior); }",
+            "fn t() { let mut p = OsString::new(); p.push(tools.bin_dir()); p.push(\";\"); }",
+        ] {
+            assert!(hand_joins(body) > 0, "not found: {body}");
+        }
+        for body in [
+            "fn t() { cmd.env(\"PATH\", tools.path()); }",
+            "fn t() { let head = format!(\"{}:{}\", owner, branch); let d = tools.bin_dir(); }",
+            "fn t() { // format!(\"{}:{}\", tools.bin_dir().display(), p)\n }",
+        ] {
+            assert_eq!(hand_joins(body), 0, "misread: {body}");
+        }
+    }
+
     #[test]
     fn no_test_joins_a_stub_directory_onto_path_by_hand() {
         let mut found = Vec::new();
+        let mut read = 0usize;
         for path in crate::test_helpers::test_sources::workspace_sources() {
             if path.ends_with("test_helpers/fake_tool.rs") {
                 continue;
             }
             let text = std::fs::read_to_string(&path).expect("readable source");
-            let squeezed: String = text.split_whitespace().collect();
-            for statement in squeezed.split("join_paths(").skip(1) {
-                if statement
-                    .split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .contains("bin_dir()")
-                {
-                    found.push(crate::path_util::display_path(&path));
+            if !text.contains("bin_dir()") {
+                continue;
+            }
+            for body in crate::test_helpers::test_sources::function_bodies(&text) {
+                read += 1;
+                if hand_joins(&body) > 0 {
+                    found.push(format!(
+                        "{}: {}",
+                        crate::path_util::display_path(&path),
+                        body.lines().next().unwrap_or_default().trim()
+                    ));
                 }
             }
         }
         assert!(
             found.is_empty(),
-            "join the stub directory with FakeToolDir::path(): {found:?}"
+            "join the stub directory with FakeToolDir::path(): {found:#?}"
+        );
+        assert!(
+            read >= 400,
+            "the scan reads the bodies of every source naming bin_dir(), found {read}"
         );
     }
 }
