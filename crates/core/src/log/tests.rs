@@ -1080,17 +1080,23 @@ fn every_spawn_with_its_own_env_logs_through_the_child_env_redactor() {
     use crate::test_helpers::test_sources::production_corpus;
 
     // Functions returning a `Command` that already carries a non-literal env.
-    const BUILDERS: [&str; 7] = [
+    const BUILDERS: [&str; 8] = [
         "build_fetch_command",
         "build_npm_publish_command",
         "build_subprocess_command",
         "gh_command",
+        "probe_command",
         "reapply",
         "whitelisted",
         "whitelisted_with_env",
     ];
     // (file suffix, fn name, why no child table is needed)
-    const EXEMPT: [(&str, &str, &str); 11] = [
+    const EXEMPT: [(&str, &str, &str); 12] = [
+        (
+            "core/src/tool_detect.rs",
+            "tool_version",
+            "its env is the literal pairs of a `VERSION_PROBES` row (az's telemetry switch), never a secret",
+        ),
         (
             "core/src/git/github_api/credential.rs",
             "gh_auth_token",
