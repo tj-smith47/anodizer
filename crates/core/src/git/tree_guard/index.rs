@@ -63,19 +63,16 @@ fn index_step(
     let Some(before) = &work.before else {
         return Ok(IndexStep::RestoreNaming(now.oid.clone()));
     };
-    let staged_bytes = git(
-        top,
-        &[
-            "cat-file",
-            "--filters",
-            &format!("--path={}", work.rel),
-            &now.oid,
-        ],
-    )?;
-    match merge_out_the_run(top, &staged_bytes, written, before) {
+    // The merge reads all three sides as the index stores them: a smudged
+    // staged copy (CRLF under `core.autocrlf`) beside the worktree's bytes
+    // would differ on every line and read as a conflict.
+    let staged_bytes = git(top, &["cat-file", "blob", &now.oid])?;
+    let written = cleaned(top, &work.rel, written)?;
+    let before = cleaned(top, &work.rel, before)?;
+    match merge_out_the_run(top, &staged_bytes, &written, &before) {
         Ok(Some(merged)) => Ok(IndexStep::Stage {
             mode: now.mode.clone(),
-            oid: hash_object(top, &work.rel, &merged, true)?,
+            oid: stored_as_is(top, &merged)?,
         }),
         Ok(None) | Err(_) => Ok(IndexStep::RestoreNaming(now.oid.clone())),
     }
@@ -89,6 +86,26 @@ fn hash_object(top: &Path, rel: &str, bytes: &[u8], write: bool) -> Result<Strin
         args.push("-w");
     }
     let out = git_output(top, &args, Some(bytes))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// `bytes` as git stores them for the file `rel`, its clean filter and line
+/// ending conversion applied.
+fn cleaned(top: &Path, rel: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let oid = hash_object(top, rel, bytes, true)?;
+    git(top, &["cat-file", "blob", &oid])
+}
+
+/// Store `bytes` already in the index's form, with no filter applied.
+fn stored_as_is(top: &Path, bytes: &[u8]) -> Result<String, String> {
+    let out = git_output(
+        top,
+        &["hash-object", "-w", "--stdin", "--no-filters"],
+        Some(bytes),
+    )?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }

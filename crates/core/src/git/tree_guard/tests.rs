@@ -976,6 +976,31 @@ fn a_change_staged_during_the_run_then_edited_again_keeps_its_staging_without_th
     assert_no_bump_left(dir);
 }
 
+/// Under `core.autocrlf` (Git for Windows' default) the staged copy is
+/// merged as the index stores it, so a staged change away from the run's
+/// line keeps its staging without the run's rewrite.
+#[test]
+#[serial(tree_guard)]
+fn a_staged_change_under_autocrlf_keeps_its_staging_without_the_runs_rewrite() {
+    let tmp = install_repo();
+    let dir = tmp.path();
+    git_test_ok(dir, &["config", "core.autocrlf", "true"]);
+    let path = dir.join("install.md");
+    let guard = TreeGuard::take(dir);
+    write_recorded(&path, "install 1.0.1 here\n2\n3\n4\n5\n").unwrap();
+    std::fs::write(&path, "install 1.0.1 here\n2\n3\n4\n5\nstaged\n").unwrap();
+    git_test_ok(dir, &["add", "install.md"]);
+    let outcome = guard.put_back();
+    drop(guard);
+    let abs = std::path::absolute(&path).unwrap();
+    assert_eq!(outcome.merged, vec![abs], "{outcome:?}");
+    assert_eq!(
+        staged_text(dir, "install.md"),
+        "install 1.0.0 here\n2\n3\n4\n5\nstaged"
+    );
+    assert_no_bump_left(dir);
+}
+
 /// A change staged while the run went on without touching the file (`git
 /// add -p` of a hunk) is a change the run did not make, and a put-back
 /// keeps it staged without the run's rewrite.
