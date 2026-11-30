@@ -224,17 +224,21 @@ impl<T: hyper::rt::Write + Unpin> hyper::rt::Write for CappedIo<T> {
         cx: &mut std::task::Context<'_>,
         bufs: &[std::io::IoSlice<'_>],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        let mut capped = Vec::with_capacity(bufs.len());
-        let mut room = MAX_WRITE;
-        for buf in bufs {
-            if room == 0 {
-                break;
-            }
-            let n = buf.len().min(room);
-            capped.push(std::io::IoSlice::new(&buf[..n]));
-            room -= n;
+        // The leading slices that fit hand over unchanged, so no list is
+        // built per call; a first slice longer than the cap goes as a
+        // capped plain write.
+        let mut total = 0;
+        let fit = bufs
+            .iter()
+            .take_while(|buf| {
+                total += buf.len();
+                total <= MAX_WRITE
+            })
+            .count();
+        if fit == 0 && !bufs.is_empty() {
+            return self.poll_write(cx, &bufs[0]);
         }
-        std::pin::Pin::new(&mut self.0).poll_write_vectored(cx, &capped)
+        std::pin::Pin::new(&mut self.0).poll_write_vectored(cx, &bufs[..fit])
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -564,6 +568,137 @@ mod tests {
             callers.len(),
             5,
             "the GitHub delete population moved; delete_checked is called from: {callers:?}"
+        );
+    }
+
+    /// A writer taking every byte of a call or only the first 1000,
+    /// alternately, recording the length of each call it is handed.
+    #[derive(Default)]
+    struct Recorder {
+        calls: Vec<usize>,
+        bytes: Vec<u8>,
+    }
+
+    impl Recorder {
+        fn take(&mut self, bufs: &[std::io::IoSlice<'_>]) -> usize {
+            let offered: usize = bufs.iter().map(|b| b.len()).sum();
+            self.calls.push(offered);
+            let mut room = if self.calls.len().is_multiple_of(2) {
+                1000
+            } else {
+                offered
+            };
+            let taken = room.min(offered);
+            for buf in bufs {
+                let n = buf.len().min(room);
+                self.bytes.extend_from_slice(&buf[..n]);
+                room -= n;
+            }
+            taken
+        }
+    }
+
+    impl hyper::rt::Write for Recorder {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Ok(self.take(&[std::io::IoSlice::new(buf)])))
+        }
+
+        fn poll_write_vectored(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            bufs: &[std::io::IoSlice<'_>],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Ok(self.take(bufs)))
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            true
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    fn written(
+        io: &mut CappedIo<Recorder>,
+        bufs: &[std::io::IoSlice<'_>],
+        vectored: bool,
+    ) -> usize {
+        use hyper::rt::Write as _;
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let pinned = std::pin::Pin::new(io);
+        let poll = if vectored {
+            pinned.poll_write_vectored(&mut cx, bufs)
+        } else {
+            pinned.poll_write(&mut cx, &bufs[0])
+        };
+        match poll {
+            std::task::Poll::Ready(Ok(n)) => n,
+            other => panic!("the recorder answers every write: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_write_reaching_the_connection_is_at_most_the_cap_and_keeps_the_bytes_in_order() {
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+
+        let mut plain = CappedIo(Recorder::default());
+        let mut sent = 0;
+        while sent < body.len() {
+            sent += written(&mut plain, &[std::io::IoSlice::new(&body[sent..])], false);
+        }
+
+        // Slices of 40 KiB, 40 KiB and the rest: the second straddles the cap.
+        let mut vectored = CappedIo(Recorder::default());
+        let (a, rest) = body.split_at(40 * 1024);
+        let (b, c) = rest.split_at(40 * 1024);
+        let mut slices = [
+            std::io::IoSlice::new(a),
+            std::io::IoSlice::new(b),
+            std::io::IoSlice::new(c),
+        ];
+        let mut remaining = &mut slices[..];
+        while !remaining.is_empty() {
+            let n = written(&mut vectored, remaining, true);
+            std::io::IoSlice::advance_slices(&mut remaining, n);
+        }
+
+        for (name, io) in [("poll_write", &plain), ("poll_write_vectored", &vectored)] {
+            let recorder = &io.0;
+            assert!(
+                recorder.calls.iter().all(|&n| n <= MAX_WRITE),
+                "{name}: a call past {MAX_WRITE} bytes reached the connection: {:?}",
+                recorder.calls
+            );
+            assert!(
+                recorder.bytes == body,
+                "{name}: the bytes arrive whole and in order"
+            );
+        }
+        assert_eq!(
+            plain.0.calls.first(),
+            Some(&MAX_WRITE),
+            "a write longer than the cap is cut at it"
+        );
+        assert_eq!(
+            vectored.0.calls.first(),
+            Some(&(40 * 1024)),
+            "the slice straddling the cap waits for the next call"
         );
     }
 }
