@@ -475,17 +475,47 @@ pub(super) fn batch_mode_ssh_command_from(
 /// `.exe` on Windows, quotes removed), the name git reads as OpenSSH when
 /// it picks the ssh variant.
 fn is_openssh_program(command: &str) -> bool {
-    let program = command
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .trim_matches(|c| c == '"' || c == '\'');
+    let command = command.trim_start();
+    // A quoted program may hold spaces (`"C:\Program Files\Git\usr\bin\ssh.exe"`),
+    // so its word runs to the closing quote, as a shell reads it.
+    let program = match command.chars().next() {
+        Some(q @ ('"' | '\'')) => {
+            let rest = &command[1..];
+            rest.find(q).map_or(rest, |end| &rest[..end])
+        }
+        _ => command.split_whitespace().next().unwrap_or_default(),
+    };
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
     let name = name
         .get(name.len().saturating_sub(4)..)
         .filter(|ext| ext.eq_ignore_ascii_case(".exe"))
         .map_or(name, |_| &name[..name.len() - 4]);
     name == "ssh"
+}
+
+/// What git prints when a remote refuses the listing for good: access
+/// refused, or no repository at that address. Each is read only when the
+/// text is no network failure ([`crate::retry::is_network_error`]), since
+/// git ends an ssh connect failure with the same closing lines.
+const REFUSAL_NEEDLES: &[&str] = &[
+    "permission denied",
+    "authentication failed",
+    "repository not found",
+    "does not appear to be a git repository",
+    "the requested url returned error: 401",
+    "the requested url returned error: 403",
+    "the requested url returned error: 404",
+];
+
+/// Whether a failed listing's text is a refusal another attempt would get
+/// again.
+pub(crate) fn is_refusal(error: &str) -> bool {
+    let text = error.to_ascii_lowercase();
+    let wrapped = anyhow::Error::msg(error.to_string());
+    let link: &(dyn std::error::Error + 'static) = wrapped.as_ref();
+    !crate::retry::is_network_error(link)
+        && REFUSAL_NEEDLES.iter().any(|n| text.contains(n))
+        && !text.contains("could not resolve")
 }
 
 /// Every listing this process made, keyed by the repository's canonical
@@ -629,11 +659,16 @@ impl RemoteTags {
     /// [`crate::retry::RetryPolicy::REMOTE_TAG_LISTING`], and when it still
     /// does not answer the run stops before any write. A dry run reads this
     /// clone's tags instead and warns once.
+    ///
+    /// A refusal no retry can change (access refused, no such repository,
+    /// [`is_refusal`]) stops at once. `remedy` is the caller's way on
+    /// without this remote, appended to the error.
     pub fn read_for_a_tag_run(
         cwd: &Path,
         remote: &str,
         log: &crate::log::StageLogger,
         dry_run: bool,
+        remedy: &str,
     ) -> Result<Self> {
         if dry_run {
             let listed = Self::read_rehearsal(cwd, remote);
@@ -655,6 +690,9 @@ impl RemoteTags {
                     Self::list(cwd, remote, crate::git::GIT_REHEARSAL_READ_TIMEOUT)
                 };
                 match &listed {
+                    Self::Unreadable { error, .. } if is_refusal(error) => {
+                        Err(std::ops::ControlFlow::Break(error.clone()))
+                    }
                     Self::Unreadable { error, .. } => {
                         Err(std::ops::ControlFlow::Continue(error.clone()))
                     }
@@ -667,16 +705,31 @@ impl RemoteTags {
                 listing_memo().insert(Self::memo_key(cwd, remote), listed.clone());
                 Ok(listed)
             }
-            Err(error) => Err(anyhow::anyhow!(Self::unlistable_refusal(remote, &error))),
+            Err(error) => Err(anyhow::anyhow!(Self::unlistable_refusal(
+                remote, &error, remedy
+            ))),
         }
     }
 
-    /// The error a tag run stops with when the remote cannot be listed.
-    pub fn unlistable_refusal(remote: &str, error: &str) -> String {
+    /// `anodizer tag`'s way on without the remote it could not list.
+    pub const TAG_REMEDY: &'static str = "name a remote that answers with --push-remote <name>";
+
+    /// `anodizer bump`'s way on without the remote: a named level or
+    /// version reads no remote.
+    pub const BUMP_REMEDY: &'static str = "name the level or the version (anodizer bump patch, anodizer bump 1.2.3), which reads no remote";
+
+    /// The error a tag run stops with when the remote cannot be listed:
+    /// `remedy` names the way on without it.
+    pub fn unlistable_refusal(remote: &str, error: &str, remedy: &str) -> String {
+        let first = if is_refusal(error) {
+            "fix the access or the remote's URL"
+        } else {
+            "run again once the remote answers"
+        };
         format!(
             "could not list tags on remote '{remote}' ({error}); nothing was written, since \
              a tag only the remote holds would not be counted and a tag deleted there would \
-             be; run again once the remote answers, or preview with --dry-run"
+             be; {first}, {remedy}, or preview with --dry-run"
         )
     }
 

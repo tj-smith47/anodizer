@@ -181,9 +181,10 @@ pub fn apply_root_release(config: &mut Config) {
             .unwrap_or_default();
         deep_merge_option(&mut crate_cfg.release, Some(&root));
         if let Some(release) = crate_cfg.release.as_mut().filter(|r| !is_skipped(r)) {
-            fill_empty_repo_fields(release, &root);
-            let fields: std::collections::BTreeSet<String> =
+            let filled = fill_empty_repo_fields(release, &root);
+            let mut fields: std::collections::BTreeSet<String> =
                 root_fields.difference(&before).cloned().collect();
+            fields.extend(filled.into_iter().map(str::to_string));
             // Two crates of one name (a top-level crate and a workspace's)
             // keep only the fields both took, so neither is misnamed.
             taken
@@ -212,14 +213,16 @@ fn release_fields_set(
 /// An omitted `owner` or `name` deserializes as `""`, which the null-only
 /// merge reads as set, so a crate block naming only a `token` would keep
 /// both empty and infer them from `origin` instead of the top-level block.
+/// Returns the forge keys (`github`, `gitlab`, `gitea`) that took a value.
 fn fill_empty_repo_fields(
     release: &mut crate::config::ReleaseConfig,
     root: &crate::config::ReleaseConfig,
-) {
-    for (repo, root_repo) in [
-        (&mut release.github, &root.github),
-        (&mut release.gitlab, &root.gitlab),
-        (&mut release.gitea, &root.gitea),
+) -> Vec<&'static str> {
+    let mut filled = Vec::new();
+    for (key, repo, root_repo) in [
+        ("github", &mut release.github, &root.github),
+        ("gitlab", &mut release.gitlab, &root.gitlab),
+        ("gitea", &mut release.gitea, &root.gitea),
     ] {
         let (Some(repo), Some(root_repo)) = (repo.as_mut(), root_repo.as_ref()) else {
             continue;
@@ -228,11 +231,15 @@ fn fill_empty_repo_fields(
             (&mut repo.owner, &root_repo.owner),
             (&mut repo.name, &root_repo.name),
         ] {
-            if field.is_empty() {
+            if field.is_empty() && !root_field.is_empty() {
                 field.clone_from(root_field);
+                if !filled.contains(&key) {
+                    filled.push(key);
+                }
             }
         }
     }
+    filled
 }
 
 /// Fold defaults into the top-level `Config` fields that path-mirror in
@@ -2135,7 +2142,11 @@ crates:
             Some(vec!["draft", "github", "name_template"])
         );
         assert_eq!(taken("own"), Some(vec!["draft", "name_template"]));
-        assert_eq!(taken("token-only"), Some(vec!["draft", "name_template"]));
+        assert_eq!(
+            taken("token-only"),
+            Some(vec!["draft", "github", "name_template"]),
+            "the owner and name it took from the top level are recorded"
+        );
         assert_eq!(taken("skipped"), None, "a skipped block takes nothing");
         assert!(config.release_taken_from_top_level("own", "draft"));
         assert!(!config.release_taken_from_top_level("own", "github"));

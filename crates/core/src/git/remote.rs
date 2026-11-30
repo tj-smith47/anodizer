@@ -371,9 +371,54 @@ pub struct ReleaseRemote {
     /// `owner/name (host)` of the release repository no remote names; `None`
     /// when a remote matched or the config names no repository.
     pub unmatched: Option<String>,
+    /// The release repository the config names, its owner and name rendered
+    /// ([`release_repository`]); `None` when the config names none or it
+    /// does not render outside a run.
+    pub repository: Option<ReleaseRepository>,
+}
+
+/// The repository a release goes to, as the release owner crate's
+/// `release:` block (else the top-level one) names it, owner and name
+/// rendered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseRepository {
+    /// The forge block that names it.
+    pub forge: crate::scm::ScmTokenType,
+    /// The rendered owner.
+    pub owner: String,
+    /// The rendered name.
+    pub name: String,
 }
 
 impl ReleaseRemote {
+    /// The remote `name` (a `--push-remote`, or `origin` with no config to
+    /// read), carrying the release repository `config` names.
+    pub fn named(name: &str, config: Option<&crate::config::Config>) -> Self {
+        Self {
+            name: name.to_string(),
+            unmatched: None,
+            repository: config.and_then(release_repository),
+        }
+    }
+
+    /// The GitHub `owner/name` of the release: the rendered repository a
+    /// `github` block names, else the one `origin` names (a github.com URL,
+    /// or a URL on any host when `any_host`, as an Enterprise Server's
+    /// remote is), so the slug and the remote come from one resolution.
+    pub fn github_slug_in(&self, cwd: &Path, any_host: bool) -> Result<super::RepoSlug> {
+        let (owner, name) = self
+            .repository
+            .as_ref()
+            .filter(|r| r.forge == crate::scm::ScmTokenType::GitHub)
+            .map(|r| (r.owner.as_str(), r.name.as_str()))
+            .unzip();
+        if any_host {
+            super::resolve_repo_slug_in(owner, name, cwd)
+        } else {
+            super::resolve_github_slug_in(owner, name, cwd)
+        }
+    }
+
     /// The warning for a release repository no remote names, which every
     /// command reading the release remote prints once.
     pub fn fallback_warning(&self) -> Option<String> {
@@ -414,34 +459,20 @@ impl ReleaseRemote {
 /// from `origin`), and `origin` with [`ReleaseRemote::unmatched`] set when no
 /// remote names it.
 pub fn release_remote_choice_in(cwd: &Path, config: &crate::config::Config) -> ReleaseRemote {
-    use crate::scm::ScmTokenType;
     const ORIGIN: &str = "origin";
-    let named = config
-        .owner_release()
-        .and_then(|r| {
-            [
-                (&r.github, ScmTokenType::GitHub),
-                (&r.gitlab, ScmTokenType::GitLab),
-                (&r.gitea, ScmTokenType::Gitea),
-            ]
-            .into_iter()
-            .find_map(|(repo, forge)| repo.as_ref().map(|repo| (repo, forge)))
-        })
-        .filter(|(repo, _)| !repo.owner.is_empty() && !repo.name.is_empty());
-    let origin = || ReleaseRemote {
-        name: ORIGIN.to_string(),
-        unmatched: None,
-    };
-    let Some((repo, forge)) = named else {
-        return origin();
-    };
     // A templated owner or name is matched as the release renders it; one
     // that cannot render here (it reads a variable only a run sets) names
     // no repository this reader can match, so `origin` stands in unremarked.
-    let Some(repo) = rendered_repository(repo, config) else {
-        return origin();
+    let Some(release) = release_repository(config) else {
+        return ReleaseRemote::named(ORIGIN, None);
     };
-    let repo = &repo;
+    let remote = |name: &str, unmatched: Option<String>| ReleaseRemote {
+        name: name.to_string(),
+        unmatched,
+        repository: Some(release.clone()),
+    };
+    let forge = release.forge;
+    let repo = &release;
     let hosts = release_forge_hosts(config, forge);
     let base_path = forge_base_path(&crate::download_url::forge_download_base(config, forge));
     let names_repo = |url: &str| {
@@ -495,37 +526,51 @@ pub fn release_remote_choice_in(cwd: &Path, config: &crate::config::Config) -> R
     // warning about another remote would change.
     let has_origin = urls.iter().any(|(remote, _)| remote == ORIGIN);
     match found {
-        Some((remote, _)) => ReleaseRemote {
-            name: remote.clone(),
-            unmatched: None,
-        },
-        None if !has_origin => ReleaseRemote {
-            name: ORIGIN.to_string(),
-            unmatched: None,
-        },
-        None => ReleaseRemote {
-            name: ORIGIN.to_string(),
-            unmatched: Some(format!(
+        Some((name, _)) => remote(name, None),
+        None if !has_origin => remote(ORIGIN, None),
+        None => remote(
+            ORIGIN,
+            Some(format!(
                 "{}/{} ({})",
                 repo.owner,
                 repo.name,
                 hosts.first().map_or("its forge", String::as_str)
             )),
-        },
+        ),
     }
 }
 
-/// `repo` with its owner and name rendered against the environment, the
-/// config's `env:` and its `variables:` (each rendered in key order, as a
-/// run renders them) and `ProjectName`; `None` when either does not render
-/// or renders empty.
+/// The repository the release goes to: the first of the `github`, `gitlab`
+/// and `gitea` blocks of the release owner crate's `release:` (else of the
+/// top-level `release:`) naming an owner and a name, both rendered by
+/// [`rendered_repository`]; `None` when no block names both or they do not
+/// render.
+fn release_repository(config: &crate::config::Config) -> Option<ReleaseRepository> {
+    use crate::scm::ScmTokenType;
+    let r = config.owner_release()?;
+    let (repo, forge) = [
+        (&r.github, ScmTokenType::GitHub),
+        (&r.gitlab, ScmTokenType::GitLab),
+        (&r.gitea, ScmTokenType::Gitea),
+    ]
+    .into_iter()
+    .find_map(|(repo, forge)| repo.as_ref().map(|repo| (repo, forge)))
+    .filter(|(repo, _)| !repo.owner.is_empty() && !repo.name.is_empty())?;
+    let (owner, name) = rendered_repository(&repo.owner, &repo.name, config)?;
+    Some(ReleaseRepository { forge, owner, name })
+}
+
+/// `owner` and `name` rendered against the environment, the config's `env:`
+/// and its `variables:` (each rendered in key order, as a run renders them)
+/// and `ProjectName`; `None` when either does not render or renders empty.
 fn rendered_repository(
-    repo: &crate::config::ScmRepoConfig,
+    owner: &str,
+    name: &str,
     config: &crate::config::Config,
-) -> Option<crate::config::ScmRepoConfig> {
+) -> Option<(String, String)> {
     use crate::template::{TemplateVars, render};
-    if !repo.owner.contains("{{") && !repo.name.contains("{{") {
-        return Some(repo.clone());
+    if !owner.contains("{{") && !name.contains("{{") {
+        return Some((owner.to_string(), name.to_string()));
     }
     let mut vars = TemplateVars::new();
     vars.set("ProjectName", &config.project_name);
@@ -538,13 +583,9 @@ fn rendered_repository(
         let rendered = render(value, &vars).ok()?;
         vars.set_custom_var(key, &rendered);
     }
-    let owner = render(&repo.owner, &vars).ok()?;
-    let name = render(&repo.name, &vars).ok()?;
-    (!owner.trim().is_empty() && !name.trim().is_empty()).then_some(crate::config::ScmRepoConfig {
-        owner,
-        name,
-        token: None,
-    })
+    let owner = render(owner, &vars).ok()?;
+    let name = render(name, &vars).ok()?;
+    (!owner.trim().is_empty() && !name.trim().is_empty()).then_some((owner, name))
 }
 
 /// The path of a forge's web base (`git` for `https://corp.example/git/`),
@@ -554,6 +595,11 @@ fn forge_base_path(base: &str) -> Option<String> {
     let path = path.trim_matches('/');
     (!path.is_empty()).then(|| path.to_string())
 }
+
+/// How long `ssh -G <alias>` may take to print the config it resolves for an
+/// ssh config `Host` alias before the alias is read as no release remote,
+/// so `origin` stands in with its warning.
+pub const SSH_CONFIG_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The host of an ssh remote that may be an ssh config `Host` alias: a
 /// scp-style `[user@]host:path`, or an `ssh://` URL with no port, its host
@@ -578,17 +624,24 @@ fn ssh_alias_host(url: &str) -> Option<String> {
 /// The host an ssh config `Host` alias connects to, as `ssh -G <alias>`
 /// prints its `hostname` (lower-cased, GitHub's ssh host read as
 /// github.com); `None` when ssh is not on `PATH`, refuses the name, or
-/// prints no `hostname`. `-G` prints the resolved config and connects to
-/// nothing.
+/// prints no `hostname`, or does not answer within [`SSH_CONFIG_READ_TIMEOUT`].
+/// `-G` prints the resolved config and connects to nothing, but it runs the
+/// command of a `Match exec` block, which can wait on a network or a prompt.
 fn ssh_config_host(alias: &str) -> Option<String> {
     if alias.starts_with('-') {
         return None;
     }
-    let out = crate::tool_detect::command("ssh")
-        .args(["-G", alias])
-        .recorded_output()
-        .ok()
-        .filter(|out| out.status.success())?;
+    let mut cmd = crate::tool_detect::command("ssh");
+    cmd.args(["-G", alias]).stdin(std::process::Stdio::null());
+    let quiet = crate::log::StageLogger::new("ssh", crate::log::Verbosity::Quiet);
+    let out = crate::run::run_capture_timeout(
+        &mut cmd,
+        &quiet,
+        &format!("ssh -G {alias}"),
+        crate::run::fixed_limit(SSH_CONFIG_READ_TIMEOUT),
+    )
+    .ok()
+    .filter(|out| out.status.success())?;
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .find_map(|line| line.strip_prefix("hostname "))

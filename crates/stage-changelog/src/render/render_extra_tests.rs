@@ -306,6 +306,31 @@ fn is_version_heading_matches_exact_version_only() {
     assert!(!is_version_heading("## [0.6.0]", "0.6.1"));
     assert!(!is_version_heading("## [Unreleased]", "0.6.0"));
     assert!(!is_version_heading("plain", "0.6.0"));
+    for line in [
+        "## v0.1.1",
+        "## 0.1.1",
+        "## v0.1.1 - 2026-01-01",
+        "## 0.1.1 - 2026-01-01  ",
+    ] {
+        assert!(is_version_heading(line, "0.1.1"), "{line}");
+    }
+    assert!(is_version_heading(
+        "## core-v0.1.1 - 2026-01-01",
+        "core-v0.1.1"
+    ));
+    assert!(is_version_heading("## v0.1.1", "v0.1.1"));
+    for line in [
+        "## v0.1.10",
+        "## 0.1.10 - 2026-01-01",
+        "## [0.1.10]",
+        "## 0.1.1-rc.1",
+        "## 0.1.1 notes",
+        "### v0.1.1",
+    ] {
+        assert!(!is_version_heading(line, "0.1.1"), "{line}");
+    }
+    assert!(!is_version_heading("## v0.1.1", "core-v0.1.1"));
+    assert!(!is_version_heading("## core-v0.1.1", "v0.1.1"));
 }
 
 #[test]

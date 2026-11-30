@@ -2715,9 +2715,11 @@ fn an_unpushed_tag_on_an_older_commit_stops_tag_before_any_write_in_every_config
 
 /// A remote `anodizer tag` cannot list stops a real run before any write,
 /// with a transient exit, since a tag only the remote holds would not be
-/// counted; a dry run reads the clone's tags and warns once, and `release
-/// --dry-run --all` lists the remote once and says so once, in a single
-/// crate, a lockstep pair, per-crate tags and a `workspaces:` group.
+/// counted; a remote that refuses for good (no repository at the address)
+/// stops at its first answer, naming `--push-remote`, which lists another
+/// remote and goes on; a dry run reads the clone's tags and warns once, and
+/// `release --dry-run --all` lists the remote once and says so once, in a
+/// single crate, a lockstep pair, per-crate tags and a `workspaces:` group.
 #[test]
 fn an_unlistable_remote_stops_tag_before_any_write_in_every_config_mode() {
     const UNREADABLE: &str = "could not list tags on remote 'origin' (";
@@ -2742,10 +2744,19 @@ fn an_unlistable_remote_stops_tag_before_any_write_in_every_config_mode() {
             "{shape}: warned once:\n{out}"
         );
 
+        let started = std::time::Instant::now();
         let (code, out) = run_anodizer_code(root, &["tag"]);
         assert_eq!(code, Some(1), "{shape}: a transient stop:\n{out}");
         assert!(
-            out.contains(UNREADABLE) && out.contains("nothing was written"),
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "{shape}: a refusal is not retried ({:?}):\n{out}",
+            started.elapsed()
+        );
+        assert!(
+            out.contains(UNREADABLE)
+                && out.contains("nothing was written")
+                && out.contains(anodizer_core::git::RemoteTags::TAG_REMEDY)
+                && !out.contains("attempt 2/"),
             "{shape}:\n{out}"
         );
         assert!(
@@ -2784,14 +2795,31 @@ fn an_unlistable_remote_stops_tag_before_any_write_in_every_config_mode() {
             1,
             "{shape}: check config says it once:\n{out}"
         );
+
+        run_git(
+            parent.path(),
+            &["init", "-q", "--bare", "-b", "master", "up.git"],
+        );
+        let up = parent.path().join("up.git");
+        run_git(root, &["remote", "add", "up", up.to_str().unwrap()]);
+        run_git(root, &["push", "-q", "up", "master", "--tags"]);
+        let (ok, out) = run_anodizer(root, &["tag", "--push-remote", "up"]);
+        assert!(ok, "{shape}: --push-remote lists another remote:\n{out}");
+        assert!(!out.contains(UNREADABLE), "{shape}:\n{out}");
+        assert!(
+            tag_tree_of(root, &manifests).0.len() > tree.0.len(),
+            "{shape}: the tag is cut:\n{out}"
+        );
     }
 }
 
 /// A real `anodizer bump` reads the remote as a real `tag` does: a remote
 /// that cannot be listed is asked again and then stops the run before any
-/// write, with a transient exit; `bump --dry-run` reads the clone's tags and
-/// warns once at the default level, in a single crate, a lockstep pair,
-/// per-crate tags and a `workspaces:` group.
+/// write, with a transient exit; a refusal for good stops at its first
+/// answer naming a level or a version, which reads no remote and goes on;
+/// `bump --dry-run` reads the clone's tags and warns once at the default
+/// level, in a single crate, a lockstep pair, per-crate tags and a
+/// `workspaces:` group.
 #[test]
 fn an_unlistable_remote_stops_bump_before_any_write_in_every_config_mode() {
     const UNREADABLE: &str = "could not list tags on remote 'origin' (";
@@ -2816,10 +2844,19 @@ fn an_unlistable_remote_stops_bump_before_any_write_in_every_config_mode() {
             "{shape}: warned once:\n{out}"
         );
 
+        let started = std::time::Instant::now();
         let (code, out) = run_anodizer_code(root, &["bump", "--workspace"]);
         assert_eq!(code, Some(1), "{shape}: a transient stop:\n{out}");
         assert!(
-            out.contains(UNREADABLE) && out.contains("nothing was written"),
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "{shape}: a refusal is not retried ({:?}):\n{out}",
+            started.elapsed()
+        );
+        assert!(
+            out.contains(UNREADABLE)
+                && out.contains("nothing was written")
+                && out.contains(anodizer_core::git::RemoteTags::BUMP_REMEDY)
+                && !out.contains("attempt 2/"),
             "{shape}:\n{out}"
         );
         assert_eq!(git_head(root), head, "{shape}: no commit");
@@ -2827,6 +2864,24 @@ fn an_unlistable_remote_stops_bump_before_any_write_in_every_config_mode() {
             tag_tree_of(root, &manifests),
             tree,
             "{shape}: no manifest written"
+        );
+        let tail = &out[out
+            .find("); nothing was written")
+            .expect("the refusal's tail")..];
+        let tail = tail.lines().next().unwrap();
+        let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/monorepo.md");
+        assert!(
+            page.contains(&format!("{UNREADABLE}\u{2026}{tail}\n")),
+            "{shape}: monorepo.md quotes the refusal ending {tail:?}"
+        );
+
+        let (ok, out) = run_anodizer(root, &["bump", "patch", "--workspace"]);
+        assert!(ok, "{shape}: a named level reads no remote:\n{out}");
+        assert!(!out.contains(UNREADABLE), "{shape}:\n{out}");
+        assert_ne!(
+            tag_tree_of(root, &manifests),
+            tree,
+            "{shape}: the level is written"
         );
     }
 }

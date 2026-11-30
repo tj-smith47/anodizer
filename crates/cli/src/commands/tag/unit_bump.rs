@@ -223,7 +223,13 @@ impl UnitBumps {
         // A real bump writes the version `tag` then cuts at, so it reads the
         // remote as a real `tag` does.
         let remote_name = super::push_remote(None, root, config, log, false);
-        let remote = git::RemoteTags::read_for_a_tag_run(root, &remote_name, log, dry_run)?;
+        let remote = git::RemoteTags::read_for_a_tag_run(
+            root,
+            &remote_name,
+            log,
+            dry_run,
+            git::RemoteTags::BUMP_REMEDY,
+        )?;
         let units = read_units(root, config, &base, &remote, log)?;
         Ok(UnitBumps {
             base,

@@ -394,6 +394,10 @@ pub(crate) fn plan_next_version(
             },
             log,
         )?;
+        // A plan makes no writeback, so a held-back warning prints here.
+        for warning in super::family_ahead::take_local_only_at_head() {
+            log.warn(&warning);
+        }
     }
     let skipped = match plan {
         Some(_) => Vec::new(),

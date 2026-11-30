@@ -4414,32 +4414,114 @@ fn kac_no_footer_link_still_rolls_heading() {
 }
 
 #[test]
-fn kac_second_roll_same_version_refreshes_the_section_in_place() {
-    // After rolling 0.6.0 once, the file already has a `## [0.6.0]` section.
-    // A second roll for the SAME version refreshes that section with the
-    // current entries at its place, keeps its heading line, and never
-    // promotes the emptied `## [Unreleased]` into a second `## [0.6.0]`.
+fn kac_second_roll_same_version_keeps_a_curated_section_and_refreshes_a_generated_one() {
+    // A section promoted from a curated `[Unreleased]` block holds text the
+    // generator did not write: a second roll for the same version keeps it
+    // byte for byte and never promotes a second `## [0.6.0]`.
     let fixture = kac_fixture("v0.5.0", "\n### Fixes\n- curated\n\n");
     let first = run_merge(&fixture, "### Fixes\n- gen", Some("v0.5.0"), "0.6.0");
     assert!(
         first.contains("## [0.6.0] - "),
         "first roll missing: {first}"
     );
-
     let second = run_merge(&first, "### Fixes\n- gen2", Some("v0.6.0"), "0.6.0");
-    assert_eq!(
-        second,
-        first.replace("- curated", "- gen2"),
-        "a second roll replaces the section's entries in place: {second}"
+    assert_eq!(second, first, "a curated section is kept: {second}");
+    assert_eq!(second.matches("## [0.6.0]").count(), 1, "{second}");
+
+    // A section the generator filled is refreshed with the current entries,
+    // its date set to today's only because the body changed.
+    let fixture = kac_fixture("v0.5.0", "\n");
+    let first = run_merge(&fixture, "### Fixes\n- gen", Some("v0.5.0"), "0.6.0");
+    let dated = first.replace(
+        &format!(
+            "## [0.6.0] - {}",
+            crate::render::today_yyyy_mm_dd().unwrap()
+        ),
+        "## [0.6.0] - 2001-01-01",
     );
-    let count = second.matches("## [0.6.0]").count();
+    let same = run_merge(&dated, "### Fixes\n- gen", Some("v0.6.0"), "0.6.0");
     assert_eq!(
-        count, 1,
-        "expected one [0.6.0] section, found {count}: {second}"
+        same, dated,
+        "the same entries change no byte, the date included"
+    );
+    let refreshed = run_merge(&dated, "### Fixes\n- gen\n- gen2", Some("v0.6.0"), "0.6.0");
+    assert_eq!(
+        refreshed,
+        first.replace("- gen\n", "- gen\n- gen2\n"),
+        "a generated section is replaced and its date refreshed: {refreshed}"
+    );
+}
+
+#[test]
+fn a_hand_written_same_version_section_keeps_its_text_and_gains_only_the_missing_entries() {
+    let fixture = "# Changelog\n\n## [0.6.0] - 2001-01-01\n\nHand-written release notes.\n\n### Fixes\n\n- gen\n\n## [0.5.0] - 2000-01-01\n\n- old\n";
+    let out = run_merge(
+        fixture,
+        "### Fixes\n\n- gen\n- gen2\n\n### Features\n\n- feat",
+        Some("v0.5.0"),
+        "0.6.0",
+    );
+    let today = crate::render::today_yyyy_mm_dd().unwrap();
+    assert_eq!(
+        out,
+        format!(
+            "# Changelog\n\n## [0.6.0] - {today}\n\nHand-written release notes.\n\n### Fixes\n\n- gen\n- gen2\n\n### Features\n\n- feat\n\n## [0.5.0] - 2000-01-01\n\n- old\n"
+        )
+    );
+    let again = run_merge(
+        &out,
+        "### Fixes\n\n- gen\n- gen2\n\n### Features\n\n- feat",
+        Some("v0.5.0"),
+        "0.6.0",
+    );
+    assert_eq!(
+        again, out,
+        "a re-render that lists nothing new changes no byte"
+    );
+}
+
+#[test]
+fn an_unbracketed_same_version_heading_is_re_rendered_in_place() {
+    for heading in [
+        "## v0.6.0",
+        "## 0.6.0",
+        "## v0.6.0 - 2001-01-01",
+        "## 0.6.0 - 2001-01-01",
+    ] {
+        let fixture = format!("# Changelog\n\n{heading}\n\n- hand\n");
+        let out = run_merge(&fixture, "- gen", Some("v0.5.0"), "0.6.0");
+        assert_eq!(
+            out.matches("0.6.0").count(),
+            1,
+            "one section for {heading}: {out}"
+        );
+        assert!(
+            out.contains("- hand\n") && out.contains("- gen\n"),
+            "{heading}: {out}"
+        );
+    }
+}
+
+#[test]
+fn a_crlf_changelog_keeps_its_line_endings_through_every_render() {
+    let fixture = kac_fixture("v0.5.0", "\n### Fixes\n- curated\n\n").replace('\n', "\r\n");
+    let out = run_merge(&fixture, "### Fixes\n- gen", Some("v0.5.0"), "0.6.0");
+    assert!(out.contains("## [0.6.0] - "), "{out}");
+    assert!(
+        !out.replace("\r\n", "").contains('\n'),
+        "a bare LF was written: {out:?}"
+    );
+    assert_eq!(
+        run_merge(&out, "### Fixes\n- gen", Some("v0.6.0"), "0.6.0"),
+        out
     );
 
-    let third = run_merge(&second, "### Fixes\n- gen2", Some("v0.6.0"), "0.6.0");
-    assert_eq!(third, second, "the same entries change no byte");
+    let plain = "# Changelog\r\n\r\n## [0.5.0] - 2000-01-01\r\n\r\n- old\r\n";
+    let out = run_merge(plain, "- gen", Some("v0.5.0"), "0.6.0");
+    assert!(
+        !out.replace("\r\n", "").contains('\n'),
+        "a bare LF was written: {out:?}"
+    );
 }
 
 #[test]

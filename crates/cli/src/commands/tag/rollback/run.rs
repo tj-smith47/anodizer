@@ -322,9 +322,9 @@ pub(super) fn run_with_logger(
     // The remote `tag` pushed the tag and the bump commit to; with no config
     // (an unloadable one under --force) the remote the release reads is
     // `origin`.
-    let remote = repo_config
-        .as_ref()
-        .map_or_else(|| "origin".to_string(), |c| git::release_remote_in(&cwd, c));
+    let remote = gh
+        .release_remote()
+        .map_or_else(|| "origin".to_string(), |r| r.name.clone());
 
     // Local mutation runs FIRST so a failed revert / reset leaves the
     // remote tags intact. Operator can retry without staring down a

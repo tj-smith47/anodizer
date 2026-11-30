@@ -149,7 +149,9 @@ pub(crate) fn promote_multitrack_section(
     let lines: Vec<&str> = existing.lines().collect();
 
     // This track's section already promoted: refresh its entries in place.
-    if let Some(replaced) = replace_version_section(existing, tag, generated_body) {
+    if let Some(replaced) =
+        replace_version_section(existing, tag, generated_body, OtherText::AddMissing)?
+    {
         return Ok(Some(replaced));
     }
 
@@ -212,7 +214,7 @@ pub(crate) fn promote_subsection(args: PromoteArgs<'_>) -> Result<Option<String>
         if generated_body.trim().is_empty() {
             return Ok(Some(existing.to_string()));
         }
-        return Ok(replace_version_section(existing, tag, generated_body));
+        return replace_version_section(existing, tag, generated_body, OtherText::Keep);
     }
 
     let Some(unreleased_idx) = lines.iter().position(|l| is_unreleased_heading(l)) else {

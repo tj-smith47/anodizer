@@ -96,10 +96,7 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     // `effective_push` per-path resolution is computed at each call site so the
     // per-crate path can carry its own (true) default.
     let remote_choice = match opts.push_remote.as_deref() {
-        Some(remote) => git::ReleaseRemote {
-            name: remote.to_string(),
-            unmatched: None,
-        },
+        Some(remote) => git::ReleaseRemote::named(remote, Some(&loaded_config)),
         None => git::release_remote_choice_in(&workspace_root_path, &loaded_config),
     };
     let remote = remote_choice.name.clone();
@@ -301,8 +298,13 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
     // not answer stops a real run before any write; a dry run reads local
     // tags with a warning.
     remote_choice.report_fallback(&log, false);
-    let remote_tags =
-        git::RemoteTags::read_for_a_tag_run(&workspace_root_path, &remote, &log, opts.dry_run)?;
+    let remote_tags = git::RemoteTags::read_for_a_tag_run(
+        &workspace_root_path,
+        &remote,
+        &log,
+        opts.dry_run,
+        git::RemoteTags::TAG_REMEDY,
+    )?;
     let reads = TagReads {
         root: &workspace_root_path,
         git_config: git_config.as_ref(),
@@ -537,32 +539,14 @@ fn run_inner(mut opts: TagOpts) -> Result<()> {
                 },
                 &log,
             )?;
-            // Resolve the repo identity once (config override -> origin
-            // remote) and hand it to the API tagger so it agrees with the
-            // rest of the pipeline and does not re-parse the remote itself.
-            let release_github = loaded_config
-                .release
-                .as_ref()
-                .and_then(|r| r.github.as_ref());
             let gh = git::GhCli::for_urls(
                 std::path::Path::new("gh"),
                 loaded_config.github_urls.as_ref(),
             );
             // An Enterprise Server remote is not a github.com URL, so its
             // slug is read from the remote on any host.
-            let slug = if git::gh_host_is_enterprise(gh.host_name()) {
-                git::resolve_repo_slug_in(
-                    release_github.map(|g| g.owner.as_str()),
-                    release_github.map(|g| g.name.as_str()),
-                    &cwd,
-                )?
-            } else {
-                git::resolve_github_slug_in(
-                    release_github.map(|g| g.owner.as_str()),
-                    release_github.map(|g| g.name.as_str()),
-                    &cwd,
-                )?
-            };
+            let slug =
+                remote_choice.github_slug_in(&cwd, git::gh_host_is_enterprise(gh.host_name()))?;
             for tag in &names {
                 git::create_tag_via_github_api_in(
                     &cwd,

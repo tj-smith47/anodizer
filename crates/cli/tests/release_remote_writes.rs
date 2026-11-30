@@ -86,9 +86,24 @@ fn write(path: &Path, body: &str) {
 /// `insteadOf`, the starting tag pushed to both. Returns the work tree and
 /// the fork's and upstream's bare repositories.
 fn fork_checkout(mode: Mode, extra_config: &str) -> (TempDir, TempDir, TempDir) {
+    fork_checkout_releasing(mode, PLAIN_RELEASE, extra_config)
+}
+
+const PLAIN_RELEASE: &str = "release:\n  github:\n    owner: acme\n    name: proj\n";
+
+/// A release block whose owner renders from `RELEASE_ORG` (set to `acme`
+/// on each run), so no remote URL spells it as written.
+const TEMPLATED_RELEASE: &str =
+    "release:\n  github:\n    owner: \"{{ .Env.RELEASE_ORG }}\"\n    name: proj\n";
+
+/// [`fork_checkout`] with the `release:` block written as `release`.
+fn fork_checkout_releasing(
+    mode: Mode,
+    release: &str,
+    extra_config: &str,
+) -> (TempDir, TempDir, TempDir) {
     let work = TempDir::new().unwrap();
     let root = work.path();
-    let release = "release:\n  github:\n    owner: acme\n    name: proj\n";
     match mode {
         Mode::Single => {
             write(
@@ -319,6 +334,144 @@ fn tag_rollback_deletes_the_tag_and_pushes_the_revert_on_the_release_remote_in_e
         assert!(
             asked.contains(&format!("/repos/acme/proj/releases/tags/{next}")),
             "{mode:?}: the release must be looked up on the release repository:\n{asked}"
+        );
+        assert!(
+            !asked.contains("me/fork"),
+            "{mode:?}: nothing may be asked of the fork:\n{asked}"
+        );
+    }
+}
+
+/// A gh that records every call and answers each `gh api` POST with a tag
+/// object, so the API tagger runs past both requests.
+fn recording_gh() -> (TempDir, PathBuf) {
+    let stub = TempDir::new().unwrap();
+    let calls = stub.path().join("calls.log");
+    anodizer_core::test_helpers::fake_tool::write_executable_script(
+        &stub.path().join("gh"),
+        "cat >/dev/null\necho \"$*\" >> \"$GH_CALLS\"\necho '{\"sha\":\"abc123\"}'\n",
+    );
+    (stub, calls)
+}
+
+#[test]
+fn api_tagging_creates_the_tag_on_the_rendered_release_repository_in_every_config_mode() {
+    // Per-crate tagging refuses git_api_tagging, so the API path is reached
+    // only by a single crate and a lockstep workspace.
+    for mode in [Mode::Single, Mode::Lockstep] {
+        let (work, fork, _upstream) =
+            fork_checkout_releasing(mode, TEMPLATED_RELEASE, "tag:\n  git_api_tagging: true\n");
+        let root = work.path();
+        touch_crate(mode, root, "fix: a deref issue");
+        let fork_master = resolved(fork.path(), "refs/heads/master");
+        let (stub, calls) = recording_gh();
+        let path = format!(
+            "{}:{}",
+            stub.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let out = anodizer()
+            .current_dir(root)
+            .args(["tag", "--push"])
+            .env("PATH", path)
+            .env("GH_CALLS", &calls)
+            .env("RELEASE_ORG", "acme")
+            .output()
+            .unwrap();
+        let text = shown(&out);
+        assert!(out.status.success(), "{mode:?}: tag --push failed:\n{text}");
+        let asked = fs::read_to_string(&calls).unwrap_or_default();
+        assert!(
+            asked.contains("/repos/acme/proj/git/tags")
+                && asked.contains("/repos/acme/proj/git/refs"),
+            "{mode:?}: the tag must be created on the rendered release repository:\n{asked}"
+        );
+        assert!(
+            !asked.contains("me/fork") && !asked.contains("{{"),
+            "{mode:?}: nothing may be asked of the fork or of an unrendered owner:\n{asked}"
+        );
+        assert_eq!(
+            resolved(fork.path(), "refs/heads/master"),
+            fork_master,
+            "{mode:?}: the fork's branch must not move"
+        );
+    }
+}
+
+#[test]
+fn tag_rollback_reads_a_templated_release_owner_for_the_remote_and_the_release_in_every_config_mode()
+ {
+    for mode in [Mode::Single, Mode::Lockstep, Mode::PerCrate] {
+        let (work, fork, upstream) = fork_checkout_releasing(mode, TEMPLATED_RELEASE, "");
+        let root = work.path();
+        let (_, next) = mode.tags();
+        let manifest = match mode {
+            Mode::PerCrate => root.join("crates/core/Cargo.toml"),
+            _ => root.join("Cargo.toml"),
+        };
+        let bumped = fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("version = \"0.1.0\"", "version = \"0.1.1\"");
+        fs::write(&manifest, bumped).unwrap();
+        git(root, &["add", "-A"]);
+        git(
+            root,
+            &["commit", "-q", "-m", &format!("chore(release): {next}")],
+        );
+        git(root, &["tag", next]);
+        for remote in ["origin", "upstream"] {
+            git(root, &["push", "-q", remote, "master", next]);
+        }
+        let fork_master = resolved(fork.path(), "refs/heads/master");
+
+        let stub = TempDir::new().unwrap();
+        let calls = stub.path().join("calls.log");
+        anodizer_core::test_helpers::fake_tool::write_executable_script(
+            &stub.path().join("gh"),
+            "echo \"$*\" >> \"$GH_CALLS\"\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1\n",
+        );
+        let path = format!(
+            "{}:{}",
+            stub.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let out = anodizer()
+            .current_dir(root)
+            .args(["tag", "rollback", "--force"])
+            .env("PATH", path)
+            .env("GH_CALLS", &calls)
+            .env("RELEASE_ORG", "acme")
+            .output()
+            .unwrap();
+        let text = shown(&out);
+        assert!(
+            out.status.success(),
+            "{mode:?}: tag rollback failed:\n{text}"
+        );
+        assert!(
+            text.contains("pushed revert to upstream/master"),
+            "{mode:?}: the revert must be pushed to the release remote:\n{text}"
+        );
+        assert_eq!(
+            resolved(upstream.path(), &format!("refs/tags/{next}")),
+            None,
+            "{mode:?}: the release remote's tag must be deleted"
+        );
+        assert!(
+            resolved(fork.path(), &format!("refs/tags/{next}")).is_some(),
+            "{mode:?}: the fork's tag must be left alone"
+        );
+        assert_eq!(
+            resolved(fork.path(), "refs/heads/master"),
+            fork_master,
+            "{mode:?}: the fork's branch must not move"
+        );
+        let asked = fs::read_to_string(&calls).unwrap_or_default();
+        assert!(
+            asked.contains(&format!("/repos/acme/proj/releases/tags/{next}")),
+            "{mode:?}: the release must be looked up on the rendered release repository:\n{asked}"
         );
         assert!(
             !asked.contains("me/fork"),

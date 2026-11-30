@@ -2,7 +2,7 @@
 
 use anodizer_core::config::Config;
 use anodizer_core::context::Context;
-use anodizer_core::git::GhCli;
+use anodizer_core::git::{GhCli, ReleaseRemote};
 use std::path::Path;
 
 /// Where a rollback's gh for a tag's release comes from.
@@ -19,9 +19,9 @@ pub(super) trait TagGh {
     fn enterprise(&self) -> bool {
         false
     }
-    /// The `owner` / `name` the release owner's `release.github` names, when
-    /// it names both without a template.
-    fn release_github(&self) -> Option<(&str, &str)> {
+    /// The release remote and repository the config names, resolved once
+    /// for the tag delete, the revert push and the release lookup.
+    fn release_remote(&self) -> Option<&ReleaseRemote> {
         None
     }
 }
@@ -43,6 +43,7 @@ pub(super) struct RollbackGh<'a> {
     program: &'a Path,
     config: &'a Config,
     ctx: std::cell::RefCell<Option<Context>>,
+    remote: ReleaseRemote,
 }
 
 impl<'a> RollbackGh<'a> {
@@ -62,6 +63,7 @@ impl<'a> RollbackGh<'a> {
             program,
             config,
             ctx: std::cell::RefCell::new(ctx),
+            remote: anodizer_core::git::release_remote_choice_in(root, config),
         }
     }
 }
@@ -94,30 +96,24 @@ impl TagGh for RollbackGh<'_> {
         )
     }
 
-    fn release_github(&self) -> Option<(&str, &str)> {
-        let github = self.config.owner_release()?.github.as_ref()?;
-        // A templated value is left to origin: rendering it here would need
-        // the release's template scope, and an unrendered one is no slug.
-        let plain = |v: &str| !v.contains("{{") && !v.is_empty();
-        (plain(&github.owner) && plain(&github.name))
-            .then_some((github.owner.as_str(), github.name.as_str()))
+    fn release_remote(&self) -> Option<&ReleaseRemote> {
+        Some(&self.remote)
     }
 }
 
 /// The repository the tag's releases live on, as `(owner, repo)`: the one
-/// the config's `release.github` names, else the `origin` remote's (a
-/// github.com remote, or, for releases on an Enterprise Server, a remote on
-/// any host). The tags are deleted on the remote naming that repository, so
-/// the release probed and removed is the one on the same repository.
+/// the config's `release.github` names (rendered), else the `origin`
+/// remote's (a github.com remote, or, for releases on an Enterprise Server,
+/// a remote on any host). The tags are deleted on the remote the same
+/// resolution names, so the release probed and removed is the one on the
+/// same repository.
 pub(super) fn release_repository<G: TagGh + ?Sized>(
     gh: &G,
     cwd: &Path,
 ) -> anyhow::Result<(String, String)> {
-    let (owner, name) = gh.release_github().unzip();
-    let slug = if gh.enterprise() {
-        anodizer_core::git::resolve_repo_slug_in(owner, name, cwd)?
-    } else {
-        anodizer_core::git::resolve_github_slug_in(owner, name, cwd)?
+    let slug = match gh.release_remote() {
+        Some(remote) => remote.github_slug_in(cwd, gh.enterprise())?,
+        None => ReleaseRemote::named("origin", None).github_slug_in(cwd, gh.enterprise())?,
     };
     Ok((slug.owner().to_string(), slug.name().to_string()))
 }

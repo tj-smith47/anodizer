@@ -146,16 +146,7 @@ pub fn render_root_section(
         .unwrap_or_default();
 
     let file_path = workspace_root.join("CHANGELOG.md");
-    let existing: Option<String> = if file_path.is_file() {
-        Some(std::fs::read_to_string(&file_path).with_context(|| {
-            format!(
-                "failed to read {}",
-                anodizer_core::path_util::display_path(&file_path)
-            )
-        })?)
-    } else {
-        None
-    };
+    let (existing, crlf) = split_existing(read_existing(&file_path)?);
 
     // Multi-track decision. `multitrack` is the caller's repo TOPOLOGY (the root
     // aggregates more than one independent crate track). The existing-subsection
@@ -189,7 +180,7 @@ pub fn render_root_section(
         };
         return Ok(Some(ChangelogUpdate {
             file_path,
-            rendered_text: merged,
+            rendered_text: restore_endings(merged, crlf),
             insertion_mode: InsertionMode::Replace,
         }));
     }

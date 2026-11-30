@@ -1490,21 +1490,61 @@ mod remote_listing {
     }
 
     /// `anodizer tag` facing a remote that does not answer asks again, then
-    /// stops before any write with an error that names the remote; a dry run
-    /// reads the clone's tags and warns once however often it is reported.
+    /// stops before any write with an error that names the remote and the
+    /// caller's way on; a remote that refuses for good (no repository at
+    /// the address) stops at the first answer; a dry run reads the clone's
+    /// tags and warns once however often it is reported.
     #[test]
     fn a_tag_run_stops_on_an_unlistable_remote_and_a_dry_run_warns_once() {
         let missing = tempfile::tempdir().unwrap();
         let gone = missing.path().join("gone.git");
-        let work = clone_with_origin(gone.to_str().unwrap());
+        let refused = clone_with_origin(gone.to_str().unwrap());
         let (log, capture) = StageLogger::with_capture("tag", Verbosity::Normal);
-        let err = RemoteTags::read_for_a_tag_run(work.path(), "origin", &log, false)
+        let started = std::time::Instant::now();
+        let err = RemoteTags::read_for_a_tag_run(refused.path(), "origin", &log, false, "REMEDY")
+            .expect_err("a refused listing stops a real tag run");
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("does not appear to be a git repository")
+                && text.contains(
+                    "; fix the access or the remote's URL, REMEDY, or preview with --dry-run"
+                ),
+            "{text}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "a refusal is not retried: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            !capture
+                .printed_messages(LogLevel::Warn)
+                .iter()
+                .any(|m| m.contains("attempt")),
+            "no retry line for a refusal"
+        );
+
+        let upstream = tempfile::tempdir().unwrap();
+        git(upstream.path(), &["init", "--bare", "-q"]);
+        let work = clone_with_origin(upstream.path().to_str().unwrap());
+        git(
+            work.path(),
+            &[
+                "config",
+                "remote.origin.uploadpack",
+                "/nonexistent/upload-pack",
+            ],
+        );
+        let (log, capture) = StageLogger::with_capture("tag", Verbosity::Normal);
+        let err = RemoteTags::read_for_a_tag_run(work.path(), "origin", &log, false, "REMEDY")
             .expect_err("an unlistable remote stops a real tag run");
         let text = format!("{err:#}");
         assert!(
             text.starts_with("could not list tags on remote 'origin' (")
                 && text.contains("nothing was written")
-                && text.contains("preview with --dry-run"),
+                && text.contains(
+                    "; run again once the remote answers, REMEDY, or preview with --dry-run"
+                ),
             "{text}"
         );
         assert!(
@@ -1521,7 +1561,7 @@ mod remote_listing {
 
         let dry = clone_with_origin(gone.to_str().unwrap());
         let (log, capture) = StageLogger::with_capture("tag", Verbosity::Normal);
-        let listed = RemoteTags::read_for_a_tag_run(dry.path(), "origin", &log, true)
+        let listed = RemoteTags::read_for_a_tag_run(dry.path(), "origin", &log, true, "REMEDY")
             .expect("a dry run reads the clone's tags");
         assert!(
             matches!(listed, RemoteTags::Unreadable { .. }),
@@ -1580,6 +1620,21 @@ mod remote_listing {
             batch_mode_ssh_command_from(work.path(), Some("C:\\OpenSSH\\ssh.EXE".into()), None)
                 .as_deref(),
             Some("C:\\OpenSSH\\ssh.EXE -o BatchMode=yes")
+        );
+        let quoted = "\"C:\\Program Files\\Git\\usr\\bin\\ssh.exe\" -p 2";
+        assert_eq!(
+            batch_mode_ssh_command_from(work.path(), Some(quoted.into()), None).as_deref(),
+            Some(format!("{quoted} -o BatchMode=yes").as_str()),
+            "a quoted path with a space is read to its closing quote"
+        );
+        assert_eq!(
+            batch_mode_ssh_command_from(
+                work.path(),
+                Some("'C:\\Program Files\\PuTTY\\plink.exe' -batch".into()),
+                None
+            ),
+            None,
+            "a quoted plink stays another variant"
         );
     }
 

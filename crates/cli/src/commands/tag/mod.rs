@@ -387,6 +387,12 @@ pub(crate) fn refuse_writes_over_edits<T>(
     let quiet = StageLogger::new("writeback plan", anodizer_core::log::Verbosity::Quiet);
     let (planned, edits, changes) = git::TreeGuard::plan_changes(root, || write(&quiet));
     let unpushed_at_head = family_ahead::take_unpushed_tag_at_head();
+    let local_only_at_head = family_ahead::take_local_only_at_head();
+    if changes {
+        for warning in &local_only_at_head {
+            log.warn(warning);
+        }
+    }
     if changes && let Some(refusal) = unpushed_at_head {
         stop_or_warn_dry_run(
             dry_run,

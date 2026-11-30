@@ -9528,6 +9528,25 @@ fn an_ssh_alias_names_the_release_remote_only_when_ssh_resolves_it_to_the_forge(
             "{label}: {calls:?}"
         );
     }
+    // An ssh whose `Match exec` never returns is ended at the limit and the
+    // alias names no release remote.
+    let tools = crate::test_helpers::fake_tool::FakeToolDir::new();
+    tools
+        .tool("ssh")
+        .stdout("hostname github.com\n")
+        .sleeps(5)
+        .install();
+    let _path = tools.activate();
+    let _short = crate::run::shorten_fixed_limits(std::time::Duration::from_millis(500));
+    let started = std::time::Instant::now();
+    let choice = super::release_remote_choice_in(dir, &config);
+    assert_eq!(choice.name, "origin", "an ssh past its limit");
+    assert!(choice.fallback_warning().is_some(), "an ssh past its limit");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "the ssh read was not ended at its limit: {:?}",
+        started.elapsed()
+    );
 }
 
 /// Every production function that lists a remote's tags to read a tag
@@ -9558,6 +9577,15 @@ fn every_remote_tag_listing_names_its_remote_through_the_release_remote_resolver
             }
             let name = body.lines().next().unwrap_or_default().trim().to_string();
             listers.push(name.clone());
+            // `check config` writes nothing, so a hung remote may hold it for
+            // the rehearsal limit only.
+            assert!(
+                !name.contains("fn families_ahead_warnings(")
+                    || (body.contains("RemoteTags::read_rehearsal(")
+                        && !body.contains("RemoteTags::read(")),
+                "{} `{name}` lists under the real-run limit",
+                path.display()
+            );
             assert!(
                 body.contains("release_remote_in(")
                     || body.contains("release_remote_choice_in(")
@@ -9571,5 +9599,11 @@ fn every_remote_tag_listing_names_its_remote_through_the_release_remote_resolver
     assert!(
         listers.len() >= 5,
         "the scan found the listings it holds: {listers:#?}"
+    );
+    assert!(
+        listers
+            .iter()
+            .any(|l| l.contains("fn families_ahead_warnings(")),
+        "the check config listing is among them: {listers:#?}"
     );
 }

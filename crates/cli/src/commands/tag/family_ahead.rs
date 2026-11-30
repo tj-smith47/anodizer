@@ -41,10 +41,16 @@ impl TagReads<'_> {
             git::family_tag_versions_in(self.root, self.remote, &template, None, siblings)?
                 .into_iter()
                 .partition(git::FamilyTag::counts);
+        let local_only = newest(local_only);
+        let local_only_at_head = match &local_only {
+            Some(t) => git::tag_position_in(self.root, &t.tag)? == git::TagPosition::AtHead,
+            None => false,
+        };
         Ok(FamilyNewest {
             template,
             counted: newest(counted),
-            local_only: newest(local_only),
+            local_only,
+            local_only_at_head,
         })
     }
 }
@@ -55,6 +61,7 @@ pub(crate) struct FamilyNewest {
     template: String,
     pub(crate) counted: Option<git::FamilyTag>,
     local_only: Option<git::FamilyTag>,
+    local_only_at_head: bool,
 }
 
 impl FamilyNewest {
@@ -69,6 +76,40 @@ impl FamilyNewest {
             self.template, tag.tag, tag.tag
         ))
     }
+
+    /// Whether the tag [`Self::local_only_warning`] names is `version`'s own
+    /// tag at HEAD: a run that makes no bump commit reuses it, so its warning
+    /// waits for the writeback plan ([`take_local_only_at_head`]).
+    fn warning_waits_for_the_plan(&self, version: &git::SemVer) -> bool {
+        self.local_only_at_head
+            && self
+                .local_only
+                .as_ref()
+                .is_some_and(|t| t.version == *version)
+    }
+
+    fn warn_or_defer(&self, version: &git::SemVer, log: &StageLogger) {
+        let Some(warning) = self.local_only_warning(version) else {
+            return;
+        };
+        if self.warning_waits_for_the_plan(version) {
+            LOCAL_ONLY_AT_HEAD.with(|h| h.borrow_mut().push(warning));
+        } else {
+            log.warn(&warning);
+        }
+    }
+}
+
+thread_local! {
+    static LOCAL_ONLY_AT_HEAD: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The local-only warnings [`lockstep_tags_to_cut`] held back for a tag of
+/// the planned version at HEAD. [`super::refuse_writes_over_edits`] prints
+/// them when the plan makes a bump commit, which collides with that tag; a
+/// run that tags HEAD itself reuses the tag and drops them.
+pub(crate) fn take_local_only_at_head() -> Vec<String> {
+    LOCAL_ONLY_AT_HEAD.with(|h| std::mem::take(&mut *h.borrow_mut()))
 }
 
 /// Stop before any write when a tag the run would cut is already in this
@@ -185,6 +226,7 @@ pub(crate) fn lockstep_tags_to_cut(
         new_tag.to_string(),
         (!old_tag.is_empty()).then(|| old_tag.to_string()),
     )];
+    LOCAL_ONLY_AT_HEAD.with(|h| h.borrow_mut().clear());
     let planned = git::parse_semver(new_version)?;
     let families: Vec<String> = std::iter::once(base.tag_prefix.clone())
         .chain(sibling_prefixes.iter().cloned())
@@ -194,9 +236,7 @@ pub(crate) fn lockstep_tags_to_cut(
             &base.tag_prefix,
             &other_templates(&families, &base.tag_prefix),
         )?;
-        if let Some(warning) = own.local_only_warning(&planned) {
-            log.warn(&warning);
-        }
+        own.warn_or_defer(&planned, log);
     }
     for prefix in sibling_prefixes {
         let family_cfg = ResolvedConfig {
@@ -215,9 +255,7 @@ pub(crate) fn lockstep_tags_to_cut(
                 ))
                 .into());
             }
-            if let Some(warning) = newest.local_only_warning(&planned) {
-                log.warn(&warning);
-            }
+            newest.warn_or_defer(&planned, log);
         }
         tags.push((
             format!("{prefix}{new_version}"),
@@ -330,7 +368,7 @@ pub(crate) fn families_ahead_warnings(config: &Config, root: &Path) -> Vec<Strin
             RepoShape::Single | RepoShape::FlatAggregate(_) => (Vec::new(), VersionFlag::Unset),
         };
     let choice = git::release_remote_choice_in(root, config);
-    let remote = git::RemoteTags::read(root, &choice.name);
+    let remote = git::RemoteTags::read_rehearsal(root, &choice.name);
     let mut warnings: Vec<String> = choice
         .fallback_warning()
         .into_iter()

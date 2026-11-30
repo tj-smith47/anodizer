@@ -65,7 +65,7 @@ pub fn refresh_crate_unreleased(
     }
 
     let file_path = crate_path.join("CHANGELOG.md");
-    let existing = read_existing(&file_path)?;
+    let (existing, crlf) = split_existing(read_existing(&file_path)?);
     // Per-crate file: a synthesized H1 is crate-named (`# Changelog — <crate>`),
     // matching the per-crate promote path.
     let merged = replace_unreleased_body(existing.as_deref(), &crate_h1(crate_name), &body);
@@ -76,7 +76,7 @@ pub fn refresh_crate_unreleased(
 
     Ok(Some(ChangelogUpdate {
         file_path,
-        rendered_text: merged,
+        rendered_text: restore_endings(merged, crlf),
         insertion_mode: InsertionMode::Replace,
     }))
 }
@@ -157,10 +157,10 @@ pub fn refresh_root_unreleased(
     }
 
     let file_path = workspace_root.join("CHANGELOG.md");
-    let existing = match existing_override {
+    let (existing, crlf) = split_existing(match existing_override {
         Some(text) => Some(text.to_string()),
         None => read_existing(&file_path)?,
-    };
+    });
 
     // Topology drives the decision; the existing-subsection fallback only rescues
     // the `--crate`-filtered single-target case where the count can't say "multi".
@@ -183,9 +183,20 @@ pub fn refresh_root_unreleased(
 
     Ok(Some(ChangelogUpdate {
         file_path,
-        rendered_text: merged,
+        rendered_text: restore_endings(merged, crlf),
         insertion_mode: InsertionMode::Replace,
     }))
+}
+
+/// An existing file's text in its LF form, and whether it used CRLF endings.
+pub(crate) fn split_existing(existing: Option<String>) -> (Option<String>, bool) {
+    match existing {
+        Some(text) => {
+            let (text, crlf) = lf_endings(text);
+            (Some(text), crlf)
+        }
+        None => (None, false),
+    }
 }
 
 /// Read `file_path` to a string, returning `Ok(None)` when it does not exist.

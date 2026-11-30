@@ -1249,6 +1249,10 @@ fn a_rerun_of_the_changelog_writeback_changes_nothing_in_every_config_mode() {
                 stderr.contains("points at HEAD; reusing it"),
                 "[{mode}] {flags:?}:\n{stderr}"
             );
+            assert!(
+                !stderr.contains("in this clone only"),
+                "[{mode}] {flags:?} warned about the tag it reuses:\n{stderr}"
+            );
         }
         assert!(
             git(origin.path(), &["tag"]).lines().any(|t| t == tag),
@@ -1266,5 +1270,133 @@ fn a_rerun_of_the_changelog_writeback_changes_nothing_in_every_config_mode() {
             recut.values().any(|b| b.contains("recut entry")),
             "[{mode}] the re-cut section lacks the new entry: {recut:?}"
         );
+    }
+}
+
+/// Whether `mode` keeps one root changelog shared by tag families, whose
+/// released sections are named by the full tag.
+fn multitrack(mode: &str) -> bool {
+    matches!(mode, "per-crate" | "workspaces")
+}
+
+/// A repository in `mode` holding `changelog` as its root `CHANGELOG.md`
+/// and one `fix:` commit to release, `app` cut by `tag --no-push
+/// --changelog` once; returns it with the commit count after that run.
+fn cut_over_changelog(mode: &str, changelog: &str) -> (TempDir, String) {
+    let tmp = repo(mode, "0.1.0", true, "changelog: {}\n");
+    let dir = tmp.path();
+    std::fs::write(dir.join("CHANGELOG.md"), changelog).unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "docs: start the changelog"]);
+    sync_single(dir, mode);
+    commit(dir, mode, "fix: first entry");
+    run(dir, &tag_app(mode, &["--no-push", "--changelog"]));
+    let commits = git(dir, &["rev-list", "--count", "HEAD"]);
+    (tmp, commits)
+}
+
+/// Re-runs of `tag --no-push --changelog` (the tag kept at HEAD, then
+/// deleted) leave every changelog as `first` and make no second bump commit.
+fn assert_reruns_converge(dir: &Path, mode: &str, commits: &str, first: &BTreeMap<String, String>) {
+    let tag = format!(
+        "{}0.1.1",
+        crates_of(mode).iter().find(|(n, _)| *n == "app").unwrap().1
+    );
+    for delete in [false, true] {
+        if delete {
+            git(dir, &["tag", "-d", &tag]);
+        }
+        let (stdout, stderr) = text(&run(dir, &tag_app(mode, &["--no-push", "--changelog"])));
+        assert_eq!(
+            git(dir, &["rev-list", "--count", "HEAD"]),
+            commits,
+            "[{mode}] a re-run (tag deleted: {delete}) made a second bump commit:\n{stdout}\n{stderr}"
+        );
+        assert_eq!(
+            &changelogs(dir),
+            first,
+            "[{mode}] a re-run (tag deleted: {delete}) changed a changelog"
+        );
+    }
+}
+
+/// A curated `## [Unreleased]` note survives the cut and its re-runs, in an
+/// LF and a CRLF file: the re-render keeps every line it did not write, keeps
+/// the file's line ending, and a re-run that changes nothing commits nothing.
+#[test]
+fn a_curated_unreleased_note_survives_the_cut_and_every_rerun_in_every_config_mode() {
+    for mode in MODES {
+        for crlf in [false, true] {
+            let note = "- Hand-written note about the fix.";
+            let mut changelog = if multitrack(mode) {
+                format!("# Changelog\n\n## [Unreleased]\n\n### app\n\n{note}\n")
+            } else {
+                format!("# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n{note}\n")
+            };
+            if crlf {
+                changelog = changelog.replace('\n', "\r\n");
+            }
+            let (tmp, commits) = cut_over_changelog(mode, &changelog);
+            let dir = tmp.path();
+            let first = changelogs(dir);
+            let root = &first["CHANGELOG.md"];
+            assert!(
+                root.contains(note),
+                "[{mode}] crlf {crlf}: the note was dropped:\n{root}"
+            );
+            assert!(
+                root.lines()
+                    .any(|l| l.trim_end().starts_with("## [0.1.1] - ")
+                        || l.trim_end().starts_with("## [app-v0.1.1] - ")),
+                "[{mode}] crlf {crlf}: no released section:\n{root}"
+            );
+            if crlf {
+                assert!(
+                    !root.replace("\r\n", "").contains('\n'),
+                    "[{mode}] a CRLF changelog was written with a bare LF: {root:?}"
+                );
+            } else {
+                assert_one_section_per_version(mode, &first);
+            }
+            assert_reruns_converge(dir, mode, &commits, &first);
+        }
+    }
+}
+
+/// A same-version section written by hand before the cut keeps its text and
+/// gains only the entries it does not list, its date set to the cut's; the
+/// re-runs change nothing.
+#[test]
+fn a_hand_written_same_version_section_keeps_its_text_in_every_config_mode() {
+    for mode in MODES {
+        let name = if multitrack(mode) {
+            "app-v0.1.1"
+        } else {
+            "0.1.1"
+        };
+        let changelog =
+            format!("# Changelog\n\n## [{name}] - 2001-01-01\n\nHand-written release notes.\n");
+        let (tmp, commits) = cut_over_changelog(mode, &changelog);
+        let dir = tmp.path();
+        let first = changelogs(dir);
+        let root = &first["CHANGELOG.md"];
+        assert!(
+            root.contains("Hand-written release notes.\n"),
+            "[{mode}] the notes were dropped:\n{root}"
+        );
+        assert!(
+            root.contains("first entry"),
+            "[{mode}] the generated entry was not added:\n{root}"
+        );
+        assert_eq!(
+            root.matches(&format!("## [{name}]")).count(),
+            1,
+            "[{mode}]:\n{root}"
+        );
+        assert!(
+            !root.contains("2001-01-01"),
+            "[{mode}] the date was not refreshed:\n{root}"
+        );
+        assert_reruns_converge(dir, mode, &commits, &first);
     }
 }

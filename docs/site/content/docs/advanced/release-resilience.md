@@ -135,6 +135,7 @@ every process it started and fails with an error naming the call.
 | `GIT_CLONE_TIMEOUT` | 5m | the `git clone` of a publisher's index repository (a tap, AUR, winget-pkgs, krew-index) |
 | `GIT_FETCH_UPSTREAM_TIMEOUT` | 5m | the `git fetch upstream` that syncs a fork |
 | `SSH_PROBE_TIMEOUT` | 25s | the `ssh -T` probe of a publisher's SSH key |
+| `SSH_CONFIG_READ_TIMEOUT` | 5s | the `ssh -G` read that resolves an ssh config `Host` alias in a remote URL; past it the alias names no release remote and `origin` stands in with its warning |
 | `CARGO_UPDATE_TIMEOUT` | 10m | `cargo update --workspace` after a version bump |
 | `CARGO_METADATA_TIMEOUT` | 2m | `cargo metadata --no-deps --offline`, the read of the Cargo workspace a crate belongs to |
 | `CARGO_PACKAGE_TIMEOUT` | 10m | `cargo package` in `check determinism` and the cargo reconcile |
@@ -1421,6 +1422,11 @@ since only that index's maintainers change a merged manifest. On a tap,
 bucket or nix repository of your own a merged pull request does not count:
 the file may have been edited or reverted since, so a re-run with no open
 pull request submits again.
+
+The search reads 100 pull requests a page, up to the 1000 results GitHub's
+search returns (10 pages); a query matching more stops with an error. A
+search GitHub refuses (422), for example a `repo:` the token cannot see,
+reports the publisher as unknown and quotes GitHub's own message.
 
 ## CLI command summary
 

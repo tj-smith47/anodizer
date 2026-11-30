@@ -46,21 +46,45 @@ pub(crate) fn is_section_heading(line: &str) -> bool {
     line.starts_with("## ")
 }
 
-/// Whether `line` is a `## [<version>]` heading for the exact `version`
-/// (allowing an optional ` - <date>` suffix and trailing whitespace). Used to
-/// detect a same-version section already present so a second roll is a no-op.
+/// Whether `line` is the heading of the `version` section: `## [<version>]`,
+/// or unbracketed `## <version>` / `## v<version>`, each with an optional
+/// ` - <date>` suffix and trailing whitespace. The version must match whole,
+/// so `0.1.1` is not `0.1.10` and `core-v0.1.1` is not `v0.1.1`.
 pub(crate) fn is_version_heading(line: &str, version: &str) -> bool {
     let Some(rest) = line.trim_end().strip_prefix("##") else {
         return false;
     };
     let rest = rest.trim_start();
-    let Some(rest) = rest.strip_prefix('[') else {
-        return false;
-    };
-    let Some(close) = rest.find(']') else {
-        return false;
-    };
-    &rest[..close] == version
+    if let Some(rest) = rest.strip_prefix('[') {
+        let Some(close) = rest.find(']') else {
+            return false;
+        };
+        return &rest[..close] == version;
+    }
+    let token = rest.split_whitespace().next().unwrap_or("");
+    let after = rest[token.len()..].trim_start();
+    (token == version || token.strip_prefix('v') == Some(version))
+        && (after.is_empty() || after.starts_with("- "))
+}
+
+/// Split `text` into its LF form and whether the file used CRLF endings, so
+/// the line-based transforms run on one ending and the result is written
+/// back with the file's own.
+pub(crate) fn lf_endings(text: String) -> (String, bool) {
+    if text.contains("\r\n") {
+        (text.replace("\r\n", "\n"), true)
+    } else {
+        (text, false)
+    }
+}
+
+/// Put back the CRLF endings [`lf_endings`] took off.
+pub(crate) fn restore_endings(text: String, crlf: bool) -> String {
+    if crlf {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    }
 }
 
 /// Merge a freshly-rendered release into the crate's `CHANGELOG.md`.
@@ -83,38 +107,62 @@ pub(crate) fn merge_into_changelog(args: MergeArgs<'_>) -> Result<String> {
     if !file_path.is_file() {
         return Ok(format!("{}{}", header, new_section));
     }
-    let existing = std::fs::read_to_string(file_path).with_context(|| {
+    let (existing, crlf) = lf_endings(std::fs::read_to_string(file_path).with_context(|| {
         format!(
             "failed to read {}",
             anodizer_core::path_util::display_path(file_path)
         )
-    })?;
+    })?);
 
-    if existing.lines().any(is_unreleased_heading) {
-        return roll_keep_a_changelog(KacRollArgs {
+    let merged = if existing.lines().any(is_unreleased_heading) {
+        roll_keep_a_changelog(KacRollArgs {
             existing: &existing,
             generated_body,
             from_tag,
             to_version,
             workspace_root,
-        });
-    }
-
-    let body = new_section.split_once('\n').map_or("", |(_, body)| body);
-    if let Some(replaced) = replace_version_section(&existing, to_version, body) {
-        return Ok(replaced);
-    }
-    splice_after_h1(&existing, new_section, &header)
+        })?
+    } else {
+        let body = new_section.split_once('\n').map_or("", |(_, body)| body);
+        match replace_version_section(&existing, to_version, body, OtherText::AddMissing)? {
+            Some(replaced) => replaced,
+            None => splice_after_h1(&existing, new_section, &header)?,
+        }
+    };
+    Ok(restore_endings(merged, crlf))
 }
 
-/// Replace the body of the `## [<version>]` section `existing` already holds
-/// with `body`, keeping its heading line (with the release date it was first
-/// written on) and the blank or `---` lines that close it. A re-render for a
-/// released version refreshes its entries in place, and one with the same
-/// entries changes no byte. `None` when the file has no such section.
-pub(crate) fn replace_version_section(existing: &str, version: &str, body: &str) -> Option<String> {
+/// What a re-render does with a same-version section whose body holds text
+/// the generator did not write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OtherText {
+    /// Keep the body as it is: the section was promoted from a curated
+    /// `[Unreleased]` block, whose text stands in for the generated entries.
+    Keep,
+    /// Keep the body and add each generated entry it does not list yet.
+    AddMissing,
+}
+
+/// Re-render the `version` section `existing` already holds; `None` when it
+/// has none.
+///
+/// A body made only of lines the generator writes now (every non-blank line
+/// is one of `generated`'s) is replaced with `generated`. A body holding any
+/// other text is never dropped: under [`OtherText::Keep`] it stays as it is,
+/// under [`OtherText::AddMissing`] each generated entry it does not list is
+/// added, under its group heading. The heading keeps its form; its
+/// ` - YYYY-MM-DD` date becomes today's only when the body changes, and a
+/// render that changes nothing returns `existing` byte for byte.
+pub(crate) fn replace_version_section(
+    existing: &str,
+    version: &str,
+    generated: &str,
+    other: OtherText,
+) -> Result<Option<String>> {
     let lines: Vec<&str> = existing.lines().collect();
-    let start = lines.iter().position(|l| is_version_heading(l, version))?;
+    let Some(start) = lines.iter().position(|l| is_version_heading(l, version)) else {
+        return Ok(None);
+    };
     let mut end = lines[start + 1..]
         .iter()
         .position(|l| is_section_heading(l) || is_link_definition(l))
@@ -122,20 +170,117 @@ pub(crate) fn replace_version_section(existing: &str, version: &str, body: &str)
     while end > start + 1 && matches!(lines[end - 1].trim(), "" | "---") {
         end -= 1;
     }
-    let body: Vec<&str> = body.lines().collect();
-    let first = body.iter().position(|l| !l.trim().is_empty());
-    let last = body.iter().rposition(|l| !l.trim().is_empty());
-    let mut out: Vec<&str> = lines[..=start].to_vec();
-    out.push("");
-    if let (Some(first), Some(last)) = (first, last) {
-        out.extend(&body[first..=last]);
+    let old = trim_blank_edges(&lines[start + 1..end]);
+    let generated_lines: Vec<&str> = generated.lines().collect();
+    let generated_lines = trim_blank_edges(&generated_lines);
+    let produced: std::collections::HashSet<&str> =
+        generated_lines.iter().map(|l| l.trim()).collect();
+    let only_generated = old
+        .iter()
+        .all(|l| l.trim().is_empty() || produced.contains(l.trim()));
+    let body: Vec<String> = if only_generated {
+        generated_lines.iter().map(|l| l.to_string()).collect()
+    } else if other == OtherText::Keep {
+        return Ok(Some(existing.to_string()));
+    } else {
+        add_missing_entries(old, generated_lines)
+    };
+    if body.iter().map(String::as_str).eq(old.iter().copied()) {
+        return Ok(Some(existing.to_string()));
     }
-    out.extend(&lines[end..]);
+    let mut out: Vec<String> = lines[..start].iter().map(|l| l.to_string()).collect();
+    out.push(with_todays_date(lines[start])?);
+    out.push(String::new());
+    out.extend(body);
+    out.extend(lines[end..].iter().map(|l| l.to_string()));
     let mut result = out.join("\n");
     if existing.ends_with('\n') {
         result.push('\n');
     }
-    Some(result)
+    Ok(Some(result))
+}
+
+fn trim_blank_edges<'a, 'b>(lines: &'b [&'a str]) -> &'b [&'a str] {
+    let first = lines.iter().position(|l| !l.trim().is_empty());
+    let last = lines.iter().rposition(|l| !l.trim().is_empty());
+    match (first, last) {
+        (Some(first), Some(last)) => &lines[first..=last],
+        _ => &[],
+    }
+}
+
+/// `body` with each entry of `generated` it does not list added: under the
+/// entry's group heading when the body has it (after that group's last
+/// line), else at the end with the heading written once before it.
+fn add_missing_entries(body: &[&str], generated: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = body.iter().map(|l| l.to_string()).collect();
+    let listed: std::collections::HashSet<String> =
+        body.iter().map(|l| l.trim().to_string()).collect();
+    let mut heading: Option<&str> = None;
+    let mut appended_headless = false;
+    for line in generated {
+        let t = line.trim();
+        if t.starts_with('#') {
+            heading = Some(line);
+            continue;
+        }
+        if t.is_empty() || t == "---" || listed.contains(t) {
+            continue;
+        }
+        let at = heading.and_then(|h| out.iter().position(|l| l.trim() == h.trim()));
+        match (heading, at) {
+            (_, Some(h)) => {
+                let mut end = out[h + 1..]
+                    .iter()
+                    .position(|l| {
+                        let t = l.trim();
+                        t.starts_with('#') || t == "---"
+                    })
+                    .map_or(out.len(), |i| h + 1 + i);
+                while end > h + 1 && out[end - 1].trim().is_empty() {
+                    end -= 1;
+                }
+                if end == h + 1 {
+                    out.insert(end, String::new());
+                    end += 1;
+                }
+                out.insert(end, line.to_string());
+            }
+            (Some(h), None) => {
+                out.push(String::new());
+                out.push(h.to_string());
+                out.push(String::new());
+                out.push(line.to_string());
+            }
+            (None, None) => {
+                if !appended_headless && !out.is_empty() {
+                    out.push(String::new());
+                }
+                appended_headless = true;
+                out.push(line.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// `heading` with a trailing ` - YYYY-MM-DD` set to today's date; a heading
+/// without one is returned as written.
+fn with_todays_date(heading: &str) -> Result<String> {
+    let trimmed = heading.trim_end();
+    if let Some((head, date)) = trimmed.rsplit_once(" - ")
+        && date.len() == 10
+        && date.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+    {
+        return Ok(format!("{head} - {}", today_yyyy_mm_dd()?));
+    }
+    Ok(heading.to_string())
 }
 
 /// A Markdown link reference definition (`[label]: url`), the compare-link
@@ -240,7 +385,7 @@ pub(crate) fn roll_keep_a_changelog(args: KacRollArgs<'_>) -> Result<String> {
             return Ok(existing.to_string());
         }
         return Ok(
-            replace_version_section(existing, to_version, generated_body)
+            replace_version_section(existing, to_version, generated_body, OtherText::Keep)?
                 .unwrap_or_else(|| existing.to_string()),
         );
     }

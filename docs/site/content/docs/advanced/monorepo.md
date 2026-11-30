@@ -97,6 +97,10 @@ pushed, so it does not count and does not refuse the bump; `anodizer tag`,
 tag family 'tools-v{{ Version }}' holds tools-v0.2.0 in this clone only, not on the remote; the remote's tags decide the shared version, so it is not counted; if it was withdrawn on the remote, delete it here with git tag -d tools-v0.2.0
 ```
 
+A tag of the planned version itself at HEAD is the tag the run would cut, so
+a run that makes no bump commit reuses it without the warning; a run that
+makes a bump commit still names it.
+
 The release remote is the remote whose URL names the repository the release
 publishes to (the `github`, `gitlab` or `gitea` block of `release:`), as
 written or as git's `url.<base>.insteadOf` expands it, with `origin` first
@@ -142,11 +146,19 @@ When the remote cannot be listed, a real `anodizer tag` or `anodizer bump`
 retries the listing three more times, 4, 8 and 16 seconds apart, each retry
 limited to 30 seconds, and then stops before it writes anything, with exit
 1. Off a terminal that takes at most 5 minutes for the first listing plus
-28 seconds of waits and 3 × 30 seconds, about 7 minutes:
+28 seconds of waits and 3 × 30 seconds, about 7 minutes. A remote that
+refuses for good (access refused, or no repository at the address) is not
+asked again: the run stops at its first answer. The error names the way on
+without the remote: `tag` takes another remote with `--push-remote`, and
+`bump` reads no remote when it is given the level or the version:
 
 ```text
-could not list tags on remote 'origin' (…); nothing was written, since a tag only the remote holds would not be counted and a tag deleted there would be; run again once the remote answers, or preview with --dry-run
+could not list tags on remote 'origin' (…); nothing was written, since a tag only the remote holds would not be counted and a tag deleted there would be; fix the access or the remote's URL, name a remote that answers with --push-remote <name>, or preview with --dry-run
+could not list tags on remote 'origin' (…); nothing was written, since a tag only the remote holds would not be counted and a tag deleted there would be; fix the access or the remote's URL, name the level or the version (anodizer bump patch, anodizer bump 1.2.3), which reads no remote, or preview with --dry-run
 ```
+
+A remote that does not answer ends the line with `run again once the
+remote answers` in place of `fix the access or the remote's URL`.
 
 `tag --dry-run`, `bump --dry-run`, preflight and every release run read the clone's
 own tags instead and say so once. A release run with `--snapshot`,

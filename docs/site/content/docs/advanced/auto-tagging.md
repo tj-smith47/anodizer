@@ -214,6 +214,26 @@ new_tag=v0.2.1   # CHANGELOG.md unchanged
 old_tag=v0.2.0
 ```
 
+#### A re-run over a section that already exists
+
+When the changelog already holds a section for the version being cut (a
+re-run after a failed push, a tag deleted and cut again, a hand-written
+section, or curated `[Unreleased]` notes rolled into the version), the run
+renders into that section instead of adding a second one:
+
+- a section holding only lines anodizer generated is replaced with the new
+  entries;
+- a section holding any other text keeps every line; a plain changelog
+  gains only the entries it does not list yet, and a keep-a-changelog file
+  (curated notes) is left as it is;
+- the heading's date is set to today only when the body changes;
+- a re-run that changes nothing writes nothing and makes no second bump
+  commit.
+
+The heading is found as `## [0.2.0]`, `## [v0.2.0]`, `## 0.2.0` or
+`## v0.2.0`, with or without ` - date`. A file with CRLF line endings keeps
+them.
+
 To preview or refresh `CHANGELOG.md` outside of tagging, use the standalone
 [`anodizer changelog`](@/docs/more/changelog.md) command (`anodizer changelog`
 to preview, `--write` to apply).

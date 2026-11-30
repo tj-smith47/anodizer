@@ -72,8 +72,8 @@ pub use mailmap::canonical_author_email_in;
 // host-preserving web-base resolver (changelog compare footers) and has no
 // owner/name duplication to funnel.
 pub use remote::{
-    ReleaseRemote, detect_origin_remote_host_in, detect_remote_web_base_in, has_remote_in,
-    parse_remote_web_base, release_remote_choice_in, release_remote_in, remote_host,
+    ReleaseRemote, ReleaseRepository, detect_origin_remote_host_in, detect_remote_web_base_in,
+    has_remote_in, parse_remote_web_base, release_remote_choice_in, release_remote_in, remote_host,
     remote_identity, remote_names_in,
 };
 pub use semver::{
