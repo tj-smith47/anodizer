@@ -186,8 +186,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # Job-level belt against a wedged harness; baseline is ~12 min.
-    timeout-minutes: 30
+    # Job-level belt against a wedged harness. Windows builds without sccache
+    # (about 11 min) and runs the binary tests several times slower than
+    # Linux, so its leg takes longer than 30 min.
+    timeout-minutes: 60
     env:
       # The release-binary bootstrap runs Linux-only, wherever a consumer of the
       # artifact runs — the `release` job's `--publish-only` step (consumed via

@@ -3,3 +3,10 @@
 # test (config_shape_matrix_renders_all_formats on Windows) with margin.
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 3 }
+
+# Windows starts a process several times slower than Linux, and the hosted
+# runner's slowest healthy test (every_yaml_block_in_the_docs_loads_as_a_config)
+# took 135s there, so the kill comes at 300s.
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+slow-timeout = { period = "60s", terminate-after = 5 }
