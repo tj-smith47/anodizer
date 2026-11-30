@@ -22,6 +22,9 @@
 #                                  removed, that matches $mention
 #   N <line> <text>                a word whose name before `=` an expansion
 #                                  or a brace decides
+#   \u0001                         the end of one tree's records, so one run
+#                                  can read many trees in a row (`jq -j` over
+#                                  a stream of trees)
 #
 # A word is rendered as bash expands it: a literal with its backslash escapes
 # removed (outside quotes `\x` is `x`, inside double quotes only `\"`, `\\`,
@@ -36,11 +39,14 @@
 # `$BASH`) when it can become several words (an unquoted expansion, "$@",
 # "${a[@]}") or is followed by `clippy` or by another word that is not plain.
 
+# A literal with no backslash is returned as it is: jq compiles the regex on
+# every gsub call, and most literals hold none.
 def unescape($dq):
+  if contains("\\") | not then . else
   gsub("\\\\(?<c>[\\s\\S])";
     if .c == "\n" then ""
     elif ($dq | not) or (.c | IN("\"", "\\", "$", "`")) then .c
-    else "\\" + .c end);
+    else "\\" + .c end) end;
 
 def part($dq):
   if .Type == "Lit" then (.Value // "") | unescape($dq)
@@ -100,7 +106,12 @@ def bash_param: (.Parts | length) == 1 and (.Parts[0]
     or (.Type == "DblQuoted" and ((.Parts // []) | length) == 1 and .Parts[0].Type == "ParamExp"
       and .Parts[0].Param.Value == "BASH" and (.Parts[0].Exp == null) and (.Parts[0].Index == null)));
 
-def base: sub("^.*[/\\\\]"; "") | ascii_downcase | sub("\\.exe$"; "");
+# Each regex is tried only on a word holding the text it removes, since jq
+# compiles it on every call and most words hold neither.
+def base:
+  (if contains("/") or contains("\\") then sub("^.*[/\\\\]"; "") else . end)
+  | ascii_downcase
+  | if contains(".exe") then sub("\\.exe$"; "") else . end;
 
 def script_option: test("^(-[A-Za-z]*[cC][A-Za-z]*|--command|/[cC])$");
 
@@ -157,12 +168,21 @@ def mention_words:
       else (.Value | word) end),
   (.Redirs[]? | .Word | select(. != null) | word);
 
+# Every name $mention matches holds one of these words, read case-folded. jq
+# compiles a regex on every call, so the long $mention runs only on a word
+# holding one of them, or a non-ASCII character, which ascii_downcase leaves
+# as it is and the regex's case-insensitive match may fold.
+def may_mention:
+  ascii_downcase as $d
+  | ($d | contains("rust")) or ($d | contains("cargo")) or ($d | contains("clippy"))
+    or ($d | contains("path")) or any(explode[]; . > 127);
+
 def mentions($l; $mention):
   mention_words
   | . as $raw
-  | (gsub("[\u001d{},]"; "")) as $text
-  | (if ($text | test($mention; "i")) then "W", ($l | tostring), $text else empty end),
-    (($raw | capture("^(?<n>[^=]*)=") | .n) as $name
+  | (if contains("\u001d") or contains("{") or contains("}") or contains(",") then gsub("[\u001d{},]"; "") else . end) as $text
+  | (if ($text | may_mention) and ($text | test($mention; "i")) then "W", ($l | tostring), $text else empty end),
+    (($raw | select(contains("=")) | capture("^(?<n>[^=]*)=") | .n) as $name
       | select(($name | test("[\u001d{]")) and ($name | gsub("[\u001d{},$]"; "") | test("^[A-Za-z_][A-Za-z0-9_]*$")))
       | "N", ($l | tostring), ($raw | gsub("\u001d"; "")));
 
@@ -211,5 +231,6 @@ def stmt($mention):
       mentions($l; $mention)
     ) end;
 
-.. | objects | select(has("Cmd") and (.Cmd.Type == "CallExpr" or .Cmd.Type == "DeclClause")) | stmt($mention)
-| ., "\u0000"
+(.. | objects | select(has("Cmd") and (.Cmd.Type == "CallExpr" or .Cmd.Type == "DeclClause")) | stmt($mention)
+| ., "\u0000"),
+"\u0001\u0000"

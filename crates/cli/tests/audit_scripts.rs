@@ -4264,6 +4264,224 @@ fn lockstep_root() -> TempDir {
     dir
 }
 
+/// The most audit runs one lockstep test makes. One run takes about 2.5 s on
+/// an idle 12-core host and several times that on a loaded 4-core CI runner,
+/// whose nextest stops a test at 180 s, so a table of cases is cut into parts
+/// of at most this many runs, each part a test of its own.
+const LOCKSTEP_RUNS_PER_TEST: usize = 4;
+
+/// How a lockstep case changes the copied file.
+enum Change {
+    /// The file as copied.
+    Unchanged,
+    /// `from` replaced by `to`.
+    Replace {
+        from: String,
+        to: String,
+        occurs: Occurs,
+    },
+    /// The whole file, created with its directory when absent.
+    Write(String),
+}
+
+/// Which occurrences of `from` a [`Change::Replace`] replaces.
+enum Occurs {
+    /// The first; the file must hold at least one.
+    First,
+    /// Every one; the file must hold at least one.
+    All,
+    /// Every one; the file must hold exactly this many.
+    Exactly(usize),
+}
+
+/// One run of the lockstep audit on a fresh [`lockstep_root`] with one file
+/// changed: its exit code, the texts its output holds and the texts it must
+/// not hold.
+struct LockstepCase {
+    rel: String,
+    change: Change,
+    code: i32,
+    present: Vec<String>,
+    absent: Vec<String>,
+}
+
+impl LockstepCase {
+    fn unchanged(rel: &str, code: i32) -> Self {
+        Self::new(rel, Change::Unchanged, code)
+    }
+
+    fn replace(rel: &str, from: &str, to: &str, code: i32) -> Self {
+        Self::replace_occurs(rel, from, to, Occurs::First, code)
+    }
+
+    fn replace_occurs(rel: &str, from: &str, to: &str, occurs: Occurs, code: i32) -> Self {
+        let change = Change::Replace {
+            from: from.to_string(),
+            to: to.to_string(),
+            occurs,
+        };
+        Self::new(rel, change, code)
+    }
+
+    fn write(rel: &str, text: &str, code: i32) -> Self {
+        Self::new(rel, Change::Write(text.to_string()), code)
+    }
+
+    fn new(rel: &str, change: Change, code: i32) -> Self {
+        Self {
+            rel: rel.to_string(),
+            change,
+            code,
+            present: Vec::new(),
+            absent: Vec::new(),
+        }
+    }
+
+    fn with(mut self, texts: &[&str]) -> Self {
+        self.present.extend(texts.iter().map(|t| t.to_string()));
+        self
+    }
+
+    fn without(mut self, texts: &[&str]) -> Self {
+        self.absent.extend(texts.iter().map(|t| t.to_string()));
+        self
+    }
+
+    /// Writes the change into `root`; a file that no longer holds the text a
+    /// replacement expects fails the test.
+    fn apply(&self, root: &Path) {
+        let path = root.join(&self.rel);
+        match &self.change {
+            Change::Unchanged => {}
+            Change::Write(text) => {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, text).unwrap();
+            }
+            Change::Replace { from, to, occurs } => {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let found = text.matches(from.as_str()).count();
+                let rel = &self.rel;
+                let changed = match occurs {
+                    Occurs::First => {
+                        assert!(found > 0, "{rel} no longer holds {from:?}");
+                        text.replacen(from.as_str(), to, 1)
+                    }
+                    Occurs::All => {
+                        assert!(found > 0, "{rel} no longer holds {from:?}");
+                        text.replace(from.as_str(), to)
+                    }
+                    Occurs::Exactly(n) => {
+                        assert_eq!(found, *n, "{rel} no longer holds {from:?} {n} times");
+                        text.replace(from.as_str(), to)
+                    }
+                };
+                std::fs::write(&path, changed).unwrap();
+            }
+        }
+    }
+
+    fn describe(&self) -> String {
+        match &self.change {
+            Change::Unchanged => format!("{} unchanged", self.rel),
+            Change::Replace { from, to, .. } => format!("{} {from:?} -> {to:?}", self.rel),
+            Change::Write(text) => format!("{} written as {text:?}", self.rel),
+        }
+    }
+}
+
+/// Runs every `parts`-th case of `cases` from `part`, each on a root of its
+/// own, and reports every case that misses together.
+fn run_lockstep_part(cases: &[LockstepCase], part: usize, parts: usize) {
+    if !lockstep_tools_available() {
+        return;
+    }
+    let mut misses = Vec::new();
+    for case in cases.iter().skip(part).step_by(parts) {
+        let root = lockstep_root();
+        case.apply(root.path());
+        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+        let missing: Vec<&String> = case
+            .present
+            .iter()
+            .filter(|text| !output.contains(text.as_str()))
+            .collect();
+        let unwanted: Vec<&String> = case
+            .absent
+            .iter()
+            .filter(|text| output.contains(text.as_str()))
+            .collect();
+        if code != case.code || !missing.is_empty() || !unwanted.is_empty() {
+            misses.push(format!(
+                "{}: exit {code}, wanted {}; missing {missing:?}; present though unwanted {unwanted:?}:\n{output}",
+                case.describe(),
+                case.code
+            ));
+        }
+    }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+/// A module of tests named `$module`, one per `$part`, which together run
+/// every case `$cases` returns, each case in exactly one of them, and the
+/// module's `PARTS`, which
+/// `every_lockstep_case_table_is_cut_into_parts_of_at_most_four_runs` holds.
+macro_rules! lockstep_parts {
+    ($module:ident, $cases:ident, [$($part:ident),+ $(,)?]) => {
+        mod $module {
+            pub(super) const PARTS: usize = [$(stringify!($part)),+].len();
+            lockstep_parts!(@part $cases, 0usize, $($part),+);
+        }
+    };
+    (@part $cases:ident, $index:expr, $part:ident $(, $rest:ident)*) => {
+        #[test]
+        fn $part() {
+            super::run_lockstep_part(&super::$cases(), $index, PARTS);
+        }
+        lockstep_parts!(@part $cases, $index + 1, $($rest),*);
+    };
+    (@part $cases:ident, $index:expr $(,)?) => {};
+}
+
+/// Each lockstep case table fits its parts: a case added past
+/// [`LOCKSTEP_RUNS_PER_TEST`] runs a part asks for another part in its
+/// `lockstep_parts!` list, so no test runs the audit more often than fits.
+#[test]
+fn every_lockstep_case_table_is_cut_into_parts_of_at_most_four_runs() {
+    for (name, cases, parts) in [
+        (
+            "clippy_host_os_cases",
+            clippy_host_os_cases(),
+            lockstep_audit_holds_clippy_on_every_host_os_cases::PARTS,
+        ),
+        (
+            "sccache_guard_cases",
+            sccache_guard_cases(),
+            lockstep_audit_reads_the_sccache_guard_as_a_conjunction_cases::PARTS,
+        ),
+        (
+            "lint_flag_cases",
+            lint_flag_cases(),
+            lockstep_audit_fails_lint_flags_set_outside_the_repository_configs_cases::PARTS,
+        ),
+        (
+            "mutex_cases",
+            mutex_cases(),
+            lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group_cases::PARTS,
+        ),
+    ] {
+        assert!(
+            cases.len() <= parts * LOCKSTEP_RUNS_PER_TEST,
+            "{name} holds {} cases in {parts} parts, more than {LOCKSTEP_RUNS_PER_TEST} runs a part; add parts to its lockstep_parts! list",
+            cases.len()
+        );
+        assert!(
+            cases.len() >= parts,
+            "{name} holds {} cases in {parts} parts, so a part runs nothing; remove parts from its lockstep_parts! list",
+            cases.len()
+        );
+    }
+}
+
 /// A publish-oidc.yml job that declares no `timeout-minutes` runs under
 /// GitHub's 360-minute default, which no waiter covers; the audit names the
 /// job and does not read the missing value as 0.
@@ -4303,11 +4521,8 @@ fn lockstep_audit_fails_a_publish_oidc_job_without_a_timeout() {
 /// component on that leg is gone, or a clippy step or job sets
 /// continue-on-error. A component list naming clippy on every leg, or an
 /// expression whose condition is the macOS leg, passes.
-#[test]
-fn lockstep_audit_holds_clippy_on_every_host_os() {
-    if !lockstep_tools_available() {
-        return;
-    }
+fn clippy_host_os_cases() -> Vec<LockstepCase> {
+    let mut cases = Vec::new();
     let ci = ".github/workflows/ci.yml";
     let component = "          components: ${{ matrix.os == 'macos-latest' && 'clippy' || '' }}\n";
     for to in [
@@ -4322,16 +4537,7 @@ fn lockstep_audit_holds_clippy_on_every_host_os() {
         "          components: ${{ (matrix.os == 'macos-latest' && 'clippy') || '' }}\n",
         "          components: ${{ ((matrix.os == 'macos-latest') && 'clippy' || '') }}\n",
     ] {
-        let root = lockstep_root();
-        let path = root.path().join(ci);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            text.contains(component),
-            "{ci} no longer holds {component:?}"
-        );
-        std::fs::write(&path, text.replacen(component, to, 1)).unwrap();
-        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-        assert_eq!(code, 0, "{to:?}:\n{output}");
+        cases.push(LockstepCase::replace(ci, component, to, 0));
     }
     // The macOS clippy step's if: is read as a parsed condition: the
     // expression wrapper, spacing, case and grouping parentheses pass.
@@ -4341,13 +4547,7 @@ fn lockstep_audit_holds_clippy_on_every_host_os() {
         "        if: ${{runner.os=='MACOS'}}\n        run: task clippy\n",
         "        if: (runner.os == 'macOS')\n        run: task clippy\n",
     ] {
-        let root = lockstep_root();
-        let path = root.path().join(ci);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains(macos_if), "{ci} no longer holds {macos_if:?}");
-        std::fs::write(&path, text.replacen(macos_if, to, 1)).unwrap();
-        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-        assert_eq!(code, 0, "{to:?}:\n{output}");
+        cases.push(LockstepCase::replace(ci, macos_if, to, 0));
     }
     for (from, to, finding) in [
         (
@@ -4441,16 +4641,18 @@ fn lockstep_audit_holds_clippy_on_every_host_os() {
             "job clippy sets continue-on-error",
         ),
     ] {
-        let root = lockstep_root();
-        let path = root.path().join(ci);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains(from), "{ci} no longer holds {from:?}");
-        std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
-        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-        assert_eq!(code, 1, "{from:?}:\n{output}");
-        assert!(output.contains(finding), "{from:?}:\n{output}");
+        cases.push(LockstepCase::replace(ci, from, to, 1).with(&[finding]));
     }
+    cases
 }
+
+lockstep_parts!(
+    lockstep_audit_holds_clippy_on_every_host_os_cases,
+    clippy_host_os_cases,
+    [
+        part_1, part_2, part_3, part_4, part_5, part_6, part_7, part_8
+    ]
+);
 
 /// setup-rust starts sccache and names it as the rustc wrapper under one
 /// `if:`, read as a parsed condition: its top-level `&&` must hold both
@@ -4458,24 +4660,13 @@ fn lockstep_audit_holds_clippy_on_every_host_os() {
 /// sccache on the Windows leg (os error 206) and in every job that did not ask
 /// for it, the coverage job included, so it fails, as do a missing term and a
 /// negation. Both steps are edited alike, so only the condition differs.
-#[test]
-fn lockstep_audit_reads_the_sccache_guard_as_a_conjunction() {
-    if !lockstep_tools_available() {
-        return;
-    }
+fn sccache_guard_cases() -> Vec<LockstepCase> {
+    let mut cases = Vec::new();
     let setup_rust = ".github/actions/setup-rust/action.yml";
+    // The guard sits on both sccache steps.
     let guard = "      if: ${{ inputs.sccache == 'true' && runner.os != 'Windows' }}\n";
-    let run = |to: &str| {
-        let root = lockstep_root();
-        let path = root.path().join(setup_rust);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            text.matches(guard).count(),
-            2,
-            "{setup_rust} no longer holds {guard:?} on both sccache steps"
-        );
-        std::fs::write(&path, text.replace(guard, to)).unwrap();
-        run_audit("audit-workflow-lockstep.sh", root.path())
+    let run = |to: &str, code: i32| {
+        LockstepCase::replace_occurs(setup_rust, guard, to, Occurs::Exactly(2), code)
     };
     for to in [
         "      if: ${{inputs.sccache=='true'&&runner.os!='Windows'}}\n",
@@ -4485,8 +4676,7 @@ fn lockstep_audit_reads_the_sccache_guard_as_a_conjunction() {
         "      if: ${{ ((inputs.sccache == 'true' && runner.os != 'Windows')) }}\n",
         "      if: ${{ inputs.sccache == 'true' && runner.os != 'Windows' && inputs.cache == 'true' }}\n",
     ] {
-        let (code, output) = run(to);
-        assert_eq!(code, 0, "{to:?}:\n{output}");
+        cases.push(run(to, 0));
     }
     let finding =
         "whose top-level && holds inputs.sccache == 'true' and runner.os != 'Windows', with no ||";
@@ -4502,23 +4692,25 @@ fn lockstep_audit_reads_the_sccache_guard_as_a_conjunction() {
         "      if: ${{ (inputs.sccache == 'true' && runner.os != 'Windows' }}\n",
         "      if: ${{ inputs.sccache == 'true' && runner.os != 'Windows) }}\n",
     ] {
-        let (code, output) = run(to);
-        assert_eq!(code, 1, "{to:?}:\n{output}");
-        assert!(output.contains(finding), "{to:?}:\n{output}");
+        cases.push(run(to, 1).with(&[finding]));
     }
+    cases
 }
+
+lockstep_parts!(
+    lockstep_audit_reads_the_sccache_guard_as_a_conjunction_cases,
+    sccache_guard_cases,
+    [part_1, part_2, part_3, part_4]
+);
 
 /// RUSTFLAGS and its kin, CLIPPY_CONF_DIR, CLIPPY_ARGS, CARGO_HOME and a
 /// cargo config written outside the checkout take over the repository's cargo
 /// and clippy configs, and a clippy command's own flags can lower the spawn
 /// lint. The audit fails each spelling in a workflow, an action and the
 /// Taskfile, the names case-folded and the commands read through shfmt's
-/// syntax tree, and passes the commands and mentions that set nothing.
-#[test]
-fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
-    if !lockstep_tools_available() {
-        return;
-    }
+/// syntax tree, and passes the commands and mentions that set nothing. An
+/// action yq cannot parse exits 2, never a pass.
+fn lint_flag_cases() -> Vec<LockstepCase> {
     let ci = ".github/workflows/ci.yml";
     let tasks = "Taskfile.yml";
     let action = ".github/actions/probe/action.yml";
@@ -4534,12 +4726,6 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
         format!(
             "name: probe\ndescription: probe\nruns:\n  using: composite\n  steps:\n    - shell: bash\n{body}"
         )
-    };
-    let edit = |root: &Path, rel: &str, from: &str, to: &str| {
-        let path = root.join(rel);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains(from), "{rel} no longer holds {from:?}");
-        std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
     };
     let passing: &[(&str, &str, &str)] = &[
         (
@@ -5424,41 +5610,82 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             finding.to_string(),
         ));
     }
-    // Each case runs the audit on a root of its own, four at a time, and
-    // every case that misses is reported together.
-    let misses: Vec<String> = std::thread::scope(|scope| {
-        let workers: Vec<_> = cases
-            .chunks(cases.len().div_ceil(4))
-            .map(|chunk| {
-                scope.spawn(move || {
-                    let mut misses = Vec::new();
-                    for (rel, from, to, wanted, finding) in chunk {
-                        let root = lockstep_root();
-                        if from.is_empty() {
-                            let path = root.path().join(rel);
-                            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                            std::fs::write(&path, to).unwrap();
-                        } else {
-                            edit(root.path(), rel, from, to);
-                        }
-                        let (code, output) =
-                            run_audit("audit-workflow-lockstep.sh", root.path());
-                        if code != *wanted || !output.contains(finding.as_str()) {
-                            misses.push(format!(
-                                "{rel} {to:?}: exit {code}, wanted {wanted} and {finding:?}:\n{output}"
-                            ));
-                        }
-                    }
-                    misses
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().unwrap())
-            .collect()
-    });
-    assert!(misses.is_empty(), "{}", misses.join("\n"));
+    // A composite action is read like a workflow, and one yq cannot parse
+    // must not read as a pass.
+    for (body, code, finding) in [
+        (
+            "      run: cargo clippy --workspace\n",
+            1,
+            "runs.steps.0.run runs `cargo clippy --workspace` without -D warnings",
+        ),
+        (
+            "      run: task clippy\n      env:\n        CLIPPY_CONF_DIR: /x\n",
+            1,
+            "sets runs.steps.0.env.CLIPPY_CONF_DIR",
+        ),
+        ("      run: cargo clippy -- -D warnings\n", 0, ""),
+    ] {
+        cases.push((
+            action.to_string(),
+            String::new(),
+            composite(body),
+            code,
+            finding.to_string(),
+        ));
+    }
+    cases.push((
+        action.to_string(),
+        String::new(),
+        "x: [\n".to_string(),
+        2,
+        String::new(),
+    ));
+    cases
+        .into_iter()
+        .map(|(rel, from, to, code, finding)| {
+            let case = if from.is_empty() {
+                LockstepCase::write(&rel, &to, code)
+            } else {
+                LockstepCase::replace(&rel, &from, &to, code)
+            };
+            if finding.is_empty() {
+                case
+            } else {
+                case.with(&[&finding])
+            }
+        })
+        .collect()
+}
+
+lockstep_parts!(
+    lockstep_audit_fails_lint_flags_set_outside_the_repository_configs_cases,
+    lint_flag_cases,
+    [
+        part_01, part_02, part_03, part_04, part_05, part_06, part_07, part_08, part_09, part_10,
+        part_11, part_12, part_13, part_14, part_15, part_16, part_17, part_18, part_19, part_20,
+        part_21, part_22, part_23, part_24, part_25, part_26, part_27, part_28, part_29, part_30,
+        part_31, part_32, part_33, part_34, part_35, part_36, part_37, part_38, part_39, part_40,
+        part_41, part_42, part_43, part_44, part_45, part_46, part_47, part_48, part_49, part_50,
+    ]
+);
+
+/// A finding names the file and the line the name or the command sits on,
+/// and a Taskfile `includes:` file is read like the root's.
+#[test]
+fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
+    if !lockstep_tools_available() {
+        return;
+    }
+    let ci = ".github/workflows/ci.yml";
+    let tasks = "Taskfile.yml";
+    let task_env = "env:\n  ANODIZER_COLOR:";
+    let clippy_cmd = "      - cargo clippy --all-targets -- -D warnings\n";
+    let edit = |root: &Path, rel: &str, from: &str, to: &str| {
+        let path = root.join(rel);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from), "{rel} no longer holds {from:?}");
+        std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
+    };
     // A Taskfile `includes:` file is read like the root's.
     let root = lockstep_root();
     edit(
@@ -5515,36 +5742,6 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
     ] {
         assert!(output.contains(&finding), "{finding}\n{output}");
     }
-    for (body, finding) in [
-        (
-            "      run: cargo clippy --workspace\n",
-            "runs.steps.0.run runs `cargo clippy --workspace` without -D warnings",
-        ),
-        (
-            "      run: task clippy\n      env:\n        CLIPPY_CONF_DIR: /x\n",
-            "sets runs.steps.0.env.CLIPPY_CONF_DIR",
-        ),
-    ] {
-        let root = lockstep_root();
-        let path = root.path().join(action);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, composite(body)).unwrap();
-        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-        assert_eq!(code, 1, "{body:?}:\n{output}");
-        assert!(output.contains(finding), "{body:?}:\n{output}");
-    }
-    let root = lockstep_root();
-    let path = root.path().join(action);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, composite("      run: cargo clippy -- -D warnings\n")).unwrap();
-    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-    assert_eq!(code, 0, "{output}");
-    std::fs::write(&path, "x: [\n").unwrap();
-    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-    assert_eq!(
-        code, 2,
-        "an action yq cannot parse must not read as a pass:\n{output}"
-    );
 }
 
 /// The lint-flags check reads every clippy command through jq and shfmt, so
@@ -5657,35 +5854,25 @@ fn lockstep_audit_exits_2_when_the_shfmt_on_path_is_not_the_pinned_release() {
 /// commit goes to a group of its own: inside the shared one it waits as the
 /// pending run, a nightly cancels it, and the cancelled run turns the README
 /// Release badge red. The audit holds both halves.
-#[test]
-fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
-    if !lockstep_tools_available() {
-        return;
-    }
-    let root = lockstep_root();
-    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-    assert_eq!(code, 0, "the unaltered copy must pass:\n{output}");
+fn mutex_cases() -> Vec<LockstepCase> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let nightly = ".github/workflows/nightly.yml";
+    let release = ".github/workflows/release.yml";
+    let displaced = "bump-commit displacement";
+    let drift = "mutex drift";
+    // The unaltered copy passes.
+    let mut cases = vec![LockstepCase::unchanged(release, 0)];
 
-    let nightly = root.path().join(".github/workflows/nightly.yml");
-    let original_nightly = std::fs::read_to_string(&nightly).unwrap();
     let shared = "group: release-${{ github.repository }}";
-    assert!(
-        original_nightly.contains(shared),
-        "nightly.yml no longer spells {shared}"
+    let nightly_group =
+        |to: &str, code: i32| LockstepCase::replace_occurs(nightly, shared, to, Occurs::All, code);
+    cases.push(
+        nightly_group("group: nightly-${{ github.repository }}", 1)
+            .with(&[drift])
+            .without(&[displaced]),
     );
-    std::fs::write(
-        &nightly,
-        original_nightly.replace(shared, "group: nightly-${{ github.repository }}"),
-    )
-    .unwrap();
-    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-    assert_eq!(code, 1, "{output}");
-    assert!(output.contains("mutex drift"), "{output}");
-    assert!(!output.contains("bump-commit displacement"), "{output}");
-    std::fs::write(&nightly, &original_nightly).unwrap();
 
-    let release = root.path().join(".github/workflows/release.yml");
-    let text = std::fs::read_to_string(&release).unwrap();
+    let text = std::fs::read_to_string(repo.join(release)).unwrap();
     let start = text
         .find("  group: >-\n")
         .expect("release.yml folded group");
@@ -5693,26 +5880,20 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         + text[start..]
             .find("  cancel-in-progress:")
             .expect("cancel-in-progress after the group");
+    // A release group without the bump-commit branch.
     let reverted = format!("{}  {shared}\n{}", &text[..start], &text[end..]);
-    std::fs::write(&release, reverted).unwrap();
-    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-    assert_eq!(code, 1, "{output}");
-    assert!(
-        output.contains("bump-commit displacement"),
-        "a release group without the bump-commit branch must be reported:\n{output}"
+    cases.push(
+        LockstepCase::write(release, &reverted, 1)
+            .with(&[displaced])
+            .without(&[drift]),
     );
-    assert!(!output.contains("mutex drift"), "{output}");
 
-    let bump = "${{ startsWith(";
-    assert!(text.contains(bump), "release.yml no longer spells {bump}");
-    std::fs::write(&release, text.replacen(bump, "${{ !startsWith(", 1)).unwrap();
-    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-    assert_eq!(code, 1, "{output}");
-    assert!(
-        output.contains("bump-commit displacement"),
-        "an inverted bump-commit condition must be reported:\n{output}"
+    // An inverted bump-commit condition.
+    cases.push(
+        LockstepCase::replace(release, "${{ startsWith(", "${{ !startsWith(", 1)
+            .with(&[displaced])
+            .without(&[drift]),
     );
-    assert!(!output.contains("mutex drift"), "{output}");
 
     // A line break after each comma and spaces inside the parentheses: a
     // literal block keeps the newlines in the rendered group.
@@ -5721,46 +5902,18 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         &text[..start],
         &text[end..]
     );
-    std::fs::write(&release, reflowed).unwrap();
-    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-    assert_eq!(code, 0, "a reflowed release group must pass:\n{output}");
-    std::fs::write(&release, &text).unwrap();
+    cases.push(LockstepCase::write(release, &reflowed, 0));
 
-    std::fs::write(
-        &nightly,
-        original_nightly.replace(
-            shared,
-            "group: ${{ format('release-{0}', github.repository) }}",
-        ),
-    )
-    .unwrap();
-    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-    assert_eq!(
-        code, 0,
-        "a nightly group spelled with format renders the same name:\n{output}"
-    );
-
-    std::fs::write(
-        &nightly,
-        original_nightly.replace(shared, "group: Release-${{ github.repository }}"),
-    )
-    .unwrap();
-    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-    assert_eq!(
-        code, 0,
-        "a nightly group differing only in case is the same group:\n{output}"
-    );
-
-    std::fs::write(
-        &nightly,
-        original_nightly.replace(shared, "group: release-${{ GitHub.Repository }}"),
-    )
-    .unwrap();
-    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-    assert_eq!(
-        code, 0,
-        "context names are looked up in any case:\n{output}"
-    );
+    // A nightly group spelled with format renders the same name, one
+    // differing only in case is the same group, and context names are
+    // looked up in any case.
+    for to in [
+        "group: ${{ format('release-{0}', github.repository) }}",
+        "group: Release-${{ github.repository }}",
+        "group: release-${{ GitHub.Repository }}",
+    ] {
+        cases.push(nightly_group(to, 0));
+    }
 
     // Text before the expression, or a condition in front of the fallback
     // arm, takes a nightly out of the release's group.
@@ -5775,37 +5928,23 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
             true,
         ),
     ] {
-        std::fs::write(
-            &nightly,
-            original_nightly.replace(shared, &format!("group: {group}")),
-        )
-        .unwrap();
-        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-        assert_eq!(code, 1, "nightly group {group}:\n{output}");
-        assert!(output.contains("mutex drift"), "{group}:\n{output}");
-        assert_eq!(
-            output.contains("cannot read"),
-            unreadable,
-            "{group}:\n{output}"
-        );
-        assert!(
-            !output.contains("bump-commit displacement"),
-            "{group}:\n{output}"
-        );
+        let case = nightly_group(&format!("group: {group}"), 1)
+            .with(&[drift])
+            .without(&[displaced]);
+        cases.push(if unreadable {
+            case.with(&["cannot read"])
+        } else {
+            case.without(&["cannot read"])
+        });
     }
-    std::fs::write(&nightly, &original_nightly).unwrap();
 
-    let with_release_group = |group: &str| {
-        std::fs::write(
-            &release,
-            format!(
-                "{}  group: >-\n    {group}\n{}",
-                &text[..start],
-                &text[end..]
-            ),
-        )
-        .unwrap();
-        run_audit("audit-workflow-lockstep.sh", root.path())
+    let with_release_group = |group: &str, code: i32| {
+        let changed = format!(
+            "{}  group: >-\n    {group}\n{}",
+            &text[..start],
+            &text[end..]
+        );
+        LockstepCase::write(release, &changed, code)
     };
     let condition =
         "startsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump')";
@@ -5840,8 +5979,7 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
             bump_arm.replace("release-bump-{0}", "release-bump-{0}$")
         ),
     ] {
-        let (code, output) = with_release_group(&group);
-        assert_eq!(code, 0, "release group {group} must pass:\n{output}");
+        cases.push(with_release_group(&group, 0));
     }
 
     // Parentheses that put the fallback inside the bump arm, or that do not
@@ -5858,13 +5996,11 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         // bump-arm shape as the first case.
         format!("${{{{ ({condition}) && ({arms}) }}}}"),
     ] {
-        let (code, output) = with_release_group(&group);
-        assert_eq!(code, 1, "{group}:\n{output}");
-        assert!(
-            output.contains("bump-commit displacement"),
-            "{group}:\n{output}"
+        cases.push(
+            with_release_group(&group, 1)
+                .with(&[displaced])
+                .without(&[drift]),
         );
-        assert!(!output.contains("mutex drift"), "{group}:\n{output}");
     }
 
     // A bump literal holding `$`, `}}`, `{{` or a doubled quote (GitHub's
@@ -5872,7 +6008,7 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
     // or one quote, leaves the fallback readable. The bump check reads a
     // literal with no `{` before `{0}`, so `{{0}}` is reported as a
     // displacement; the others are the bump-commit shape.
-    for (literal, displaced) in [
+    for (literal, is_displaced) in [
         ("release-bump-${0}", false),
         ("release-}}-{0}", false),
         ("release-{{0}}-{0}", true),
@@ -5883,49 +6019,62 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
             "${{{{ {condition} && {} || {fallback} }}}}",
             bump_arm.replace("release-bump-{0}", literal)
         );
-        let (code, output) = with_release_group(&group);
-        assert!(!output.contains("mutex drift"), "{group}:\n{output}");
-        assert_eq!(
-            output.contains("bump-commit displacement"),
-            displaced,
-            "{group}:\n{output}"
-        );
-        assert_eq!(code, i32::from(displaced), "{group}:\n{output}");
+        let case = with_release_group(&group, i32::from(is_displaced)).without(&[drift]);
+        cases.push(if is_displaced {
+            case.with(&[displaced])
+        } else {
+            case.without(&[displaced])
+        });
     }
 
     // A doubled quote in the fallback literal is one quote in the name it
     // renders, compared with nightly's.
-    let (code, output) = with_release_group(&format!(
-        "${{{{ {condition} && {bump_arm} || {} }}}}",
-        fallback.replace("release-{0}", "release-{0}''x")
-    ));
-    assert_eq!(code, 1, "{output}");
-    assert!(output.contains("[release-<repo>'x]"), "{output}");
-    assert!(!output.contains("bump-commit displacement"), "{output}");
+    cases.push(
+        with_release_group(
+            &format!(
+                "${{{{ {condition} && {bump_arm} || {} }}}}",
+                fallback.replace("release-{0}", "release-{0}''x")
+            ),
+            1,
+        )
+        .with(&["[release-<repo>'x]"])
+        .without(&[displaced]),
+    );
 
     // A second expression in front is part of the shared name, which the
     // audit cannot read; the condition does not run across it.
-    let (code, output) = with_release_group(&format!(
-        "${{{{ inputs.a }}}}-${{{{ {condition} && {arms} }}}}"
-    ));
-    assert_eq!(code, 1, "{output}");
-    assert!(output.contains("mutex drift: cannot read"), "{output}");
-    assert!(!output.contains("bump-commit displacement"), "{output}");
+    cases.push(
+        with_release_group(
+            &format!("${{{{ inputs.a }}}}-${{{{ {condition} && {arms} }}}}"),
+            1,
+        )
+        .with(&["mutex drift: cannot read"])
+        .without(&[displaced]),
+    );
 
     // Text before the expression changes the shared name; the run on the
     // bump commit still gets a group of its own.
-    let (code, output) = with_release_group(&format!("x-${{{{ {condition} && {arms} }}}}"));
-    assert_eq!(code, 1, "{output}");
-    assert!(output.contains("mutex drift"), "{output}");
-    assert!(output.contains("[x-release-<repo>]"), "{output}");
-    assert!(!output.contains("bump-commit displacement"), "{output}");
+    cases.push(
+        with_release_group(&format!("x-${{{{ {condition} && {arms} }}}}"), 1)
+            .with(&[drift, "[x-release-<repo>]"])
+            .without(&[displaced]),
+    );
 
-    let (code, output) = with_release_group("${{ inputs.group }}");
-    assert_eq!(code, 1, "{output}");
-    assert!(output.contains("mutex drift: cannot read"), "{output}");
-    assert!(!output.contains("bump-commit displacement"), "{output}");
-    std::fs::write(&release, &text).unwrap();
+    cases.push(
+        with_release_group("${{ inputs.group }}", 1)
+            .with(&["mutex drift: cannot read"])
+            .without(&[displaced]),
+    );
+    cases
 }
+
+lockstep_parts!(
+    lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group_cases,
+    mutex_cases,
+    [
+        part_1, part_2, part_3, part_4, part_5, part_6, part_7, part_8, part_9
+    ]
+);
 
 /// `.gitignore` ignores `.claude/scripts/*` and re-includes scripts one by
 /// one, so a script the Taskfile runs is absent from a fresh clone until
@@ -6572,9 +6721,11 @@ fn the_test_os_gate_reports_an_unreachable_configured_host_as_not_run() {
     }
     let stubs = tmp.path().join("stubs");
     std::fs::create_dir_all(&stubs).unwrap();
-    for tool in ["ssh", "scp"] {
+    // The gate waits 3 s between its three connect attempts to a host, so a
+    // `sleep` that returns at once keeps the four runs from waiting 24 s.
+    for (tool, code) in [("ssh", 255), ("scp", 255), ("sleep", 0)] {
         let stub = stubs.join(tool);
-        std::fs::write(&stub, "#!/bin/sh\nexit 255\n").unwrap();
+        std::fs::write(&stub, format!("#!/bin/sh\nexit {code}\n")).unwrap();
         std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
     }

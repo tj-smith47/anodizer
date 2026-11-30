@@ -983,23 +983,79 @@ runner_marked() {
     [[ "$row" =~ [[:space:]]#[[:space:]]runner-ok:[[:space:]]*[^[:space:]] || "$above" =~ ^[[:space:]]*#[[:space:]]runner-ok:[[:space:]]*[^[:space:]] ]]
 }
 
+# The scripts lint_flag_script reads next, parsed ahead and read by one jq
+# run: starting jq and compiling clippy-commands.jq costs more than reading
+# one tree, and a run of the audit reads well over a hundred scripts.
+# clippy-commands.jq ends the records of each tree with TREE_END, a kind no
+# record has. A script lint_flag_script finds here is not parsed again.
+TREE_END=$'\001'
+declare -A lint_parsed=()
+lint_records=() lint_record_start=() lint_record_count=() lint_parse_errors=()
+lint_prefetch() {
+    local text tree batch="" i p n start
+    local -a parsed=() out=()
+    for text in "$@"; do
+        [[ -n "${lint_parsed["t:$text"]-}" ]] && continue
+        i=${#lint_record_start[@]}
+        lint_parsed["t:$text"]=$i
+        lint_record_start[i]=0
+        lint_record_count[i]=0
+        if tree=$(shfmt -ln bash --to-json <<<"$text" 2>&1); then
+            batch+="$tree"$'\n'
+            parsed+=("$i")
+        else
+            lint_parse_errors[i]="$tree"
+        fi
+    done
+    (( ${#parsed[@]} > 0 )) || return 0
+    mapfile -d '' -t out < <(jqr -j --arg mention "$WORD_MENTION" -f "$CLIPPY_JQ" <<<"$batch")
+    p=0
+    n=${#out[@]}
+    for i in "${parsed[@]}"; do
+        start=${#lint_records[@]}
+        while (( p < n )) && [[ "${out[p]}" != "$TREE_END" ]]; do
+            lint_records+=("${out[p]}" "${out[p + 1]}" "${out[p + 2]}")
+            p=$((p + 3))
+        done
+        p=$((p + 1))
+        lint_record_start[i]=$start
+        lint_record_count[i]=$((${#lint_records[@]} - start))
+    done
+}
+
 # Every cargo invocation in one script, read from shfmt's syntax tree, so
 # quoting, backslash escapes, a backslash-newline and a run inside
 # `sh -c '…'`, `bash -lc "…"`, `eval`, `env -S`, watch, hyperfine, a
 # here-string or a heredoc are read as the shell reads them, and every word
 # that names a variable, a config or a wrapper.
 lint_flag_script() {
-    local f="$1" where="$2" base="$3" depth="$4" step="$5" text="$6" tree kind at payload start name
-    local -a words shown
+    local f="$1" where="$2" base="$3" depth="$4" step="$5" text="$6" tree kind at payload start name idx r=0 n
+    local -a words shown records
     if (( depth == 1 )); then
         mapfile -t lint_lines <<<"$text"
         lint_base="$base"
     fi
-    if ! tree=$(shfmt -ln bash --to-json <<<"$text" 2>&1); then
-        fail "lint flags: ${f}:${base} ${where} holds a script shfmt cannot parse (${tree//$'\n'/ }), so a clippy run in it cannot be read. Write it as a plain shell command."
-        return 0
+    idx="${lint_parsed["t:$text"]-}"
+    if [[ -n "$idx" ]]; then
+        if [[ -n "${lint_parse_errors[idx]+set}" ]]; then
+            tree="${lint_parse_errors[idx]}"
+            fail "lint flags: ${f}:${base} ${where} holds a script shfmt cannot parse (${tree//$'\n'/ }), so a clippy run in it cannot be read. Write it as a plain shell command."
+            return 0
+        fi
+        records=("${lint_records[@]:${lint_record_start[idx]}:${lint_record_count[idx]}}")
+    else
+        if ! tree=$(shfmt -ln bash --to-json <<<"$text" 2>&1); then
+            fail "lint flags: ${f}:${base} ${where} holds a script shfmt cannot parse (${tree//$'\n'/ }), so a clippy run in it cannot be read. Write it as a plain shell command."
+            return 0
+        fi
+        mapfile -d '' -t records < <(jqr -j --arg mention "$WORD_MENTION" -f "$CLIPPY_JQ" <<<"$tree")
     fi
-    while IFS= read -r -d '' kind && IFS= read -r -d '' at && IFS= read -r -d '' payload; do
+    n=${#records[@]}
+    for ((r = 0; r + 2 < n; r += 3)); do
+        kind="${records[r]}"
+        [[ "$kind" == "$TREE_END" ]] && break
+        at="${records[r + 1]}"
+        payload="${records[r + 2]}"
         at=$((base + at - 1))
         case "$kind" in
             C | X)
@@ -1043,7 +1099,7 @@ lint_flag_script() {
                     lint_flag_script "$f" "$where" "$at" $((depth + 1)) "$step" "$payload"
                 fi ;;
         esac
-    done < <(jqr -j --arg mention "$WORD_MENTION" -f "$CLIPPY_JQ" <<<"$tree")
+    done
     if (( depth == 1 )); then
         if (( lint_ran_clippy == 1 )) && [[ -n "$lint_path_sets" ]]; then
             while IFS= read -r row; do
@@ -1150,17 +1206,33 @@ for f in "${LINT_FLAG_FILES[@]}"; do
         [[ -n "$at" ]] || continue
         fail "lint flags: ${f}:${line} ${at} starts sccache outside setup-rust, whose sccache input starts it and names it as the rustc wrapper together. Use setup-rust's sccache input."
     done < <(yqr -r '.. | select(tag == "!!map" and has("uses") and (.uses | tag) == "!!str") | select(.uses | test("(?i)^mozilla-actions/sccache-action")) | (path | join(".")) + "\t" + (line | tostring)' "$f" | { [[ "$f" == "$SETUP_RUST" ]] && cat >/dev/null || cat; })
-    while IFS= read -r -d '' at && IFS= read -r -d '' line && IFS= read -r -d '' style && IFS= read -r -d '' step && IFS= read -r -d '' shell && IFS= read -r -d '' text; do
+    # Every string of the file is read first, so its scripts are parsed in
+    # one batch before any is checked.
+    mapfile -d '' -t strings < <(yqr -o json -I0 '[.. | select(tag == "!!str") | {"p": (path | join(".")), "l": line, "s": style, "n": ((parent | select(tag == "!!map") | .name | select(tag == "!!str")) // ""), "h": ((parent | select(tag == "!!map") | .shell | select(tag == "!!str")) // ""), "v": .}]' "$f" | jqr -j '.[] | .p, "\u0000", (.l | tostring), "\u0000", .s, "\u0000", .n, "\u0000", .h, "\u0000", .v, "\u0000"')
+    scripts=()
+    for ((s = 0; s + 5 < ${#strings[@]}; s += 6)); do
+        at="${strings[s]}"
+        [[ "$at" =~ $SCRIPT_PATH ]] || continue
+        shell="${strings[s + 4]}"
+        script="$(without_expressions "${strings[s + 5]}")"
+        # pwsh and cmd take a backslash as a path separator, where bash
+        # reads an escape.
+        [[ "${shell,,}" =~ ^(pwsh|powershell|cmd)([[:space:]]|$) ]] && script="${script//\\//}"
+        scripts[s / 6]="$script"
+    done
+    (( ${#scripts[@]} == 0 )) || lint_prefetch "${scripts[@]}"
+    for ((s = 0; s + 5 < ${#strings[@]}; s += 6)); do
+        at="${strings[s]}"
+        line="${strings[s + 1]}"
+        style="${strings[s + 2]}"
+        step="${strings[s + 3]}"
+        text="${strings[s + 5]}"
         # A block scalar's text starts on the line after its indicator.
         [[ "$style" == literal || "$style" == folded ]] && line=$((line + 1))
         lint_flag_mentions "$f" "$at" "$line" "$step" "$text"
         [[ "$at" =~ $SCRIPT_PATH ]] || continue
-        script="$(without_expressions "$text")"
-        # pwsh and cmd take a backslash as a path separator, where bash
-        # reads an escape.
-        [[ "${shell,,}" =~ ^(pwsh|powershell|cmd)([[:space:]]|$) ]] && script="${script//\\//}"
-        lint_flag_script "$f" "$at" "$line" 1 "$step" "$script"
-    done < <(yqr -o json -I0 '[.. | select(tag == "!!str") | {"p": (path | join(".")), "l": line, "s": style, "n": ((parent | select(tag == "!!map") | .name | select(tag == "!!str")) // ""), "h": ((parent | select(tag == "!!map") | .shell | select(tag == "!!str")) // ""), "v": .}]' "$f" | jqr -j '.[] | .p, "\u0000", (.l | tostring), "\u0000", .s, "\u0000", .n, "\u0000", .h, "\u0000", .v, "\u0000"')
+        lint_flag_script "$f" "$at" "$line" 1 "$step" "${scripts[s / 6]}"
+    done
 done
 
 # setup-rust starts sccache and exports the wrapper under one condition, so a
@@ -1174,6 +1246,18 @@ if [[ -z "$start_if" || "$start_if" != "$export_if" ]] || ! condition_requires "
 fi
 
 # The repository's scripts, which a workflow or the Taskfile runs by path.
+# The shell scripts are parsed in one batch first.
+scripts=()
+for f in "${LINT_FLAG_SCRIPTS[@]}"; do
+    case "$f" in
+        *.awk | *.ps1 | *.psm1 | *.cmd | *.bat | .claude/scripts/audit-workflow-lockstep.sh) ;;
+        *)
+            text="$(<"$f")"
+            [[ "$f" == *.tpl ]] && text="$(without_template_tags "$text")"
+            scripts+=("$text") ;;
+    esac
+done
+(( ${#scripts[@]} == 0 )) || lint_prefetch "${scripts[@]}"
 for f in "${LINT_FLAG_SCRIPTS[@]}"; do
     case "$f" in
         *.awk)
