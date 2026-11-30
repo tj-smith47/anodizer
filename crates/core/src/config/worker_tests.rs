@@ -5,6 +5,7 @@ use crate::test_helpers::test_sources::{cached_regex, production_corpus, without
 use crate::test_helpers::tracing_capture::capture_tracing_warnings;
 
 #[test]
+#[serial_test::serial(tracing)]
 fn the_config_worker_carries_the_callers_thread_state() {
     let _scope = crate::retry::RetryScope::enter("caller-scope");
     let _short = crate::run::shorten_fixed_limits(Duration::from_millis(7));
