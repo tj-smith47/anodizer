@@ -427,21 +427,34 @@ impl ToolSpec<'_> {
                 self.sleep_secs + 1
             ));
         }
-        if !self.stdout.is_empty() {
-            s.push_str(&format!(
-                "echo|set /p=\"{}\"\r\n",
-                self.stdout.replace('\n', " ")
-            ));
-        }
-        if !self.stderr.is_empty() {
-            s.push_str(&format!(
-                "echo|set /p=\"{}\" 1>&2\r\n",
-                self.stderr.replace('\n', " ")
-            ));
-        }
+        s.push_str(&cmd_print_lines(&self.stdout, false));
+        s.push_str(&cmd_print_lines(&self.stderr, true));
         s.push_str(&format!("exit /b {}\r\n", self.exit));
         s
     }
+}
+
+/// The `cmd.exe` lines that print `text` with its line breaks kept: an
+/// `echo(` per finished line, and `set /p` for a last line with no newline,
+/// which prints no break of its own. The stderr redirect goes before an
+/// `echo`, which would print the space before a trailing one.
+#[cfg_attr(unix, allow(dead_code, reason = "the Windows stub writer's printer"))]
+fn cmd_print_lines(text: &str, to_stderr: bool) -> String {
+    let (before, after) = if to_stderr {
+        ("1>&2 ", " 1>&2")
+    } else {
+        ("", "")
+    };
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    let unfinished = lines.pop().unwrap_or_default();
+    let mut s: String = lines
+        .iter()
+        .map(|line| format!("{before}echo({}\r\n", line.trim_end_matches('\r')))
+        .collect();
+    if !unfinished.is_empty() {
+        s.push_str(&format!("echo|set /p=\"{unfinished}\"{after}\r\n"));
+    }
+    s
 }
 
 /// Restores `PATH` and releases the env mutex when dropped. Returned by
@@ -626,6 +639,24 @@ mod creates_on_every_host {
 // Unix-only: every test here spawns a fake tool that is a shell script, so the
 // whole module compiles only on unix — gating it once here keeps the Windows
 // build free of unused-import warnings without per-item `#[cfg(unix)]`.
+#[cfg(test)]
+mod cmd_print_tests {
+    /// A Windows stub prints its canned output line by line, so a caller
+    /// reading `hostname github.com` off the second line finds it there.
+    #[test]
+    fn a_windows_stub_keeps_the_line_breaks_of_its_output() {
+        assert_eq!(
+            super::cmd_print_lines("user git\nhostname github.com\n", false),
+            "echo(user git\r\necho(hostname github.com\r\n"
+        );
+        assert_eq!(
+            super::cmd_print_lines("a\nb", true),
+            "1>&2 echo(a\r\necho|set /p=\"b\" 1>&2\r\n"
+        );
+        assert_eq!(super::cmd_print_lines("", false), "");
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
 
