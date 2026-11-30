@@ -599,7 +599,8 @@ pub use schema::*;
 
 /// Run a deserialization closure on a worker thread sized large enough that
 /// the `Config` derive (60+ `Option<NestedStruct>` fields) cannot exhaust
-/// the host's main-thread stack.
+/// the host's main-thread stack. The closure logs through the caller's
+/// `tracing` subscriber.
 ///
 /// Background: debug builds of `serde_yaml_ng::from_value::<Config>` and
 /// `toml::from_str::<Config>` consume several MiB of stack because each
@@ -623,13 +624,18 @@ where
     // the ~2 MiB peak observed for debug `Config` deserialization.
     const WORKER_STACK_SIZE: usize = 8 * 1024 * 1024;
 
+    // A warning the load emits reaches the caller's subscriber, which may be
+    // scoped to the calling thread (a test capturing the deprecation lines).
+    let dispatch = tracing::dispatcher::get_default(|d| d.clone());
     let handle = std::thread::Builder::new()
         .stack_size(WORKER_STACK_SIZE)
         .name("anodizer-config-deserialize".to_string())
-        .spawn(f)
+        // The value comes back boxed: a debug build gives every `Config`
+        // the join result passes through its own slot in this frame.
+        .spawn(move || tracing::dispatcher::with_default(&dispatch, f).map(Box::new))
         .context("failed to spawn config deserialization worker thread")?;
     match handle.join() {
-        Ok(result) => result,
+        Ok(result) => result.map(|boxed| *boxed),
         Err(payload) => std::panic::resume_unwind(payload),
     }
 }
