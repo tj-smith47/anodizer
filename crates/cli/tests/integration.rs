@@ -810,13 +810,33 @@ fn test_completion_zsh_produces_output() {
     assert!(!stdout.is_empty(), "zsh completions should not be empty");
 }
 
+/// `anodizer healthcheck` with a stand-in for each cloud CLI in front of
+/// `PATH`.
+///
+/// The host's own `az` asks azcliprod.blob.core.windows.net for the newest
+/// release at the start of every command while its config directory holds no
+/// `versionCheck.json`, as on a fresh CI runner, and no setting turns that
+/// off; the stand-ins keep the run on the tools the test can answer for.
+fn healthcheck_output() -> std::process::Output {
+    let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+    for name in ["aws", "az", "gh", "gsutil"] {
+        tools.tool(name).stdout(format!("{name} 1.0.0")).install();
+    }
+    let path = std::env::join_paths(
+        std::iter::once(tools.bin_dir().to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
+        .arg("healthcheck")
+        .env("PATH", path)
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn test_healthcheck_succeeds() {
-    let output =
-        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
-            .arg("healthcheck")
-            .output()
-            .unwrap();
+    let output = healthcheck_output();
 
     assert!(
         output.status.success(),
@@ -5360,11 +5380,7 @@ crates:
 /// E2E #15: Healthcheck detects available tools and reports their versions.
 #[test]
 fn test_e2e_healthcheck_detects_tools() {
-    let output =
-        anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
-            .arg("healthcheck")
-            .output()
-            .unwrap();
+    let output = healthcheck_output();
 
     assert!(
         output.status.success(),

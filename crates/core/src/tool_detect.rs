@@ -627,7 +627,9 @@ const fn probe(
 /// exists and sends usage telemetry to dc.services.visualstudio.com; `az
 /// version` reads only the installed modules, and
 /// `AZURE_CORE_COLLECT_TELEMETRY=no` (the `core.collect_telemetry` setting)
-/// turns the telemetry off. gh checks for a newer release in the background
+/// turns the telemetry off. Every `az` command still asks that host once
+/// at startup while its config directory holds no `versionCheck.json` (a
+/// first run), and no setting turns that off. gh checks for a newer release in the background
 /// unless `GH_NO_UPDATE_NOTIFIER` is set.
 pub const VERSION_PROBES: &[VersionProbe] = &[
     probe("aws", &["--version"], &[]),
