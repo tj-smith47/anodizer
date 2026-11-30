@@ -49,9 +49,15 @@ fn commit(dir: &Path, subject: &str) {
 /// `anodizer <args>` started in `cwd`: whether it succeeded and its stdout
 /// and stderr together, each `\\` read as `/`.
 fn anodizer(cwd: &Path, args: &[&str]) -> (bool, String) {
+    // A hosted runner sets RUNNER_TEMP, and the determinism harness then
+    // rebuilds there, outside every Cargo workspace of the fixture; every
+    // host runs it that way so a refusal the rebuild alone would meet is
+    // never what makes the harness stop.
+    let runner_temp = tempfile::tempdir().unwrap();
     let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
         .current_dir(cwd)
+        .env("RUNNER_TEMP", runner_temp.path())
         .env("NO_COLOR", "1")
         .env_remove("GITHUB_TOKEN")
         .env_remove("GITHUB_ACTIONS")

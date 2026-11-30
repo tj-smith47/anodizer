@@ -113,6 +113,21 @@ pub(crate) fn run(
             c
         });
 
+    // The rebuilds run in a worktree outside the checkout when `RUNNER_TEMP`
+    // is set, where a Cargo workspace above the repository is out of reach,
+    // so they would build a crate that cargo refuses to build in place.
+    if let Some(cfg) = repo_config.as_ref() {
+        crate::commands::tag::refuse_a_layout_cargo_refuses(
+            &repo_root,
+            cfg.crate_universe().into_iter().filter(|c| {
+                args.crate_name
+                    .as_deref()
+                    .is_none_or(|selected| selected == c.name)
+            }),
+            "build",
+        )?;
+    }
+
     // Absent / empty `--stages` resolves to the host-OS partition INTERSECTED
     // with the producers this config configures; an explicit selection passes
     // through unchanged.
