@@ -170,8 +170,9 @@ fn windows_env_should_drop(key: &str) -> bool {
     // Compile-cache wrapper + its config namespace. A determinism probe must
     // build from clean: a cache can serve a non-reproducible cached object
     // (spurious .text drift) and cold-start-fails when its backend creds are
-    // stripped by this hermetic env. The empty-string inserts above are the
-    // authoritative override; this keeps the passthrough from re-adding them.
+    // stripped by this hermetic env. The empty RUSTC_WRAPPER insert is the
+    // authoritative override; this keeps the passthrough from re-adding
+    // either wrapper.
     if key.eq_ignore_ascii_case("RUSTC_WRAPPER")
         || key.eq_ignore_ascii_case("RUSTC_WORKSPACE_WRAPPER")
         || lower.starts_with("sccache_")
@@ -345,8 +346,13 @@ pub(crate) fn build_subprocess_env_with_env(
     // and abort the build. Empty value = cargo treats the wrapper as unset.
     // Set before BOTH the allow-list and the Windows passthrough loops so
     // neither can reintroduce an inherited host value.
+    //
+    // RUSTC_WORKSPACE_WRAPPER is left unset instead: cargo 1.100 hashes an
+    // empty workspace wrapper into every workspace member's `-C metadata`,
+    // so the rebuild's binaries differ from a plain `cargo build`'s. The
+    // cleared environment and `windows_env_should_drop` keep a host value
+    // out, and the sealed HOME keeps a host cargo config's out.
     env.insert("RUSTC_WRAPPER".into(), String::new());
-    env.insert("RUSTC_WORKSPACE_WRAPPER".into(), String::new());
 
     // Seal every rebuild offline. The harness warms a shared, lock-pinned
     // `CARGO_HOME` registry cache exactly ONCE per invocation (the retried
@@ -956,9 +962,10 @@ mod tests {
     /// A determinism probe must build with NO compile-cache wrapper. The
     /// Windows passthrough historically leaked `RUSTC_WRAPPER=sccache` into
     /// the hermetic child, which then cold-start-failed (creds stripped) and
-    /// aborted the build. Both wrapper vars must be neutralized to the empty
-    /// string (cargo treats an empty wrapper as unset) regardless of what the
-    /// host env supplies.
+    /// aborted the build. `RUSTC_WRAPPER` is set empty (cargo treats an empty
+    /// wrapper as unset) and `RUSTC_WORKSPACE_WRAPPER` is left out (cargo
+    /// 1.100 hashes an empty one into the crate metadata), whatever the host
+    /// env supplies.
     #[test]
     fn harness_env_neutralizes_compile_cache_wrapper() {
         let tmp = tempfile::tempdir().unwrap();
@@ -976,9 +983,9 @@ mod tests {
             "RUSTC_WRAPPER must be neutralized to empty so cargo runs no compile cache"
         );
         assert_eq!(
-            env.get("RUSTC_WORKSPACE_WRAPPER").map(String::as_str),
-            Some(""),
-            "RUSTC_WORKSPACE_WRAPPER must be neutralized to empty"
+            env.get("RUSTC_WORKSPACE_WRAPPER"),
+            None,
+            "RUSTC_WORKSPACE_WRAPPER must be left unset, empty changes the crate metadata"
         );
     }
 
@@ -1008,9 +1015,9 @@ mod tests {
             "host RUSTC_WRAPPER=sccache must NOT clobber the authoritative empty on Windows"
         );
         assert_eq!(
-            env.get("RUSTC_WORKSPACE_WRAPPER").map(String::as_str),
-            Some(""),
-            "host RUSTC_WORKSPACE_WRAPPER=sccache must NOT clobber the authoritative empty on Windows"
+            env.get("RUSTC_WORKSPACE_WRAPPER"),
+            None,
+            "host RUSTC_WORKSPACE_WRAPPER=sccache must NOT survive the Windows pass"
         );
         assert!(
             !env.contains_key("SCCACHE_GHA_ENABLED"),

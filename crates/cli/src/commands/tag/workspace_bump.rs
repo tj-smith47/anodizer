@@ -321,11 +321,15 @@ pub(crate) fn refuse_a_workspace_version_above_the_root(
         anodizer_core::path_util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let nearest_manifest = anodizer_core::config::cargo_manifest_dir(&canonical_root);
     let checkout = anodizer_core::config::checkout_root(&canonical_root);
+    // `ws.root` keeps the caller's spelling, which differs from the canonical
+    // one wherever a symlink sits above it (macOS's /var -> /private/var).
     if workspace.is_some_and(|ws| {
+        let ws_root =
+            anodizer_core::path_util::canonicalize(&ws.root).unwrap_or_else(|_| ws.root.clone());
         ws.workspace_package_version.is_some()
-            && ws.root.starts_with(&checkout)
-            && (ws.root.starts_with(&canonical_root)
-                || nearest_manifest.as_deref() == Some(ws.root.as_path()))
+            && ws_root.starts_with(&checkout)
+            && (ws_root.starts_with(&canonical_root)
+                || nearest_manifest.as_deref() == Some(ws_root.as_path()))
     }) {
         return Ok(());
     }
