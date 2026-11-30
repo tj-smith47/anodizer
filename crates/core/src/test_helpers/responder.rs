@@ -287,10 +287,27 @@ pub fn spawn_request_capturing_responder(
     (addr, captured)
 }
 
+/// The read limit of a client reading [`spawn_slow_five_byte_body`]: longer
+/// than any one gap of the body, shorter than the whole of it.
+pub const SLOW_BODY_READ_LIMIT: Duration = Duration::from_millis(500);
+
+/// A body of five `7` bytes, one every 150 ms behind `head`: it moves for
+/// 750 ms, longer than [`SLOW_BODY_READ_LIMIT`], while each read waits
+/// 150 ms plus the host's wake-up delay. The 350 ms left under the limit
+/// is three times the mean delay of a 20 ms sleep measured on a loaded
+/// macOS runner (about 110 ms).
+pub fn spawn_slow_five_byte_body(head: &'static str) -> SocketAddr {
+    spawn_trickling_http_responder(head, 1, 5, Duration::from_millis(150))
+}
+
 /// Answer one request with `head` (a status line and headers, ending in a
 /// blank line), then send the body as `chunks` pieces of `chunk` bytes of
 /// `7`, `gap` apart, and close: a download whose body keeps moving for
 /// `chunks * gap`.
+///
+/// Piece `i` is sent `i * gap` after the first, so a sleep that wakes late
+/// on a loaded host delays the pieces after it only until the schedule
+/// catches up, and the body keeps its average rate.
 pub fn spawn_trickling_http_responder(
     head: &'static str,
     chunk: usize,
@@ -310,7 +327,8 @@ pub fn spawn_trickling_http_responder(
             return;
         }
         let piece = vec![7u8; chunk];
-        for _ in 0..chunks {
+        let first = Instant::now();
+        for sent in 1..=chunks {
             if stream
                 .write_all(&piece)
                 .and_then(|()| stream.flush())
@@ -318,7 +336,8 @@ pub fn spawn_trickling_http_responder(
             {
                 return;
             }
-            std::thread::sleep(gap);
+            let next = first + gap * u32::try_from(sent).unwrap_or(u32::MAX);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
         let _ = stream.shutdown(std::net::Shutdown::Both);
     });

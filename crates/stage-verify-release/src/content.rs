@@ -455,21 +455,18 @@ fn download_sha256(
 mod tests {
     use super::*;
 
-    /// A release asset of 5 bytes whose body moves for 450 ms, one byte
-    /// every 90 ms.
+    /// A release asset of 5 bytes whose body moves for longer than
+    /// [`short_client`]'s read limit.
     fn slow_asset() -> String {
-        let addr = anodizer_core::test_helpers::responder::spawn_trickling_http_responder(
+        let addr = anodizer_core::test_helpers::responder::spawn_slow_five_byte_body(
             "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
-            1,
-            5,
-            std::time::Duration::from_millis(90),
         );
         format!("http://{addr}/asset")
     }
 
     fn short_client() -> AssetClient {
         anodizer_core::http::UPLOAD_POLICY
-            .blocking_builder(std::time::Duration::from_millis(200))
+            .blocking_builder(anodizer_core::test_helpers::responder::SLOW_BODY_READ_LIMIT)
             .build()
             .unwrap()
     }
@@ -510,7 +507,9 @@ mod tests {
         )
         .expect_err("a body that stops moving ends");
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(500),
+            started.elapsed()
+                < anodizer_core::test_helpers::responder::SLOW_BODY_READ_LIMIT
+                    + std::time::Duration::from_millis(300),
             "{:?}",
             started.elapsed()
         );

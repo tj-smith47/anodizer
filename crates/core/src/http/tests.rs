@@ -373,14 +373,12 @@ const SLOW_MINIMUM: UploadPolicy = UploadPolicy {
 
 #[test]
 fn a_download_outlasts_the_clients_request_limit() {
-    let url = trickling(
+    let addr = crate::test_helpers::responder::spawn_slow_five_byte_body(
         "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
-        1,
-        5,
-        Duration::from_millis(90),
     );
+    let url = format!("http://{addr}/file");
     let client = UPLOAD_POLICY
-        .blocking_builder(Duration::from_millis(200))
+        .blocking_builder(crate::test_helpers::responder::SLOW_BODY_READ_LIMIT)
         .build()
         .unwrap();
     let digest = sha256_url_with(&client, &url)

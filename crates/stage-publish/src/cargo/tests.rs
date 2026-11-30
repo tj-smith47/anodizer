@@ -4390,14 +4390,11 @@ fn run_cargo_publish_with_retry_returns_spawn_failure() {
 
 #[test]
 fn a_published_crate_download_outlasts_the_api_request_limit() {
-    let addr = anodizer_core::test_helpers::responder::spawn_trickling_http_responder(
+    let addr = anodizer_core::test_helpers::responder::spawn_slow_five_byte_body(
         "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
-        1,
-        5,
-        std::time::Duration::from_millis(90),
     );
     let client = anodizer_core::http::UPLOAD_POLICY
-        .blocking_builder(std::time::Duration::from_millis(200))
+        .blocking_builder(anodizer_core::test_helpers::responder::SLOW_BODY_READ_LIMIT)
         .build()
         .unwrap();
     let bytes = super::already_published::fetch_crate_from(
