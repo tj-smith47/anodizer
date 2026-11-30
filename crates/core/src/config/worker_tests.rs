@@ -35,15 +35,95 @@ fn the_config_worker_carries_the_callers_thread_state() {
     );
 }
 
-/// The production sources of the config load: the loader, the config
-/// module, and the defaults merge, `cargo metadata` read and `${VAR}`
-/// expansion it calls.
-fn is_config_load_source(path: &str) -> bool {
-    path.ends_with("crates/cli/src/pipeline/config_loader.rs")
-        || path.contains("crates/core/src/config/")
-        || path.ends_with("crates/core/src/defaults_merge.rs")
-        || path.ends_with("crates/core/src/cargo_lock.rs")
-        || path.ends_with("crates/core/src/env_expand.rs")
+/// What the config load runs, as `(path, code)` pairs: the loader, the
+/// config module, the defaults merge, `cargo metadata` read and `${VAR}`
+/// expansion it calls, and every core module those sources name (`crate::x`
+/// in core, `anodizer_core::x` anywhere), followed until no new module is
+/// named. A module that defines one of `readers` (the thread state's own
+/// home) is read only for the bodies of the functions the load names in it
+/// by path (`crate::run::fixed_limit(`), since its other functions are not
+/// run by the load.
+fn config_load_code(readers: &regex::Regex) -> Vec<(String, String)> {
+    use crate::test_helpers::test_sources::{ProductionSource, function_bodies};
+    let named = cached_regex(
+        r"\b(?:crate|anodizer_core)::([a-z_][a-z0-9_]*)((?:::[A-Za-z_][A-Za-z0-9_]*)*)\(",
+    );
+    let path_of = |source: &ProductionSource| source.path.to_string_lossy().replace('\\', "/");
+    let module_of = |path: &str| -> Option<String> {
+        let rest = &path[path.find("crates/core/src/")? + "crates/core/src/".len()..];
+        Some(rest.split('/').next()?.trim_end_matches(".rs").to_string())
+    };
+    let is_loader = |path: &str| path.ends_with("crates/cli/src/pipeline/config_loader.rs");
+    let owners: std::collections::BTreeSet<String> = production_corpus()
+        .iter()
+        .filter(|source| {
+            source.bodies.iter().any(|body| {
+                body.lines()
+                    .next()
+                    .is_some_and(|head| head.contains("fn ") && readers.is_match(head))
+            })
+        })
+        .filter_map(|source| module_of(&path_of(source)))
+        .collect();
+    let mut modules: std::collections::BTreeSet<String> =
+        ["config", "defaults_merge", "cargo_lock", "env_expand"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+    let mut called: std::collections::BTreeSet<(String, String)> = Default::default();
+    loop {
+        let before = (modules.len(), called.len());
+        for source in production_corpus() {
+            let path = path_of(source);
+            let whole = is_loader(&path)
+                || module_of(&path).is_some_and(|m| modules.contains(&m) && !owners.contains(&m));
+            if !whole {
+                continue;
+            }
+            let core = path.contains("crates/core/src/");
+            for m in named.captures_iter(&without_comments(&source.text)) {
+                if !(core || m[0].starts_with("anodizer_core")) || &m[1] == "test_helpers" {
+                    continue;
+                }
+                if owners.contains(&m[1]) {
+                    let function = m[2].rsplit("::").next().unwrap_or_default();
+                    called.insert((m[1].to_string(), function.to_string()));
+                } else {
+                    modules.insert(m[1].to_string());
+                }
+            }
+        }
+        if (modules.len(), called.len()) == before {
+            break;
+        }
+    }
+    let mut code = Vec::new();
+    for source in production_corpus() {
+        let path = path_of(source);
+        let module = module_of(&path);
+        if is_loader(&path)
+            || module
+                .as_ref()
+                .is_some_and(|m| modules.contains(m) && !owners.contains(m))
+        {
+            code.push((path, without_comments(&source.text)));
+        } else if let Some(module) = module.filter(|m| owners.contains(m)) {
+            for body in function_bodies(&without_comments(&source.text)) {
+                let head = body.lines().next().unwrap_or_default();
+                if called.iter().any(|(owner, function)| {
+                    *owner == module
+                        && head.contains(&format!("fn {function}"))
+                        && !head.contains(&format!("fn {function}_"))
+                }) {
+                    code.push((
+                        path.clone(),
+                        body.lines().skip(1).collect::<Vec<_>>().join("\n"),
+                    ));
+                }
+            }
+        }
+    }
+    code
 }
 
 #[test]
@@ -56,13 +136,16 @@ fn the_config_load_reads_no_thread_state_the_worker_leaves_behind() {
     );
     let mut read = 0usize;
     let mut found = Vec::new();
-    for source in production_corpus() {
-        let path = source.path.to_string_lossy().replace('\\', "/");
-        if !is_config_load_source(&path) {
-            continue;
-        }
+    let code = config_load_code(readers);
+    for module in ["http", "log", "path_util", "error_class", "run", "retry"] {
+        assert!(
+            code.iter()
+                .any(|(path, _)| path.contains(&format!("crates/core/src/{module}"))),
+            "the load calls into {module}, so the scan reads it"
+        );
+    }
+    for (path, code) in code {
         read += 1;
-        let code = without_comments(&source.text);
         for m in readers.find_iter(&code) {
             found.push(format!("{path}: {}", m.as_str().trim()));
         }
