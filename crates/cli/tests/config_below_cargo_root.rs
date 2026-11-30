@@ -351,7 +351,12 @@ fn a_crate_inheriting_a_version_above_its_config_is_refused_alike_by_tag_bump_an
         .filter(|l| l.starts_with("cannot tag or bump"))
         .collect();
     // The page writes the Cargo workspace root as /home/me/work.
-    let root = outer.parent().unwrap().display().to_string();
+    let root = outer
+        .parent()
+        .unwrap()
+        .display()
+        .to_string()
+        .replace('\\', "/");
     let shown = warning["Warning ".len()..].replace(&root, "/home/me/work");
     assert_eq!(ours, [shown.as_str()]);
     assert_eq!(git_out(dir, &["tag", "--list"]), "v1.0.0");
