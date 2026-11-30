@@ -50,6 +50,9 @@ pub fn is_transient_spawn_failure(_status: &std::process::ExitStatus) -> bool {
 /// signing keeps it. `core.hooksPath` names the repository's own hooks
 /// directory: a host-wide hooks directory is out of reach, and a test that
 /// installs a hook under `.git/hooks` still sees it run.
+/// Background maintenance is off: a `git commit` otherwise leaves a detached
+/// `git maintenance` writing and removing `.git/objects/maintenance.lock`
+/// while the test copies or compares the repository.
 pub const FIXTURE_GLOBAL_CONFIG: &str = "[user]
 \tname = Anodizer Test
 \temail = test@anodizer.local
@@ -61,6 +64,10 @@ pub const FIXTURE_GLOBAL_CONFIG: &str = "[user]
 \thooksPath = .git/hooks
 [init]
 \tdefaultBranch = master
+[maintenance]
+\tauto = false
+[gc]
+\tauto = 0
 ";
 
 /// The config `git init` and `git clone` copy into every repository a
@@ -81,6 +88,10 @@ pub const FIXTURE_REPO_CONFIG: &str = "[user]
 \tgpgsign = false
 [core]
 \thooksPath = .git/hooks
+[maintenance]
+\tauto = false
+[gc]
+\tauto = 0
 ";
 
 /// The directory holding [`FIXTURE_GLOBAL_CONFIG`] as `gitconfig` and the
