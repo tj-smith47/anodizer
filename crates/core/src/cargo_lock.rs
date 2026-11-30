@@ -30,6 +30,7 @@ pub fn cargo_update_workspace(dir: &Path) -> anyhow::Result<std::result::Result<
     let mut cmd = Command::new("cargo");
     cmd.args(["update", "--workspace"]).current_dir(dir);
     cmd.stdin(std::process::Stdio::null());
+    crate::tool_detect::plain_cargo_output(&mut cmd);
     let quiet = crate::log::StageLogger::new("cargo", crate::log::Verbosity::Quiet);
     let output = crate::run::run_capture_timeout(
         &mut cmd,
@@ -269,6 +270,7 @@ fn spawn_cargo_metadata(manifest: &Path) -> anyhow::Result<CargoMetadata> {
     .arg("--manifest-path")
     .arg(manifest)
     .stdin(std::process::Stdio::null());
+    crate::tool_detect::plain_cargo_output(&mut cmd);
     let quiet = crate::log::StageLogger::new("cargo", crate::log::Verbosity::Quiet);
     let output = match crate::run::run_capture_timeout(
         &mut cmd,

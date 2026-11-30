@@ -52,13 +52,16 @@ fn anodizer(cwd: &Path, args: &[&str]) -> (bool, String) {
     // A hosted runner sets RUNNER_TEMP, and the determinism harness then
     // rebuilds there, outside every Cargo workspace of the fixture; every
     // host runs it that way so a refusal the rebuild alone would meet is
-    // never what makes the harness stop.
+    // never what makes the harness stop. CI workflows also set
+    // CARGO_TERM_COLOR=always, and a cargo message quoted into a refusal must
+    // still read as plain text there.
     let runner_temp = tempfile::tempdir().unwrap();
     let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
         .current_dir(cwd)
         .env("RUNNER_TEMP", runner_temp.path())
         .env("NO_COLOR", "1")
+        .env("CARGO_TERM_COLOR", "always")
         .env_remove("GITHUB_TOKEN")
         .env_remove("GITHUB_ACTIONS")
         .env_remove("GITHUB_REF_NAME")
@@ -74,6 +77,10 @@ fn anodizer(cwd: &Path, args: &[&str]) -> (bool, String) {
         String::from_utf8_lossy(&out.stderr)
     )
     .replace('\\', "/");
+    assert!(
+        !text.contains('\u{1b}'),
+        "{args:?} printed an escape code: {text:?}"
+    );
     (out.status.success(), text)
 }
 

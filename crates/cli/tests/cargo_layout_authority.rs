@@ -63,23 +63,28 @@ fn commit_and_tag(repo: &Path, tags: &[&str], changed: &Path) {
 }
 
 fn anodizer(cwd: &Path, args: &[&str]) -> (bool, String) {
+    // CI workflows set CARGO_TERM_COLOR=always; a cargo message quoted into
+    // a refusal must still read as plain text there.
     let out = anodizer_core::test_helpers::network_guard::offline(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
         .current_dir(cwd)
         .env("NO_COLOR", "1")
+        .env("CARGO_TERM_COLOR", "always")
         .env_remove("GITHUB_TOKEN")
         .env_remove("GITHUB_ACTIONS")
         .env_remove("CI")
         .output()
         .unwrap();
-    (
-        out.status.success(),
-        format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        ),
-    )
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !text.contains('\u{1b}'),
+        "{args:?} printed an escape code: {text:?}"
+    );
+    (out.status.success(), text)
 }
 
 const MODES: [&str; 3] = ["single crate", "lockstep", "per-crate"];

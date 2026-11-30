@@ -220,6 +220,16 @@ pub fn command(name: impl AsRef<std::ffi::OsStr>) -> Command {
     Command::new(program(name))
 }
 
+/// Asks the cargo `cmd` runs for uncolored output.
+///
+/// A cargo whose stderr is quoted into an error or matched against text
+/// must not inherit `CARGO_TERM_COLOR=always` (CI workflows commonly set
+/// it): cargo then colors `error:` even on a pipe. Call it after any
+/// `env_clear` and env of the caller's, so it is the value cargo reads.
+pub fn plain_cargo_output(cmd: &mut Command) -> &mut Command {
+    cmd.env("CARGO_TERM_COLOR", "never")
+}
+
 /// [`command`] for a spawn that sets `env` on its child: a `PATH` among
 /// those pairs (its name matched in any letter case, as Windows reads it;
 /// the last one when several are given) is searched before this process's.
@@ -940,6 +950,56 @@ mod tests {
              Command by its own name: {offenders:#?}"
         );
         assert!(routed > 40, "the scan read {routed} tool_detect spawns");
+    }
+
+    /// Every cargo whose output is read back asks for no color, so a
+    /// `CARGO_TERM_COLOR=always` in the operator's environment puts no
+    /// escape codes into a quoted error or a matched line. A body spawning
+    /// `Command::new("cargo")` is held to it unless its output goes to the
+    /// terminal only (`STREAMED`).
+    #[test]
+    fn every_cargo_whose_output_is_read_asks_for_no_color() {
+        use crate::test_helpers::test_sources::production_corpus;
+        const CAPTURED: &[(&str, &str)] = &[
+            ("core/src/cargo_lock.rs", "fn cargo_update_workspace("),
+            ("core/src/cargo_lock.rs", "fn spawn_cargo_metadata("),
+            ("core/src/cargo_package.rs", "fn package_workspace("),
+            ("core/src/cargo_package.rs", "fn package_one("),
+            (
+                "stage-publish/src/cargo/retry.rs",
+                "fn run_cargo_publish_with_retry(",
+            ),
+            ("stage-publish/src/cargo/publisher.rs", "fn rollback("),
+            (
+                "stage-publish/src/preflight/simulation.rs",
+                "fn run_cargo_dry_run_spawning(",
+            ),
+        ];
+        // `cargo fetch` writes its one-time download progress to the
+        // operator's terminal and the harness reads none of it.
+        const STREAMED: &[&str] = &["fn build_fetch_command("];
+        let mut missing = Vec::new();
+        let mut found = 0;
+        for source in production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            for body in &source.bodies {
+                let listed = CAPTURED
+                    .iter()
+                    .any(|(file, name)| path.ends_with(file) && body.contains(name));
+                found += usize::from(listed);
+                let literal = body.contains("Command::new(\"cargo\")")
+                    && !STREAMED.iter().any(|name| body.contains(name));
+                if (listed || literal) && !body.contains("plain_cargo_output(&mut") {
+                    let head = body.lines().next().unwrap_or_default().trim();
+                    missing.push(format!("{path}: {head}"));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "call tool_detect::plain_cargo_output on these cargo spawns: {missing:#?}"
+        );
+        assert_eq!(found, CAPTURED.len(), "a listed cargo spawn was not found");
     }
 
     #[test]

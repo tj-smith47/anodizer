@@ -445,6 +445,7 @@ pub(super) fn run_cargo_dry_run_spawning(
     for name in crates {
         cmd.args(["-p", name]);
     }
+    anodizer_core::tool_detect::plain_cargo_output(&mut cmd);
 
     let output = match spawn(&mut cmd) {
         Ok(o) => o,

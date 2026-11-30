@@ -150,6 +150,7 @@ pub(crate) fn run_cargo_publish_with_retry(
         if let Some(tok) = registry_token {
             command.env("CARGO_REGISTRY_TOKEN", tok);
         }
+        anodizer_core::tool_detect::plain_cargo_output(&mut command);
         command
     };
     let log = &log.with_child_env(&build_command());

@@ -480,6 +480,7 @@ impl anodizer_core::Publisher for CargoPublisher {
             if let Some((k, v)) = &env_pair {
                 command.env(k, v);
             }
+            anodizer_core::tool_detect::plain_cargo_output(&mut command);
             let child_log = log.with_child_env(&command);
             let output = match anodizer_core::run::run_capture_timeout(
                 &mut command,

@@ -103,6 +103,7 @@ pub fn package_workspace(
     for (k, v) in env {
         cmd.env(k, v);
     }
+    crate::tool_detect::plain_cargo_output(&mut cmd);
     let log = &log.with_child_env(&cmd);
     crate::run::run_checked_timeout(&mut cmd, log, "cargo package", CARGO_PACKAGE_TIMEOUT)
         .with_context(|| {
@@ -151,6 +152,7 @@ pub fn package_one(
     for (k, v) in env {
         cmd.env(k, v);
     }
+    crate::tool_detect::plain_cargo_output(&mut cmd);
     let log = &log.with_child_env(&cmd);
     crate::run::run_checked_timeout(&mut cmd, log, "cargo package", CARGO_PACKAGE_TIMEOUT)
         .with_context(|| {
