@@ -482,6 +482,12 @@ mod tests {
     /// (path suffix, impl owner (empty for a free function), function, reason).
     const UNGATED_WRITERS: &[(&str, &str, &str, &str)] = &[
         (
+            "core/src/tool_detect/console.rs",
+            "Record",
+            "update",
+            "writes the console's code-page record in the temporary directory, never under dist, so a dry-run hook running a batch file on the console still puts the user's code page back",
+        ),
+        (
             "core/src/git/tree_guard.rs",
             "",
             "put_back_journal",

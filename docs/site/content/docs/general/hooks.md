@@ -189,7 +189,7 @@ caller's single skip list does not have to vary by command.
   | `%%` | `%%`, as written | one `%` |
   | `%20`, `%1`…`%9`, `%*`, `%~dp0` | as written | the batch file's arguments: empty, or for `%~…` the temporary file's own path |
   | a lone `%` (`50% done`) | as written | dropped |
-  | non-ASCII text (`C:\Users\José`) | as written | as written: the file is UTF-8 and runs under code page 65001, and the console's code page is put back when the last such hook running ends, however it exits, and when Ctrl+C, Ctrl+Break or `--timeout` stops anodizer |
+  | non-ASCII text (`C:\Users\José`) | as written | as written: the file is UTF-8 and runs under code page 65001, and the console's code page is put back when the last such hook running on that console ends (in any anodizer process on it), however it exits, and when Ctrl+C, Ctrl+Break or `--timeout` stops anodizer |
 
   In a hook of several lines, write every literal `%` as `%%`: a URL escape
   (`curl "https://example.com/x?q=a%%20b"`) or a percentage

@@ -281,10 +281,15 @@ pub fn command_in(
 /// temporary directory, saved as UTF-8, and `cmd.exe` runs that file. Blank
 /// lines before the first command and after the last do not count, so
 /// `"echo a\n\n"` is a one-line script; a blank line between two commands
-/// is kept. The file switches the console to code page 65001 (UTF-8)
-/// before the script. The console's code pages are recorded before the
-/// first batch file of the process runs and put back when the last running
-/// one has finished, however the script ended, and when Ctrl+C or
+/// is kept. The file switches its console to code page 65001 (UTF-8)
+/// before the script. [`ShellCommand::recorded_output`] and
+/// [`ShellCommand::recorded_status`] give the batch file a hidden console of
+/// its own, so the user's console is not touched.
+/// [`ShellCommand::run_checked`] and [`ShellCommand::run_limited`] run it on
+/// this process's console, where a script can prompt the user: the
+/// console's code pages are recorded before the first batch file of any
+/// anodizer process on that console runs, and put back when the last one
+/// running on it has finished, however the script ended, and when Ctrl+C or
 /// Ctrl+Break stops the process. A batch file follows batch-file rules: `%0`
 /// to `%9`, `%*` and `%~…` are the (empty) batch arguments, a lone `%` is
 /// dropped, an unset `%NAME%` is empty, and `%%` is a literal `%`. Every
@@ -342,22 +347,35 @@ impl ShellCommand {
     /// Run the script to completion and collect its output, as
     /// [`crate::run::RecordedCommand::recorded_output`]: the child is
     /// recorded while it runs, so a `--timeout` exit or a termination signal
-    /// ends it.
+    /// ends it. Its stdin is null, and a batch file runs in a hidden console
+    /// of its own, so the script cannot read the user's console.
     pub fn recorded_output(&mut self) -> io::Result<std::process::Output> {
-        let _batch = self.batch_run();
+        self.own_console();
         crate::run::RecordedCommand::recorded_output(&mut self.command)
     }
 
     /// Run the script to completion and return its exit status, as
-    /// [`crate::run::RecordedCommand::recorded_status`].
+    /// [`crate::run::RecordedCommand::recorded_status`], a batch file in a
+    /// hidden console of its own.
     pub fn recorded_status(&mut self) -> io::Result<std::process::ExitStatus> {
-        let _batch = self.batch_run();
+        self.own_console();
         crate::run::RecordedCommand::recorded_status(&mut self.command)
+    }
+
+    /// A batch file switches the code page of the console it runs in, so it
+    /// is given one of its own, hidden (`CREATE_NO_WINDOW`).
+    fn own_console(&mut self) {
+        #[cfg(windows)]
+        if self.script_file.is_some() {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            self.command.creation_flags(CREATE_NO_WINDOW);
+        }
     }
 
     /// Run the script through [`crate::run::run_checked`]: its output is
     /// captured, teed live at verbose, and a failure is an error naming
-    /// `label`.
+    /// `label`. It runs on this process's console, so it can prompt there.
     pub fn run_checked(
         &mut self,
         log: &crate::log::StageLogger,
@@ -369,7 +387,8 @@ impl ShellCommand {
 
     /// Run the script under `limit`, as [`crate::run::ToolLimit::checked_as_is`]: a
     /// run past the limit is ended with its whole process tree and fails
-    /// naming `what` and the key that raises the limit.
+    /// naming `what` and the key that raises the limit. It runs on this
+    /// process's console, so it can prompt there.
     pub fn run_limited(
         &mut self,
         limit: &crate::run::ToolLimit,
@@ -380,31 +399,27 @@ impl ShellCommand {
         limit.checked_as_is(&mut self.command, log, what)
     }
 
-    /// What a batch-file run holds until the child has finished: a place
-    /// in the count of running batch files, so the console's code pages
-    /// are put back when the last one ends. A one-line script and a script
-    /// run by `sh` change no code page and hold nothing.
+    /// What a batch-file run on this process's console holds until the
+    /// child has finished: a place in the count of running batch files, so
+    /// the console's code pages are put back when the last one ends. A
+    /// one-line script and a script run by `sh` change no code page and
+    /// hold nothing.
     fn batch_run(&self) -> Option<BatchRun> {
         self.script_file.as_ref().map(|_| BatchRun::start())
     }
 }
 
-/// One running batch file. The console's code pages are recorded once per
-/// process, before the first batch file switches them to 65001, and put
-/// back when the last running batch file ends, so batch files run at once
-/// (hooks of a parallel build) neither wait for each other nor record each
-/// other's 65001.
+/// One batch file running on this process's console. The process enters
+/// the console's shared record (`console.rs`) before its first running
+/// batch file starts and leaves it when its last one ends, so batch files
+/// run at once (hooks of a parallel build, or two anodizer processes on one
+/// console) neither wait for each other nor record each other's 65001.
 #[derive(Debug)]
 struct BatchRun;
 
-/// How many batch files are running. The lock is held only to count and
-/// restore, never while a child runs.
+/// How many batch files of this process are running on its console. The
+/// lock is held only to count, enter and leave, never while a child runs.
 static RUNNING_BATCH_FILES: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
-
-/// The console's input and output code pages as the first batch file found
-/// them; `None` when this process has no console, so there is nothing to
-/// put back.
-static RECORDED_CODE_PAGES: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
 
 fn running_batch_files() -> std::sync::MutexGuard<'static, usize> {
     RUNNING_BATCH_FILES
@@ -415,9 +430,12 @@ fn running_batch_files() -> std::sync::MutexGuard<'static, usize> {
 impl BatchRun {
     fn start() -> Self {
         let mut running = running_batch_files();
-        // Recorded under the lock, so no other batch file has switched the
-        // console to 65001 yet when the first record is taken.
-        RECORDED_CODE_PAGES.get_or_init(console_code_pages);
+        // Entered under the lock, so no batch file of this process has
+        // switched the console to 65001 yet.
+        #[cfg(windows)]
+        if *running == 0 {
+            console::enter();
+        }
         *running += 1;
         BatchRun
     }
@@ -433,14 +451,12 @@ impl Drop for BatchRun {
     }
 }
 
-/// Put the console's code pages back to the ones recorded before the first
-/// batch file ran. Does nothing when no batch file has run or the process
-/// has no console.
+/// Leave the console's shared record, putting the code pages back when no
+/// other anodizer process is running a batch file on the console. Does
+/// nothing when no batch file of this process is running there.
 pub(crate) fn restore_console_code_pages() {
     #[cfg(windows)]
-    if let Some(Some((input, output))) = RECORDED_CODE_PAGES.get() {
-        console::set(*input, *output);
-    }
+    console::leave();
 }
 
 /// Lock the count of running batch files for good as the process ends with
@@ -453,45 +469,13 @@ pub(crate) fn lock_batch_files_for_exit() {
 }
 
 /// The console's code pages now, `None` when this process has no console.
+#[cfg(all(test, windows))]
 fn console_code_pages() -> Option<(u32, u32)> {
-    #[cfg(windows)]
-    {
-        console::current()
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
+    console::current()
 }
 
-/// The console's code pages, read and set through `kernel32`.
 #[cfg(windows)]
-mod console {
-    unsafe extern "system" {
-        fn GetConsoleCP() -> u32;
-        fn GetConsoleOutputCP() -> u32;
-        fn SetConsoleCP(code_page: u32) -> i32;
-        fn SetConsoleOutputCP(code_page: u32) -> i32;
-    }
-
-    /// The input and output code pages now, or `None` when this process
-    /// has no console (both calls return 0 then).
-    pub(super) fn current() -> Option<(u32, u32)> {
-        // SAFETY: neither call takes an argument; 0 means no console.
-        let (input, output) = unsafe { (GetConsoleCP(), GetConsoleOutputCP()) };
-        (input != 0 && output != 0).then_some((input, output))
-    }
-
-    /// Set the input and output code pages.
-    pub(super) fn set(input: u32, output: u32) {
-        // SAFETY: setting code pages the console reported itself; a failure
-        // leaves the console as the script left it.
-        unsafe {
-            let _ = SetConsoleCP(input);
-            let _ = SetConsoleOutputCP(output);
-        }
-    }
-}
+mod console;
 
 /// [`shell_command`] with this process's `PATH` given as `parent_path`.
 /// Only Windows chooses between two shells, so elsewhere `parent_path` is
@@ -566,8 +550,9 @@ fn script_lines(script: &str) -> Vec<&str> {
 ///
 /// `cmd.exe` reads a batch file in the console's code page, so the file
 /// switches to 65001 (UTF-8, the encoding the file is written in) before
-/// the script's first line; [`ShellCommand`] puts the code pages back when
-/// the last running batch file has finished. The user's lines are written as they are, with
+/// the script's first line; [`ShellCommand`] runs it in a console of its
+/// own or puts the code pages back when the last running batch file on the
+/// console has finished. The user's lines are written as they are, with
 /// nothing after them, so the exit status stays the last command's.
 /// `@echo off` keeps every command from being echoed before it runs.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1302,9 +1287,16 @@ mod tests {
         }
     }
 
+    /// A quiet logger for the runs on this process's console.
+    #[cfg(windows)]
+    fn quiet() -> crate::log::StageLogger {
+        crate::log::StageLogger::new("tool-detect-test", crate::log::Verbosity::Quiet)
+    }
+
     /// A multi-line script runs under code page 65001 and leaves the
-    /// console's code pages as it found them, after a script that fails
-    /// and one that ends with `exit N`.
+    /// console's code pages as it found them: in a console of its own (a
+    /// script that fails and one that ends with `exit N` included), and on
+    /// this process's console.
     #[cfg(windows)]
     #[test]
     fn a_multi_line_script_leaves_the_console_code_page_as_it_found_it() {
@@ -1318,14 +1310,66 @@ mod tests {
                 .recorded_output()
                 .unwrap();
             assert_eq!(settled_code_pages().0, before, "{script:?}: {out:?}");
-            if before.is_some() {
-                assert!(
-                    String::from_utf8_lossy(&out.stdout).contains("65001"),
-                    "{script:?}: {out:?}"
-                );
-            }
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("65001"),
+                "{script:?}: {out:?}"
+            );
+        }
+        let out = shell_command_on("echo one\nchcp", None, Some(&system32))
+            .unwrap()
+            .current_dir(tmp.path())
+            .run_checked(&quiet(), "chcp")
+            .unwrap();
+        assert_eq!(settled_code_pages().0, before, "{out:?}");
+        if before.is_some() {
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("65001"),
+                "{out:?}"
+            );
         }
         eprintln!("console code pages (input, output): {before:?}");
+    }
+
+    /// A script run for its output never switches this process's console,
+    /// not even while it runs: its batch file has a hidden console of its
+    /// own.
+    #[cfg(windows)]
+    #[test]
+    fn a_script_run_for_its_output_leaves_the_users_console_alone() {
+        let system32 = system32();
+        let tmp = tempfile::tempdir().unwrap();
+        let (pages, _running) = settled_code_pages();
+        let Some(pages) = pages else {
+            eprintln!("no console: nothing to leave alone");
+            return;
+        };
+        let _away = AwayFromUtf8::new(pages);
+        let before = console_code_pages();
+        let started = tmp.path().join("started");
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| {
+                shell_command_on(
+                    "type nul > started\nping -n 3 127.0.0.1 >nul\nchcp",
+                    None,
+                    Some(&system32),
+                )
+                .unwrap()
+                .current_dir(tmp.path())
+                .recorded_output()
+                .unwrap()
+            });
+            while !run.is_finished() {
+                assert_eq!(console_code_pages(), before);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let out = run.join().unwrap();
+            assert!(started.exists(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("65001"),
+                "{out:?}"
+            );
+        });
+        assert_eq!(console_code_pages(), before);
     }
 
     /// Two multi-line scripts started together run at the same time: each
@@ -1356,7 +1400,7 @@ mod tests {
                         )
                         .unwrap()
                         .current_dir(dir)
-                        .recorded_output()
+                        .run_checked(&quiet(), name)
                         .unwrap()
                     })
                 })
@@ -1516,9 +1560,109 @@ mod tests {
         )
         .unwrap()
         .current_dir(std::env::current_dir().unwrap())
-        .recorded_output()
-        .unwrap();
+        .run_checked(&quiet(), "script");
         panic!("the script was not interrupted: {out:?}");
+    }
+
+    /// Two anodizer processes on one console, each running a batch file on
+    /// it, overlap: the first ends while the second still runs. The first
+    /// must not put the code page back under the second (which reads 65001
+    /// after the first has ended), and once both have ended the console is
+    /// back at the pages it had before either started.
+    ///
+    /// Each process is this test binary running
+    /// [`two_processes_target_runs_a_batch_file_on_the_console`]; they meet
+    /// through files in a shared directory, so the overlap does not depend
+    /// on timing.
+    #[cfg(windows)]
+    #[test]
+    fn two_processes_on_one_console_leave_its_code_pages_as_found() {
+        let (pages, _running) = settled_code_pages();
+        let Some(pages) = pages else {
+            eprintln!("no console: the processes share none");
+            return;
+        };
+        let _away = AwayFromUtf8::new(pages);
+        let before = console_code_pages();
+        let tmp = tempfile::tempdir().unwrap();
+        let start = |role: &str| {
+            let log = std::fs::File::create(tmp.path().join(format!("{role}.log"))).unwrap();
+            ChildTest(
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "tool_detect::tests::two_processes_target_runs_a_batch_file_on_the_console",
+                        "--exact",
+                        "--nocapture",
+                        "--test-threads=1",
+                    ])
+                    .env(TWO_PROCESSES_ROLE, role)
+                    .current_dir(tmp.path())
+                    .stdin(std::process::Stdio::null())
+                    .stdout(log.try_clone().unwrap())
+                    .stderr(log)
+                    .spawn()
+                    .unwrap(),
+            )
+        };
+        let mut children = [start("first"), start("second")];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        for (child, role) in children.iter_mut().zip(["first", "second"]) {
+            let status = loop {
+                if let Some(status) = child.0.try_wait().unwrap() {
+                    break status;
+                }
+                assert!(std::time::Instant::now() < deadline, "{role} did not end");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            };
+            let log =
+                std::fs::read_to_string(tmp.path().join(format!("{role}.log"))).unwrap_or_default();
+            assert!(status.success(), "{role}: {log}");
+        }
+        assert_eq!(console_code_pages(), before);
+    }
+
+    /// Set to `first` or `second` for the processes the two-process test
+    /// starts.
+    #[cfg(windows)]
+    const TWO_PROCESSES_ROLE: &str = "ANODIZER_TD_TWO_PROCESSES_ROLE";
+
+    /// One process of the two-process test. The first writes `first.start`,
+    /// waits for `second.start`, and writes `first.done` once its batch file
+    /// has ended and it has left the console. The second writes
+    /// `second.start`, waits for `first.done` and then reads the code page,
+    /// which must still be 65001. Passes at once when not started by that
+    /// test.
+    #[cfg(windows)]
+    #[test]
+    fn two_processes_target_runs_a_batch_file_on_the_console() {
+        let Some(role) = std::env::var_os(TWO_PROCESSES_ROLE) else {
+            return;
+        };
+        let wait_for = |file: &str| {
+            format!(
+                "set n=0\n:wait\nif exist {file} goto ready\nset /a n+=1\n\
+                 if %n% geq 600 exit /b 9\nping -n 1 -w 100 127.0.0.1 >nul\ngoto wait\n:ready"
+            )
+        };
+        let script = if role == "first" {
+            format!("type nul > first.start\n{}", wait_for("second.start"))
+        } else {
+            format!("type nul > second.start\n{}\nchcp", wait_for("first.done"))
+        };
+        let out = shell_command_on(&script, None, Some(&system32()))
+            .unwrap()
+            .current_dir(std::env::current_dir().unwrap())
+            .run_checked(&quiet(), "script")
+            .unwrap();
+        if role == "first" {
+            std::fs::write("first.done", "").unwrap();
+        } else {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                stdout.contains("65001"),
+                "the first process put the code page back under the second: {stdout}"
+            );
+        }
     }
 
     /// Every test of this module that runs `cmd.exe` through
