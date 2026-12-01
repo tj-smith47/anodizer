@@ -12,13 +12,14 @@ platform = 'cfg(windows)'
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 # The console's code page belongs to the console, and every test process
-# nextest starts shares the one console it runs in. A batch file switches
-# that page to 65001 and puts back the page its own process recorded, so a
-# test in another process saw a page it never set, and the Ctrl+Break test
-# took another process's switch as its child's and broke the child while it
-# was still starting (0xC0000142). The tests that run cmd.exe or read the
-# page run one at a time; `every_test_that_runs_cmd_or_reads_the_console_code_page_is_in_the_console_group`
-# (core `tool_detect.rs`) holds this list to the tests.
+# nextest starts shares the one console it runs in. The tool_detect tests
+# that run cmd.exe or read the page run one at a time, so their batch files
+# never switch that console under each other. A test that reads the page
+# runs on a console of its own (`test_helpers::own_console`), where no hook
+# of another test process reaches it.
+# `every_test_that_runs_cmd_or_reads_the_console_code_page_is_in_the_console_group`
+# and `every_test_reading_the_console_code_page_runs_on_a_console_of_its_own`
+# (core `tool_detect.rs`) hold both.
 [test-groups]
 windows-console = { max-threads = 1 }
 

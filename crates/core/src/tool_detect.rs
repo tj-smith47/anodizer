@@ -1302,6 +1302,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_multi_line_script_leaves_the_console_code_page_as_it_found_it() {
+        if crate::test_helpers::own_console::on_own_console(
+            "tool_detect::tests::a_multi_line_script_leaves_the_console_code_page_as_it_found_it",
+        ) {
+            return;
+        }
         let system32 = system32();
         let tmp = tempfile::tempdir().unwrap();
         let before = settled_code_pages().0;
@@ -1338,6 +1343,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_script_run_for_its_output_leaves_the_users_console_alone() {
+        if crate::test_helpers::own_console::on_own_console(
+            "tool_detect::tests::a_script_run_for_its_output_leaves_the_users_console_alone",
+        ) {
+            return;
+        }
         let system32 = system32();
         let tmp = tempfile::tempdir().unwrap();
         let (pages, _running) = settled_code_pages();
@@ -1383,6 +1393,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn two_multi_line_scripts_run_at_once_and_leave_the_code_pages_as_found() {
+        if crate::test_helpers::own_console::on_own_console(
+            "tool_detect::tests::two_multi_line_scripts_run_at_once_and_leave_the_code_pages_as_found",
+        ) {
+            return;
+        }
         let system32 = system32();
         let tmp = tempfile::tempdir().unwrap();
         let before = settled_code_pages().0;
@@ -1479,6 +1494,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn ctrl_break_during_a_multi_line_script_puts_the_code_pages_back() {
+        if crate::test_helpers::own_console::on_own_console(
+            "tool_detect::tests::ctrl_break_during_a_multi_line_script_puts_the_code_pages_back",
+        ) {
+            return;
+        }
         use std::os::windows::process::CommandExt;
         unsafe extern "system" {
             fn GenerateConsoleCtrlEvent(ctrl_event: u32, process_group_id: u32) -> i32;
@@ -1579,6 +1599,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn two_processes_on_one_console_leave_its_code_pages_as_found() {
+        if crate::test_helpers::own_console::on_own_console(
+            "tool_detect::tests::two_processes_on_one_console_leave_its_code_pages_as_found",
+        ) {
+            return;
+        }
         let (pages, _running) = settled_code_pages();
         let Some(pages) = pages else {
             eprintln!("no console: the processes share none");
@@ -1718,6 +1743,66 @@ mod tests {
             .collect();
         wanted.sort();
         assert_eq!(listed, wanted);
+    }
+
+    /// A test anywhere in the workspace that reads the console's code page
+    /// reads it on a console of its own (`own_console::on_own_console`),
+    /// where no hook another test process runs can switch it. A target a
+    /// test starts as its child shares that test's console and is left out.
+    #[test]
+    fn every_test_reading_the_console_code_page_runs_on_a_console_of_its_own() {
+        use crate::test_helpers::test_sources::{
+            cached_regex, function_bodies, is_test_source_path, production_half, workspace_sources,
+        };
+        let reads =
+            cached_regex(r"\b(console_code_pages?|settled_code_pages)\(\)|chcp|GetConsoleOutputCP");
+        let mut read = 0;
+        let mut shared = Vec::new();
+        for path in workspace_sources() {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let tests = if is_test_source_path(&path) {
+                text.as_str()
+            } else {
+                &text[production_half(&text).len()..]
+            };
+            for body in function_bodies(tests) {
+                let Some(name) = body
+                    .lines()
+                    .next()
+                    .and_then(|head| head.trim_start().strip_prefix("fn "))
+                    .and_then(|head| head.split(['(', '<']).next())
+                else {
+                    continue;
+                };
+                if matches!(
+                    name,
+                    "console_code_page"
+                        | "console_code_pages"
+                        | "settled_code_pages"
+                        | "every_test_reading_the_console_code_page_runs_on_a_console_of_its_own"
+                        | "every_test_that_runs_cmd_or_reads_the_console_code_page_is_in_the_console_group"
+                ) || !body.lines().skip(1).any(|line| reads.is_match(line))
+                    || body.contains("var_os(CTRL_BREAK_TARGET)")
+                    || body.contains("var_os(TWO_PROCESSES_ROLE)")
+                {
+                    continue;
+                }
+                read += 1;
+                let own = body.contains("on_own_console(")
+                    && (body.contains(&format!("::{name}\""))
+                        || body.contains(&format!("\"{name}\"")));
+                if !own {
+                    shared.push(format!("{}: {name}", path.display()));
+                }
+            }
+        }
+        assert!(read >= 6, "read {read} tests reading the console code page");
+        assert!(
+            shared.is_empty(),
+            "read the console they share: {shared:#?}"
+        );
     }
 
     /// The exit status of a one-line and of a multi-line script is the one

@@ -482,9 +482,15 @@ fn still_running(pattern: &str) -> bool {
 /// ends the hook and every process it started with it, and leaves the
 /// console code pages as they were (a Windows host with no `sh` runs the
 /// hook of several lines as a batch file that switches the console to
-/// 65001).
+/// 65001). On Windows it runs on a console of its own, so a hook another
+/// test process runs cannot switch the page it reads.
 #[test]
 fn test_timeout_kills_long_running_release() {
+    if anodizer_core::test_helpers::own_console::on_own_console(
+        "test_timeout_kills_long_running_release",
+    ) {
+        return;
+    }
     // On Unix the hook's own `sleep` must be gone after the exit. Elsewhere
     // the hook waits 8 s and the test checks it never wrote `late`.
     #[cfg(unix)]
