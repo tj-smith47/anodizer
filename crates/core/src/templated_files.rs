@@ -484,7 +484,7 @@ mod tests {
         (
             "core/src/tool_detect/console.rs",
             "",
-            "replace",
+            "replace_record_file",
             "writes the console's code-page record under the user's local application data folder, never under dist, so a dry-run hook running a batch file on the console still puts the user's code page back",
         ),
         (
