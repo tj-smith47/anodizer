@@ -45,3 +45,12 @@ impl DemoPublisher {
         demo_client.get(COMMUNITY_PUSH_SOURCE);
     }
 }
+
+/// A constant alias with a row of its own, wrapped by rustfmt, is held to
+/// that row.
+pub const DEFAULT_GITEA_INSTANCE: &str =
+    COMMUNITY_PUSH_SOURCE;
+
+/// An alias with no row of its own is a read outside any function.
+pub static DEMO_ALIAS: &str =
+    COMMUNITY_PUSH_SOURCE;

@@ -88,9 +88,10 @@ fn live_host_tree(with_consts: bool) -> TempDir {
 }
 
 /// A compiled-in host nobody registered is a way to reach a live registry that
-/// the second scan cannot see, so the first scan refuses the tree by name. A
-/// loopback default needs no row, and a URL written in prose is not a
-/// declaration.
+/// the second scan cannot see, so the first scan refuses the tree by name,
+/// a declaration whose value rustfmt moved to the next line and a `static`
+/// included. A loopback default needs no row, and a URL written in prose is
+/// not a declaration.
 #[test]
 fn an_unregistered_default_host_constant_stops_the_audit() {
     let dir = live_host_tree(true);
@@ -98,6 +99,8 @@ fn an_unregistered_default_host_constant_stops_the_audit() {
 
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("DEMO_PUSH_SOURCE"), "{out}");
+    assert!(out.contains("DEMO_WRAPPED_SOURCE"), "{out}");
+    assert!(out.contains("DEMO_STATIC_SOURCE"), "{out}");
     assert!(!out.contains("DEMO_LOCAL_SOURCE"), "{out}");
     assert!(!out.contains("DEMO_DOC_SOURCE"), "{out}");
     assert!(!out.contains("COMMUNITY_PUSH_SOURCE"), "{out}");
@@ -107,9 +110,11 @@ fn an_unregistered_default_host_constant_stops_the_audit() {
 /// the constant scan, so the audit refuses it by the line its statement starts
 /// on, in each spelling: `unwrap_or`, `unwrap_or_else` with the literal on the
 /// same line or inside a block on the next, a `None =>` or `_ =>` arm,
-/// `map_or`, and the literal wrapped in `String::from`. A loopback or reserved
-/// fallback, a `String::from` that is no fallback, one in prose and one in
-/// test code are not refused.
+/// `map_or`, the literal wrapped in `String::from`, a closure taking a
+/// parameter (`|_|`, `|e|`), a `format!` with a fixed host, an `else` block,
+/// `.or(Some(…))` and `.or_else(|| Some(…))`. A loopback or reserved
+/// fallback, a `String::from` that is no fallback, a `format!` that fills in
+/// the host, one in prose and one in test code are not refused.
 #[test]
 fn a_default_host_written_as_a_literal_fallback_stops_the_audit() {
     let dir = live_host_tree(false);
@@ -134,6 +139,16 @@ fn a_default_host_written_as_a_literal_fallback_stops_the_audit() {
         _ => "https://rpc.demo.io".to_string(),
     }
 }
+fn more(e: Result<String, u8>, o: Option<&str>, h: &str) -> Vec<String> {
+    let a = e.clone().unwrap_or_else(|_| "https://underscore.demo.io".to_string());
+    let b = e.clone().map_or_else(|e| format!("https://maporelse.demo.io/{e}"), |v| v);
+    let c = o.map(String::from).unwrap_or_else(|| format!("https://format.demo.io"));
+    let d = if o.is_some() { h.to_string() } else { "https://else.demo.io".to_string() };
+    let f = o.or(Some("https://orsome.demo.io"));
+    let g = o.or_else(|| Some("https://orelse.demo.io"));
+    let filled = o.map(String::from).unwrap_or_else(|| format!("https://{h}/api"));
+    vec![a, b, c, d, f.unwrap().into(), g.unwrap().into(), filled]
+}
 "#;
     let test = "#[test]\nfn t() { let x = None.unwrap_or(\"https://test.demo.io\"); }\n";
     for (rel, body) in [
@@ -157,6 +172,12 @@ fn a_default_host_written_as_a_literal_fallback_stops_the_audit() {
         (13, "mapor.demo.io"),
         (14, "from.demo.io"),
         (19, "rpc.demo.io"),
+        (23, "underscore.demo.io"),
+        (24, "maporelse.demo.io"),
+        (25, "format.demo.io"),
+        (26, "else.demo.io"),
+        (27, "orsome.demo.io"),
+        (28, "orelse.demo.io"),
     ] {
         assert!(
             out.contains(&format!("crates/demo/src/base.rs:{line}:")) && out.contains(host),
@@ -165,7 +186,7 @@ fn a_default_host_written_as_a_literal_fallback_stops_the_audit() {
     }
     assert_eq!(
         hits(&out).len(),
-        7,
+        13,
         "one line per fallback statement: {out}"
     );
     for host in [
@@ -174,6 +195,7 @@ fn a_default_host_written_as_a_literal_fallback_stops_the_audit() {
         "test.demo.io",
         "plain.demo.io",
         "demo.invalid",
+        "https://{h}",
     ] {
         assert!(!out.contains(host), "{host}: {out}");
     }
@@ -182,8 +204,9 @@ fn a_default_host_written_as_a_literal_fallback_stops_the_audit() {
 /// A production function that reads a registered default host, by name or
 /// through a resolver HOST_RESOLVER names, must be in that constant's row, so
 /// scan 2 judges the tests that drive it. The resolver itself, a registered
-/// function, a registered `Type.method` and a reader HOST_NON_REQUEST lists
-/// are not reported; the same method on another type is.
+/// function, a registered `Type.method`, a reader HOST_NON_REQUEST lists and
+/// a wrapped constant alias with a row of its own are not reported; the same
+/// method on another type and a wrapped `static` alias with no row are.
 #[test]
 fn a_default_host_read_outside_its_row_stops_the_audit() {
     let dir = live_host_tree(false);
@@ -215,6 +238,10 @@ fn a_default_host_read_outside_its_row_stops_the_audit() {
         format!(
             "crates/demo/src/readers.rs:{}: DemoPublisher.preflight reads COMMUNITY_PUSH_SOURCE",
             line("demo_client: &Client")
+        ),
+        format!(
+            "crates/demo/src/readers.rs:{}: a read of COMMUNITY_PUSH_SOURCE outside any function",
+            line("pub static DEMO_ALIAS") + 1
         ),
     ];
     expected.sort();

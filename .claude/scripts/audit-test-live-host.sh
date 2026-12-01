@@ -194,28 +194,43 @@ declare -A HOST_NON_REQUEST=(
 # run_github_backend, and the registries whose host a resolver hands over.
 EXTRA_ENTRIES='close_milestones delete_version github_release_access publish_to_artifactory publish_to_cargo release_preflight run_github_backend version_already_published'
 
-# Scan 1: every non-loopback absolute-URL constant declared in production must
-# have a row above. The URL is read off the CODE half, so a URL inside a
+# Scan 1: every non-loopback absolute-URL constant or static declared in
+# production must have a row above. rustfmt moves a long declaration's value
+# onto the next line, so each declaration is read whole, from its keyword to
+# its `;`. The URL is read off the raw text with comments cut, so a URL in a
 # comment is prose rather than a declaration.
 collect_files CONST_FILES -rlE --include='*.rs' --exclude-dir=target \
-    -- 'const[[:space:]]+[A-Z][A-Z0-9_]*[[:space:]]*:[[:space:]]*&' crates
+    -- '(const|static)[[:space:]]+[A-Z][A-Z0-9_]*[[:space:]]*:' crates
 run_scanner declared_names -f "$LIB_DIR/rust-lex.awk" -f "$LIB_DIR/test-regions.awk" -f - \
     "${CONST_FILES[@]}" <<'AWK'
-    FNR == 1 { whole_file_is_test = is_test_file(FILENAME) }
+    FNR == 1 { whole_file_is_test = is_test_file(FILENAME); decl = "" }
     {
-        if (whole_file_is_test || in_test_region) next
+        if (whole_file_is_test || in_test_region) { decl = ""; next }
         code = strip_code($0)
-        if (code !~ /const[ \t]+[A-Z][A-Z0-9_]*[ \t]*:[ \t]*&/) next
+        raw = $0
+        cmt = comment_part($0)
+        if (substr(cmt, 1, 2) == "//" && length(cmt) <= length(raw))
+            raw = substr(raw, 1, length(raw) - length(cmt))
+        if (decl == "") {
+            if (code !~ /(^|[^A-Za-z0-9_])(const|static)[ \t]+[A-Z][A-Z0-9_]*[ \t]*:/) next
+            decl = raw
+        } else {
+            decl = decl " " raw
+        }
+        if (code !~ /;[ \t]*$/) next
+        d = decl
+        decl = ""
+        gsub(/[[:space:]]+/, " ", d)
         # The literal is elided from the code half, so read the host from the
-        # raw line: only a declaration reaches here.
-        if ($0 !~ /=[ \t]*"https?:\/\//) next
-        if ($0 ~ /"https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)/) next
-        if ($0 ~ /"https?:\/\/(example\.(com|org)|[A-Za-z0-9.-]*\.invalid)/) next
+        # raw text: only a declaration reaches here.
+        if (d !~ /:[ ]?&[^=]*=[ ]?"https?:\/\//) next
+        if (d ~ /"https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)/) next
+        if (d ~ /"https?:\/\/(example\.(com|org)|[A-Za-z0-9.-]*\.invalid)/) next
         # Schema and predicate identifiers name a vocabulary, not a service.
-        if ($0 ~ /"https?:\/\/(in-toto\.io|slsa\.dev|schemas\.microsoft\.com|www\.w3\.org|json-schema\.org)/) next
-        name = $0
-        sub(/^.*const[ \t]+/, "", name)
-        sub(/[ \t]*:.*$/, "", name)
+        if (d ~ /"https?:\/\/(in-toto\.io|slsa\.dev|schemas\.microsoft\.com|www\.w3\.org|json-schema\.org)/) next
+        match(d, /(^|[^A-Za-z0-9_])(const|static) [A-Z][A-Z0-9_]*/)
+        name = substr(d, RSTART, RLENGTH)
+        sub(/^.*(const|static) /, "", name)
         print name
     }
 AWK
@@ -245,9 +260,12 @@ fi
 # Scan 1b: a default host written as a literal fallback is a default host scan
 # 1 cannot see, so it must be named as a constant and registered. The
 # spellings: `_ => "https://…"`, `None => "https://…"`, `unwrap_or("https://…")`,
-# `unwrap_or_else(|| "https://…"…)`, `map_or("https://…", …)`,
-# `map_or_else(|| "https://…", …)`, each also with the literal wrapped in
-# `String::from(…)` or behind a `{` block. rustfmt breaks a long statement
+# `unwrap_or_else(|…| "https://…"…)`, `map_or("https://…", …)`,
+# `map_or_else(|…| "https://…", …)`, `else { "https://…" }`,
+# `.or(Some("https://…"))`, `.or_else(|…| Some("https://…"))`, the closure
+# taking any parameters, each also with the literal wrapped in
+# `String::from(…)` or `format!(…)` (unless the format fills in the host) or
+# behind a `{` block. rustfmt breaks a long statement
 # over several lines, so the scan reads each statement whole: lines join
 # until the parentheses balance and the line ends in `;`, `,`, `{` or `}`,
 # and the joined text has its whitespace squeezed.
@@ -285,10 +303,12 @@ if [[ ${#FALLBACK_FILES[@]} -gt 0 ]]; then
         gsub(/\( /, "(", s)
         gsub(/ \)/, ")", s)
         rest = s
-        while (match(rest, /(^|[^A-Za-z0-9_])((_|None) ?=> ?|unwrap_or ?\(|unwrap_or_else ?\(\|\| ?|map_or ?\(|map_or_else ?\(\|\| ?)(\{ ?)?(String::from ?\()?"https?:\/\//)) {
+        while (match(rest, /(^|[^A-Za-z0-9_])((_|None) ?=> ?|unwrap_or ?\(|(unwrap_or_else|map_or_else|or_else) ?\(\|[^|]*\| ?|map_or ?\(|else ?|or ?\()(\{ ?)?(Some ?\()?((String::from|format!) ?\()?"https?:\/\//)) {
             url = substr(rest, RSTART, RLENGTH)
             rest = substr(rest, RSTART + RLENGTH)
             sub(/^.*"https?:\/\//, "", url)
+            # A host the format string fills in is no default host.
+            if (rest ~ /^\{/) continue
             if (rest ~ /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)/) continue
             if (rest ~ /^(example\.(com|org)|[A-Za-z0-9.-]*\.invalid)/) continue
             printf("%s:%d: %s\n", stmt_file, stmt_line, s)
@@ -358,6 +378,7 @@ if [[ ${#READER_FILES[@]} -gt 0 ]]; then
         reset_lex()
         whole_file_is_test = is_test_file(FILENAME)
         depth = 0; fn_open = 0; n_impl = 0; impl_pending = 0; impl_head = ""
+        decl_open = ""
     }
     {
         if (whole_file_is_test || in_test_region) next
@@ -459,14 +480,17 @@ if [[ ${#READER_FILES[@]} -gt 0 ]]; then
                     printf("R\t%s\t%s\t%s:%d\n", cs[j], fn_qual, FILENAME, fn_line)
         }
     }
+    # A declaration rustfmt wraps carries its value on the lines after the
+    # one naming it, so the name is kept until the `;` ends it.
     function outside(code, caps,   i, decl) {
         if (code ~ /^[ \t]*(pub([ \t]*\([^)]*\))?[ \t]+)?use[ \t]/) return
-        decl = "-"
-        if (code ~ /const[ \t]+[A-Z][A-Z0-9_]*[ \t]*:/) {
-            decl = code
-            sub(/^.*const[ \t]+/, "", decl)
-            sub(/[ \t]*:.*$/, "", decl)
+        decl = (decl_open != "" ? decl_open : "-")
+        if (match(code, /(^|[^A-Za-z0-9_])(const|static)[ \t]+[A-Z][A-Z0-9_]*/)) {
+            decl = substr(code, RSTART, RLENGTH)
+            sub(/^.*(const|static)[ \t]+/, "", decl)
         }
+        decl_open = (code ~ /;[ \t]*$/ ? "" : decl)
+        if (decl_open == "-") decl_open = ""
         for (i = 1; i <= n_consts; i++) {
             if (decl == const_list[i]) continue
             if (names_const(code, caps, const_list[i]))
