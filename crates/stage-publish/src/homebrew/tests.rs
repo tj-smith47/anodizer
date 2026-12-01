@@ -7604,7 +7604,9 @@ fn rendered_casks_pass_brew_style_opt_in() {
 
     for (stem, body) in style_fixture_casks() {
         std::fs::write(&cask_path, &body).expect("write cask");
-        let out = brew(&["style", "--cask", cask_path.to_str().expect("utf-8 path")]);
+        // By its name in the tap: Homebrew 7.0.18 no longer loads a cask
+        // from a path.
+        let out = brew(&["style", "--cask", &format!("{tap}/mytool")]);
         let report = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
