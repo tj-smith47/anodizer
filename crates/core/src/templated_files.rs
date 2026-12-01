@@ -483,9 +483,15 @@ mod tests {
     const UNGATED_WRITERS: &[(&str, &str, &str, &str)] = &[
         (
             "core/src/tool_detect/console.rs",
-            "Record",
-            "update",
-            "writes the console's code-page record in the temporary directory, never under dist, so a dry-run hook running a batch file on the console still puts the user's code page back",
+            "",
+            "replace",
+            "writes the console's code-page record under the user's local application data folder, never under dist, so a dry-run hook running a batch file on the console still puts the user's code page back",
+        ),
+        (
+            "core/src/tool_detect/console.rs",
+            "",
+            "record_dir",
+            "creates the folder of the console's code-page record under the user's local application data folder, never under dist, for the same reason",
         ),
         (
             "core/src/git/tree_guard.rs",

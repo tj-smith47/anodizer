@@ -264,7 +264,7 @@ pub fn command_in(
 /// | Linux, macOS, other Unix | `sh -c <script>` |
 /// | Windows with a `sh` on `PATH` (Git for Windows, MSYS2, Cygwin) | `sh -c <script>` |
 /// | Windows with no `sh`, one-line script | `cmd.exe /d /s /c "<script>"` (`%ComSpec%` when set) |
-/// | Windows with no `sh`, multi-line script | `cmd.exe /d /s /c ""<file>""`, the script written to a temporary `.cmd` file |
+/// | Windows with no `sh`, multi-line script | `cmd.exe /d /s /c ""<file>""`, the script written to a `.cmd` file in the temp directory |
 ///
 /// `cmd.exe` is part of every Windows install, so a hook such as
 /// `powershell -NoProfile -Command ...` runs on a host that has no POSIX
@@ -278,7 +278,7 @@ pub fn command_in(
 ///
 /// `cmd.exe /c` reads only the first line of its command line, so a script
 /// of several lines is written to a batch file of a random name in the
-/// temporary directory, saved as UTF-8, and `cmd.exe` runs that file. Blank
+/// temp directory, saved as UTF-8, and `cmd.exe` runs that file. Blank
 /// lines before the first command and after the last do not count, so
 /// `"echo a\n\n"` is a one-line script; a blank line between two commands
 /// is kept. The file switches its console to code page 65001 (UTF-8)
@@ -431,7 +431,9 @@ impl BatchRun {
     fn start() -> Self {
         let mut running = running_batch_files();
         // Entered under the lock, so no batch file of this process has
-        // switched the console to 65001 yet.
+        // switched the console to 65001 yet. The lock is then held while
+        // `enter` waits for another process's read and write of the shared
+        // record, at most `console::RECORD_WAIT_MS` (10 s).
         #[cfg(windows)]
         if *running == 0 {
             console::enter();
@@ -508,7 +510,7 @@ pub(crate) fn shell_command_on(
         file.write_all(batch_file_text(&lines).as_bytes())?;
         let file = file.into_temp_path();
         // `/s` drops the outer pair of quotes and keeps the inner pair, so a
-        // temporary directory with a space or a `&` in its path still names
+        // temp directory with a space or a `&` in its path still names
         // the one file.
         command.raw_arg(format!(
             "/d /s /c \"\"{}\"\"",
