@@ -472,7 +472,7 @@ fn cmd_print_lines(text: &str, to_stderr: bool) -> String {
 /// env mutex is still held.
 pub struct PathGuard {
     _path: super::env::EnvGuard,
-    _lock: std::sync::MutexGuard<'static, ()>,
+    _lock: super::env::EnvLock,
 }
 
 #[cfg(unix)]

@@ -202,7 +202,7 @@ fn crates_io_api_refused() -> (
     anodizer_core::test_helpers::env::EnvGuard,
     anodizer_core::test_helpers::env::EnvGuard,
     anodizer_core::test_helpers::network_guard::OfflineProcess,
-    std::sync::MutexGuard<'static, ()>,
+    anodizer_core::test_helpers::env::EnvLock,
 ) {
     use anodizer_core::test_helpers::env::{EnvGuard, env_mutex};
     let lock = env_mutex().lock().unwrap_or_else(|e| e.into_inner());

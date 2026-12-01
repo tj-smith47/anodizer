@@ -28,14 +28,66 @@
 
 // path-stubs: none — the swap under test points PATH at a directory that does not exist
 
-use std::sync::{Mutex, OnceLock};
+use std::cell::Cell;
+use std::sync::{LockResult, Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// Process-wide mutex shared by every test that mutates the env. Lazily
 /// initialised on first call; safe to drop the returned guard with
 /// `let _g = env_mutex().lock()....`
-pub fn env_mutex() -> &'static Mutex<()> {
-    static M: OnceLock<Mutex<()>> = OnceLock::new();
-    M.get_or_init(|| Mutex::new(()))
+///
+/// The lock does not nest. A thread that asks for it while it still holds
+/// it (directly, through a [`super::fake_tool::FakeToolDir`] activation, or
+/// through [`super::network_guard::offline_process_locked`]) panics at once
+/// with the remedy instead of waiting for itself until the test runner's
+/// timeout.
+pub fn env_mutex() -> &'static EnvMutex {
+    static M: OnceLock<EnvMutex> = OnceLock::new();
+    M.get_or_init(|| EnvMutex(Mutex::new(())))
+}
+
+/// The env lock; see [`env_mutex`].
+pub struct EnvMutex(Mutex<()>);
+
+/// The held env lock. Releases the lock, and the thread's claim on it, when
+/// dropped.
+pub struct EnvLock {
+    _guard: MutexGuard<'static, ()>,
+}
+
+thread_local! {
+    static HOLDS_ENV_LOCK: Cell<bool> = const { Cell::new(false) };
+}
+
+impl EnvMutex {
+    /// Takes the lock, as [`Mutex::lock`] does; a poisoned lock hands the
+    /// guard back through the error, so `unwrap_or_else(|e| e.into_inner())`
+    /// recovers it.
+    pub fn lock(&'static self) -> LockResult<EnvLock> {
+        assert!(
+            !HOLDS_ENV_LOCK.get(),
+            "the env lock was asked for on a thread that still holds it (directly, through a \
+             FakeToolDir activation or through offline_process_locked); it does not nest: drop \
+             the earlier guard first, or call offline_process() in place of \
+             offline_process_locked() under a lock the test already holds"
+        );
+        let (guard, poisoned) = match self.0.lock() {
+            Ok(guard) => (guard, false),
+            Err(e) => (e.into_inner(), true),
+        };
+        HOLDS_ENV_LOCK.set(true);
+        let lock = EnvLock { _guard: guard };
+        if poisoned {
+            Err(PoisonError::new(lock))
+        } else {
+            Ok(lock)
+        }
+    }
+}
+
+impl Drop for EnvLock {
+    fn drop(&mut self) {
+        HOLDS_ENV_LOCK.set(false);
+    }
 }
 
 /// RAII env-var override that restores the prior value on drop, so a panicking
@@ -96,6 +148,39 @@ impl Drop for EnvGuard {
 #[cfg(test)]
 mod tests {
     use super::{EnvGuard, env_mutex};
+
+    /// A second take of the lock on the thread that holds it panics at once,
+    /// whichever helper took the first, and the lock is free again once the
+    /// first guard drops.
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn a_second_take_on_the_holding_thread_panics_instead_of_waiting_for_itself() {
+        let tools = crate::test_helpers::fake_tool::FakeToolDir::new();
+        for first in ["env_mutex", "activate", "offline_process_locked"] {
+            let held: Box<dyn std::any::Any> = match first {
+                "env_mutex" => Box::new(env_mutex().lock().unwrap_or_else(|e| e.into_inner())),
+                "activate" => Box::new(tools.activate()),
+                _ => Box::new(crate::test_helpers::network_guard::offline_process_locked()),
+            };
+            for second in ["env_mutex", "offline_process_locked"] {
+                let nested = std::panic::catch_unwind(|| match second {
+                    "env_mutex" => drop(env_mutex().lock()),
+                    _ => drop(crate::test_helpers::network_guard::offline_process_locked()),
+                });
+                let payload = nested
+                    .err()
+                    .unwrap_or_else(|| panic!("{second} after {first} must panic"));
+                let message = payload
+                    .downcast_ref::<&str>()
+                    .map(|m| m.to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_default();
+                assert!(message.contains("does not nest"), "{message}");
+            }
+            drop(held);
+            drop(env_mutex().lock().unwrap_or_else(|e| e.into_inner()));
+        }
+    }
 
     /// The guard's whole reason to exist: the paired set/restore idiom it
     /// replaces restores nothing when the body between the two halves unwinds,

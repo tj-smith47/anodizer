@@ -214,38 +214,21 @@ pub fn offline_process() -> OfflineProcess {
 /// ```
 pub struct LockedOfflineProcess {
     offline: OfflineProcess,
-    _lock: std::sync::MutexGuard<'static, ()>,
+    _lock: super::env::EnvLock,
 }
 
 /// Takes the env lock, then puts this test process behind the recording
 /// proxy; see [`LockedOfflineProcess`].
 ///
-/// The env lock does not nest, so a second call on a thread that still
-/// holds the first guard panics at once instead of waiting for itself
-/// until the test runner's timeout.
+/// The env lock does not nest, so a call on a thread that still holds it
+/// panics at once (see [`super::env::env_mutex`]).
 pub fn offline_process_locked() -> LockedOfflineProcess {
-    assert!(
-        !HOLDS_OFFLINE_LOCK.get(),
-        "offline_process_locked called while this thread still holds an earlier guard; \
-         drop that guard (or take this one after the helper that holds it returns)"
-    );
     let lock = super::env::env_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    HOLDS_OFFLINE_LOCK.set(true);
     LockedOfflineProcess {
         offline: offline_process(),
         _lock: lock,
-    }
-}
-
-thread_local! {
-    static HOLDS_OFFLINE_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-impl Drop for LockedOfflineProcess {
-    fn drop(&mut self) {
-        HOLDS_OFFLINE_LOCK.set(false);
     }
 }
 
@@ -396,15 +379,6 @@ impl Drop for Offline {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_nested_offline_guard_panics_instead_of_waiting_for_itself() {
-        let outer = super::offline_process_locked();
-        let nested = std::panic::catch_unwind(super::offline_process_locked);
-        assert!(nested.is_err(), "a nested guard must panic");
-        drop(outer);
-        drop(super::offline_process_locked());
-    }
-
     use super::*;
 
     /// A request sent through the proxy variables is recorded and fails the
@@ -742,6 +716,7 @@ mod tests {
         r"|\b(?:blocking_client(?:_no_redirect)?|async_client)\s*\(",
         r"|\.\s*(?:blocking|async)_builder\s*\(",
         r"|\brefusing_addr\s*\(|\bTcpListener::bind\s*\(",
+        r"|\bClient::new\s*\(|\bTcpStream::connect\w*\s*\(|\bOctocrab::builder\s*\(",
     );
 
     /// A responder function that sends or serves requests: the name decides,
@@ -1151,6 +1126,12 @@ mod tests {
             "fn t() { let c = TWO_SECONDS\n    .async_builder(L)\n    .build(); }",
             "fn t() { let a = refusing_addr(); }",
             "fn t() { let l = std::net::TcpListener::bind(\"127.0.0.1:0\"); }",
+            "use reqwest::blocking::Client;\nfn t() { let c = Client::new(); }",
+            "use reqwest::Client;\nfn t() { let c = Client::new(); }",
+            "fn t() { let s = std::net::TcpStream::connect(addr); }",
+            "fn t() { let s = TcpStream::connect_timeout(&addr, D); }",
+            "fn t() { let s = tokio::net::TcpStream::connect(addr).await; }",
+            "fn t() { let o = octocrab::Octocrab::builder().base_uri(B).build(); }",
         ] {
             assert_eq!(unguarded_in_process_requests(path, body), 1, "{body}");
             let guarded = body.replacen('{', "{ let _o = offline_process();", 1);
