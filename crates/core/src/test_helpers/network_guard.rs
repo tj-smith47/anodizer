@@ -219,13 +219,33 @@ pub struct LockedOfflineProcess {
 
 /// Takes the env lock, then puts this test process behind the recording
 /// proxy; see [`LockedOfflineProcess`].
+///
+/// The env lock does not nest, so a second call on a thread that still
+/// holds the first guard panics at once instead of waiting for itself
+/// until the test runner's timeout.
 pub fn offline_process_locked() -> LockedOfflineProcess {
+    assert!(
+        !HOLDS_OFFLINE_LOCK.get(),
+        "offline_process_locked called while this thread still holds an earlier guard; \
+         drop that guard (or take this one after the helper that holds it returns)"
+    );
     let lock = super::env::env_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    HOLDS_OFFLINE_LOCK.set(true);
     LockedOfflineProcess {
         offline: offline_process(),
         _lock: lock,
+    }
+}
+
+thread_local! {
+    static HOLDS_OFFLINE_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl Drop for LockedOfflineProcess {
+    fn drop(&mut self) {
+        HOLDS_OFFLINE_LOCK.set(false);
     }
 }
 
@@ -376,6 +396,15 @@ impl Drop for Offline {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_nested_offline_guard_panics_instead_of_waiting_for_itself() {
+        let outer = super::offline_process_locked();
+        let nested = std::panic::catch_unwind(super::offline_process_locked);
+        assert!(nested.is_err(), "a nested guard must panic");
+        drop(outer);
+        drop(super::offline_process_locked());
+    }
+
     use super::*;
 
     /// A request sent through the proxy variables is recorded and fails the
