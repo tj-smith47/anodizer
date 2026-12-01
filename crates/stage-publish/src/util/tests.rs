@@ -987,11 +987,15 @@ mod redact_output_token_tests {
     /// `cmd /c exit 0` (Windows) just to obtain a real `ExitStatus` value,
     /// since `ExitStatus` cannot be constructed directly in stable Rust.
     fn failing_output(stderr: &[u8], stdout: &[u8]) -> Output {
+        // cmd runs in a directory of its own, so a test that deletes the
+        // process cwd cannot fail it with "The current directory is invalid".
+        let dir = tempfile::tempdir().unwrap();
         let real = std::process::Command::new("true")
             .output()
             .or_else(|_| {
                 std::process::Command::new("cmd")
                     .args(["/c", "exit", "0"])
+                    .current_dir(dir.path())
                     .output()
             })
             .unwrap();

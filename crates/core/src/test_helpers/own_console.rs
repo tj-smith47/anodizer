@@ -93,14 +93,64 @@ fn run_on_new_console(test: &str) {
             .spawn()
             .expect("own_console: start the test on a new console"),
     );
-    let status = child.0.wait().expect("own_console: wait for the child");
+    let deadline = std::time::Instant::now() + CHILD_LIMIT;
+    let status = loop {
+        if let Some(status) = child.0.try_wait().expect("own_console: wait for the child") {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            drop(child);
+            let out = std::fs::read_to_string(&log_path).unwrap_or_default();
+            panic!(
+                "{test} did not finish on its own console within {}s and was killed:\n{out}",
+                CHILD_LIMIT.as_secs()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
     let out = std::fs::read_to_string(&log_path).unwrap_or_default();
     assert!(status.success(), "{test} failed on its own console:\n{out}");
     assert!(
-        out.contains("1 passed"),
+        ran_exactly_one_test(&out),
         "{test} did not run exactly one test on its own console:\n{out}"
     );
 }
 
+/// How long the child may run: under the 180 s at which nextest ends the
+/// calling test (`.config/nextest.toml`), so a hung child fails with its
+/// output instead of a bare timeout.
+#[cfg(windows)]
+const CHILD_LIMIT: std::time::Duration = std::time::Duration::from_secs(150);
+
+/// Whether the libtest summary of `out` reports one test passed. The child
+/// runs with `--nocapture`, so the body's own output is in `out` too; only
+/// the summary line is read.
+#[cfg(any(windows, test))]
+fn ran_exactly_one_test(out: &str) -> bool {
+    out.lines()
+        .any(|line| line.starts_with("test result: ok. 1 passed;"))
+}
+
 #[cfg(not(windows))]
 fn run_on_new_console(_test: &str) {}
+
+#[cfg(test)]
+mod tests {
+    use super::ran_exactly_one_test;
+
+    #[test]
+    fn only_the_summary_line_counts_the_tests_run() {
+        assert!(ran_exactly_one_test(
+            "running 1 test\ntest a ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.01s\n"
+        ));
+        assert!(!ran_exactly_one_test(
+            "the body printed 1 passed\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out\n"
+        ));
+        assert!(!ran_exactly_one_test(
+            "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        ));
+        assert!(!ran_exactly_one_test(
+            "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        ));
+    }
+}

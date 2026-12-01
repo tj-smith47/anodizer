@@ -46,7 +46,11 @@ fn the_config_worker_carries_the_callers_thread_state() {
 /// the bodies of the functions the load calls in it: by path
 /// (`crate::run::fixed_limit(`), through a module import (`run::f(`) or by
 /// the bare name an item import binds (`f(`), since its other functions are
-/// not run by the load.
+/// not run by the load. A path through `super::` is read as the `crate::`
+/// path it resolves to, a glob import (`use crate::x::*;`) binds every bare
+/// call, an item import of a type or module is followed through its path
+/// (`Limit::of(`, `exec::f(`), and a function passed by name
+/// (`map(f)`, `map(crate::x::f)`) counts as called.
 fn config_load_code(readers: &regex::Regex) -> Vec<(String, String)> {
     let sources: Vec<(String, String)> = production_corpus()
         .iter()
@@ -120,6 +124,32 @@ fn use_tree_paths(tree: &str) -> Vec<(Vec<String>, String)> {
     out
 }
 
+/// `code`, of the core source at `path`, with every `super::` path written
+/// as the `crate::` path it names: `super::x` in `config/load.rs` is
+/// `crate::config::x`, and in `config/mod.rs` `crate::x`.
+fn resolve_super_paths(path: &str, code: &str) -> String {
+    let Some(at) = path.find("crates/core/src/") else {
+        return code.to_string();
+    };
+    let rest = path[at + "crates/core/src/".len()..].trim_end_matches(".rs");
+    let mut module: Vec<&str> = rest.split('/').collect();
+    if matches!(module.last(), Some(&"mod" | &"lib")) {
+        module.pop();
+    }
+    cached_regex(r"\b((?:super\s*::\s*)+)")
+        .replace_all(code, |c: &regex::Captures| {
+            let ups = c[1].matches("super").count();
+            let kept = module.len().saturating_sub(ups);
+            let mut resolved = String::from("crate::");
+            for segment in &module[..kept] {
+                resolved.push_str(segment);
+                resolved.push_str("::");
+            }
+            resolved
+        })
+        .into_owned()
+}
+
 /// [`config_load_code`] over `sources`, given as `(path, production text)`.
 fn config_load_code_in(
     sources: &[(String, String)],
@@ -127,7 +157,7 @@ fn config_load_code_in(
 ) -> Vec<(String, String)> {
     use crate::test_helpers::test_sources::function_bodies;
     let named = cached_regex(
-        r"\b(?:crate|anodizer_core)::([a-z_][a-z0-9_]*)((?:::[A-Za-z_][A-Za-z0-9_]*)*)\(",
+        r"\b(?:crate|anodizer_core)::([a-z_][a-z0-9_]*)((?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*[(),]",
     );
     let imports = cached_regex(r"\buse\s+(crate|anodizer_core)\s*::\s*([^;]*);");
     let module_of = |path: &str| -> Option<String> {
@@ -162,6 +192,11 @@ fn config_load_code_in(
             }
             let core = path.contains("crates/core/src/");
             let code = without_comments(text);
+            let code = if core {
+                resolve_super_paths(path, &code)
+            } else {
+                code
+            };
             let mut name = |module: &str, function: &str| {
                 if module == "test_helpers" {
                 } else if owners.contains(module) {
@@ -185,14 +220,29 @@ fn config_load_code_in(
                         name(module, "");
                         continue;
                     }
-                    let call = if item.len() == 1 {
-                        format!(r"(?:^|[^A-Za-z0-9_:.]){bound}((?:::[A-Za-z_][A-Za-z0-9_]*)+)\s*\(")
+                    // A glob binds every name, so every bare call or name
+                    // passed is read as one of the owner's functions.
+                    let bound = if bound == "*" {
+                        "[A-Za-z_][A-Za-z0-9_]*".to_string()
                     } else {
-                        format!(r"(?:^|[^A-Za-z0-9_:.])(){bound}\s*\(")
+                        regex::escape(&bound)
+                    };
+                    let call = if item.len() == 1 {
+                        format!(
+                            r"(?:^|[^A-Za-z0-9_:.])(?:{bound})((?:::[A-Za-z_][A-Za-z0-9_]*)+)\s*[(),]"
+                        )
+                    } else {
+                        format!(
+                            r"(?:^|[^A-Za-z0-9_:.])({bound})((?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*[(),]"
+                        )
                     };
                     for c in cached_regex(&call).captures_iter(&code) {
                         let function = if item.len() == 1 {
                             c[1].rsplit("::").next().unwrap_or_default().to_string()
+                        } else if !c[2].is_empty() {
+                            c[2].rsplit("::").next().unwrap_or_default().to_string()
+                        } else if item.last().is_some_and(|last| last == "*") {
+                            c[1].to_string()
                         } else {
                             item.last().cloned().unwrap_or_default()
                         };
@@ -258,13 +308,35 @@ fn the_config_load_walk_follows_every_import_spelling() {
         source("crates/core/src/unnamed.rs", "pub fn never() {}"),
         source(
             "crates/core/src/owner.rs",
-            "pub fn read_state() {}\npub fn by_import() {\n    BODY_A\n}\npub fn renamed() {\n    BODY_B\n}\npub fn through_alias() {\n    BODY_C\n}\npub fn by_path() {\n    BODY_D\n}\npub fn not_called() {\n    BODY_E\n}",
+            "pub fn read_state() {}\npub fn by_import() {\n    BODY_A\n}\npub fn renamed() {\n    BODY_B\n}\npub fn through_alias() {\n    BODY_C\n}\npub fn by_path() {\n    BODY_D\n}\npub fn not_called() {\n    BODY_E\n}\npub fn globbed() {\n    BODY_F\n}\nimpl Limit {\n    pub fn of_limit() {\n        BODY_G\n    }\n}\npub fn by_super() {\n    BODY_I\n}\npub fn by_super_import() {\n    BODY_J\n}\npub fn passed() {\n    BODY_K\n}\npub fn passed_by_path() {\n    BODY_L\n}",
         ),
+        source(
+            "crates/core/src/globber.rs",
+            "use crate::owner::*;\nuse crate::owner::Limit;\nuse crate::owner::passed;\nuse crate::run2::exec;\nfn g() { globbed(); Limit::of_limit(); exec::exec_fn(); [1].map(passed); [2].map(crate::owner::passed_by_path); }",
+        ),
+        source(
+            "crates/core/src/run2/mod.rs",
+            "pub fn read_state() {}\npub fn untouched() {\n    BODY_M\n}",
+        ),
+        source(
+            "crates/core/src/run2/exec.rs",
+            "pub fn exec_fn() {\n    BODY_H\n}",
+        ),
+        source(
+            "crates/core/src/config/sub.rs",
+            "use super::super::owner::by_super_import;\nfn s() { super::super::owner::by_super(); by_super_import(); super::super::epsilon::go(); }",
+        ),
+        source("crates/core/src/epsilon.rs", "pub fn go() {}"),
     ];
+    let mut sources = sources.to_vec();
+    sources[0]
+        .1
+        .push_str("\nfn more() { crate::globber::g(); }");
     let code = config_load_code_in(&sources, readers);
+    let owned = |path: &str| path.ends_with("owner.rs") || path.contains("/run2/");
     let mut whole: Vec<&str> = code
         .iter()
-        .filter(|(path, _)| !path.ends_with("owner.rs"))
+        .filter(|(path, _)| !owned(path))
         .map(|(path, _)| path.as_str())
         .collect();
     whole.sort_unstable();
@@ -274,17 +346,26 @@ fn the_config_load_walk_follows_every_import_spelling() {
             "crates/core/src/alpha.rs",
             "crates/core/src/beta.rs",
             "crates/core/src/config/mod.rs",
+            "crates/core/src/config/sub.rs",
             "crates/core/src/delta/mod.rs",
+            "crates/core/src/epsilon.rs",
             "crates/core/src/gamma.rs",
+            "crates/core/src/globber.rs",
         ]
     );
     let mut bodies: Vec<String> = code
         .iter()
-        .filter(|(path, _)| path.ends_with("owner.rs"))
+        .filter(|(path, _)| owned(path))
         .map(|(_, body)| body.trim().trim_end_matches('}').trim().to_string())
         .collect();
     bodies.sort_unstable();
-    assert_eq!(bodies, ["BODY_A", "BODY_B", "BODY_C", "BODY_D"]);
+    assert_eq!(
+        bodies,
+        [
+            "BODY_A", "BODY_B", "BODY_C", "BODY_D", "BODY_F", "BODY_G", "BODY_H", "BODY_I",
+            "BODY_J", "BODY_K", "BODY_L"
+        ]
+    );
 }
 
 #[test]

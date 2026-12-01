@@ -23,11 +23,38 @@ fn sh(script: &str) -> Command {
 /// `cmd /c` wrapper — the Windows analogue of [`sh`] for the Windows-only
 /// tests, which need batch syntax (`start /b`, `&`) rather than a POSIX
 /// shell snippet.
+///
+/// It runs in a temporary directory of its own, kept until the wrapper is
+/// dropped, so a test that moves the process cwd into a directory it then
+/// deletes cannot fail it with "The current directory is invalid".
 #[cfg(windows)]
-fn cmd_c(script: &str) -> Command {
-    let mut c = Command::new("cmd");
-    c.arg("/c").arg(script);
-    c
+fn cmd_c(script: &str) -> CmdC {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cmd = Command::new("cmd");
+    cmd.arg("/c").arg(script).current_dir(dir.path());
+    CmdC { cmd, _dir: dir }
+}
+
+/// A [`cmd_c`] command and the directory it runs in.
+#[cfg(windows)]
+struct CmdC {
+    cmd: Command,
+    _dir: tempfile::TempDir,
+}
+
+#[cfg(windows)]
+impl std::ops::Deref for CmdC {
+    type Target = Command;
+    fn deref(&self) -> &Command {
+        &self.cmd
+    }
+}
+
+#[cfg(windows)]
+impl std::ops::DerefMut for CmdC {
+    fn deref_mut(&mut self) -> &mut Command {
+        &mut self.cmd
+    }
 }
 
 /// Count capture records at a given level (the public `LogCapture`
@@ -919,26 +946,64 @@ fn the_stdin_writer_closes_the_pipe_promptly_after_a_cut_off() {
 #[test]
 #[cfg(windows)]
 fn a_grandchild_holding_the_pipes_ends_the_drain_after_the_window_windows() {
-    /// Ends the grandchild by the pid it wrote, so it does not outlive the
-    /// test holding the handles the test process inherited from its runner.
+    /// Ends the grandchild named by the pid and creation time it wrote, so
+    /// it does not outlive the test holding the handles the test process
+    /// inherited from its runner. The process is ended through the handle
+    /// its creation time was checked on, so a pid handed to another process
+    /// since is never ended.
     struct EndGrandchild(std::path::PathBuf);
     impl Drop for EndGrandchild {
         fn drop(&mut self) {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            let pid = loop {
+            unsafe extern "system" {
+                fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+                fn GetProcessTimes(
+                    process: *mut std::ffi::c_void,
+                    creation: *mut u64,
+                    exit: *mut u64,
+                    kernel: *mut u64,
+                    user: *mut u64,
+                ) -> i32;
+                fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+                fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+            }
+            const PROCESS_TERMINATE: u32 = 0x0001;
+            const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+            // The grandchild writes the file right after it starts, before
+            // `run_capture` returns; a test that failed earlier started none,
+            // so a short wait is enough.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let named = loop {
                 let read = std::fs::read_to_string(&self.0).unwrap_or_default();
-                if let Ok(pid) = read.trim().parse::<u32>() {
-                    break Some(pid);
+                let mut words = read.split_whitespace();
+                if let (Some(Ok(pid)), Some(Ok(created))) = (
+                    words.next().map(str::parse::<u32>),
+                    words.next().map(str::parse::<u64>),
+                ) {
+                    break Some((pid, created));
                 }
                 if Instant::now() > deadline {
                     break None;
                 }
                 std::thread::sleep(Duration::from_millis(100));
             };
-            if let Some(pid) = pid {
-                let _ = Command::new("taskkill")
-                    .args(["/F", "/PID", &pid.to_string()])
-                    .output();
+            let Some((pid, created)) = named else { return };
+            // SAFETY: the handle is checked, read, used and closed here.
+            unsafe {
+                let process = OpenProcess(
+                    PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    pid,
+                );
+                if process.is_null() {
+                    return;
+                }
+                let (mut start, mut exit, mut kernel, mut user) = (0, 0, 0, 0);
+                if GetProcessTimes(process, &mut start, &mut exit, &mut kernel, &mut user) != 0
+                    && start == created
+                {
+                    TerminateProcess(process, 1);
+                }
+                CloseHandle(process);
             }
         }
     }
@@ -951,7 +1016,8 @@ fn a_grandchild_holding_the_pipes_ends_the_drain_after_the_window_windows() {
     let out = run_capture(
         &mut cmd_c(&format!(
             "start /b powershell -NoProfile -NonInteractive -Command \
-             $PID ^| Out-File -Encoding ascii '{}'; Start-Sleep -Seconds 30 & echo started",
+             $PID.ToString() + ' ' + [Diagnostics.Process]::GetCurrentProcess().StartTime.ToFileTimeUtc() \
+             ^| Out-File -Encoding ascii '{}'; Start-Sleep -Seconds 30 & echo started",
             pid_file.display()
         )),
         &log,
@@ -1298,6 +1364,7 @@ fn an_exit_import_is_found_in_every_spelling() {
 const RECORDERS: &[(&str, &str)] = &[
     ("core/src/run/untimed.rs", "spawn_recorded"),
     ("core/src/run/untimed.rs", "ending_tool_output_reading"),
+    ("core/src/run/untimed.rs", "start"),
     ("core/src/run/exec.rs", "capture_inner"),
 ];
 
