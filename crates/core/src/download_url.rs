@@ -15,7 +15,7 @@ use crate::scm::ScmTokenType;
 use anyhow::{Context as _, Result};
 
 /// The gitlab.com host release download URLs are built on when no `gitlab_urls.download` is set.
-const GITLAB_COM_DOWNLOAD: &str = "https://gitlab.com";
+pub const GITLAB_COM_DOWNLOAD: &str = "https://gitlab.com";
 
 /// Seed the derived download URL onto every url-less artifact of one crate,
 /// mirroring the release stage's derivation so a pre-release validation pass

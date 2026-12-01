@@ -88,7 +88,7 @@ pub fn default_download_url(token_type: ScmTokenType, custom_url: Option<&str>) 
 
     match token_type {
         ScmTokenType::GitHub => crate::github_host::GITHUB_WEB.to_string(),
-        ScmTokenType::GitLab => "https://gitlab.com".to_string(),
+        ScmTokenType::GitLab => crate::download_url::GITLAB_COM_DOWNLOAD.to_string(),
         ScmTokenType::Gitea => String::new(),
     }
 }

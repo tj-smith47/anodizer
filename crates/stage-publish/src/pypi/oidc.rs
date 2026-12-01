@@ -61,14 +61,20 @@ pub(crate) fn oidc_context_available(ctx: &Context) -> bool {
     actions_oidc::context_available(|k| ctx.env_var(k))
 }
 
+/// The token endpoint of pypi.org, for an upload to pypi.org or upload.pypi.org.
+const PYPI_MINT_URL: &str = "https://pypi.org/_/oidc/mint-token";
+
+/// The token endpoint of test.pypi.org.
+const TEST_PYPI_MINT_URL: &str = "https://test.pypi.org/_/oidc/mint-token";
+
 /// Derive the `/_/oidc/mint-token` endpoint for a resolved upload repository.
 /// Returns `None` for a custom index host, which has no Trusted-Publishing
 /// contract — the caller turns that into a clear config error.
 pub(crate) fn mint_token_url(repository: &str) -> Option<String> {
     let url = reqwest::Url::parse(repository).ok()?;
     match url.host_str()? {
-        "upload.pypi.org" | "pypi.org" => Some("https://pypi.org/_/oidc/mint-token".to_string()),
-        "test.pypi.org" => Some("https://test.pypi.org/_/oidc/mint-token".to_string()),
+        "upload.pypi.org" | "pypi.org" => Some(PYPI_MINT_URL.to_string()),
+        "test.pypi.org" => Some(TEST_PYPI_MINT_URL.to_string()),
         _ => None,
     }
 }

@@ -528,8 +528,8 @@ fn apply_inferred_repository(
     };
     let base = match host {
         "github" => github_web,
-        "gitlab" => "https://gitlab.com",
-        "gitea" => "https://gitea.com",
+        "gitlab" => anodizer_core::download_url::GITLAB_COM_DOWNLOAD,
+        "gitea" => anodizer_core::gitea_url::DEFAULT_GITEA_INSTANCE,
         _ => return,
     };
     mcp.repository.url = format!("{}/{}/{}", base, owner, name);
