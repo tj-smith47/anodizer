@@ -904,16 +904,30 @@ mod tests {
         assert!(host_has_ended(me.pid, me.created + 1));
     }
 
-    /// A process on a console names it, so two anodizer processes there
-    /// share one record; a host where the lookup fails would fall back to a
-    /// record per process.
+    /// A process on a console with a window names it, so two anodizer
+    /// processes there share one record. A console with no window (a hosted
+    /// CI runner's service session) has nothing to name, and each process
+    /// there holds it alone.
     #[test]
     fn a_process_on_a_console_names_it() {
         if current().is_none() {
             eprintln!("skipping: no console");
             return;
         }
-        assert!(console_name().is_some(), "the console could not be named");
+        // SAFETY: the call takes no argument and returns a handle or null.
+        let window = unsafe { GetConsoleWindow() };
+        if window.is_null() {
+            assert!(console_name().is_none());
+            eprintln!("skipping: the console has no window");
+            return;
+        }
+        let mut host = 0u32;
+        // SAFETY: `window` is a live window handle and `host` outlives the call.
+        unsafe { GetWindowThreadProcessId(window, &mut host) };
+        assert!(
+            console_name().is_some(),
+            "the console of window {window:?}, hosted by pid {host}, could not be named"
+        );
         assert!(record_dir().is_some(), "no folder for the record");
     }
 }
