@@ -912,16 +912,48 @@ fn the_stdin_writer_closes_the_pipe_promptly_after_a_cut_off() {
 
 /// The Windows twin of
 /// `a_grandchild_holding_the_pipes_ends_the_drain_after_the_window`: `start /b`
-/// leaves a `ping` holding the child's stderr after `cmd` exits, and
+/// leaves a PowerShell wait holding the child's stderr after `cmd` exits, and
 /// `run_capture`, which has no timeout and so no Job Object reap, still
-/// returns one window after the child exited.
+/// returns one window after the child exited. The grandchild is ended when
+/// the test ends, however it ends.
 #[test]
 #[cfg(windows)]
 fn a_grandchild_holding_the_pipes_ends_the_drain_after_the_window_windows() {
+    /// Ends the grandchild by the pid it wrote, so it does not outlive the
+    /// test holding the handles the test process inherited from its runner.
+    struct EndGrandchild(std::path::PathBuf);
+    impl Drop for EndGrandchild {
+        fn drop(&mut self) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let pid = loop {
+                let read = std::fs::read_to_string(&self.0).unwrap_or_default();
+                if let Ok(pid) = read.trim().parse::<u32>() {
+                    break Some(pid);
+                }
+                if Instant::now() > deadline {
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            if let Some(pid) = pid {
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .output();
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("grandchild.pid");
+    let _end = EndGrandchild(pid_file.clone());
     let (log, cap) = StageLogger::with_capture("test", Verbosity::Verbose);
     let start = Instant::now();
     let out = run_capture(
-        &mut cmd_c("start /b ping -n 30 127.0.0.1 >nul & echo started"),
+        &mut cmd_c(&format!(
+            "start /b powershell -NoProfile -NonInteractive -Command \
+             $PID ^| Out-File -Encoding ascii '{}'; Start-Sleep -Seconds 30 & echo started",
+            pid_file.display()
+        )),
         &log,
         "grandchild-holds-pipes",
     )
