@@ -184,7 +184,7 @@ impl Drop for AgentGuard {
 }
 
 /// End the gpg-agent of every harness keyring still open, each kill held to
-/// [`GPGCONF_LIMIT`]. Run by [`crate::run::end_children_and_restore_console`]
+/// `GPGCONF_LIMIT`. Run by [`crate::run::end_children_and_restore_console`]
 /// on its way out, where no destructor runs; the agent left the run's
 /// process tree at its launch, so ending the children does not reach it.
 pub fn end_open_agents() {
