@@ -1,5 +1,5 @@
-//! Four shapes of a test that drives a publisher entry point, and one
-//! function that is not a test at all.
+//! The shapes of a test that drives a publisher entry point, by function
+//! name and by `Type.method`, and one function that is not a test at all.
 
 use super::*;
 
@@ -70,4 +70,29 @@ fn nothing_bounds_the_endpoint_here() {
 fn drive_the_publisher() {
     let mut ctx = ctx_with(ambient_cfg());
     let _ = publish_to_chocolatey(&mut ctx, "demo");
+}
+
+#[test]
+fn a_registered_method_called_on_a_value_is_judged() {
+    let ctx = ctx_with(ambient_cfg());
+    let _ = ChocolateyPublisher::new().preflight(&ctx);
+}
+
+#[test]
+fn a_registered_method_called_through_its_type_is_judged() {
+    let ctx = ctx_with(ambient_cfg());
+    let p = ChocolateyPublisher::new();
+    let _ = ChocolateyPublisher::preflight(&p, &ctx);
+}
+
+#[test]
+fn a_registered_method_bounded_by_its_helper_passes() {
+    let ctx = ctx_with(local_cfg());
+    let _ = ChocolateyPublisher::new().preflight(&ctx);
+}
+
+#[test]
+fn the_same_method_on_another_type_is_not_an_entry() {
+    let ctx = ctx_with(ambient_cfg());
+    let _ = DemoPublisher::new().preflight(&ctx);
 }

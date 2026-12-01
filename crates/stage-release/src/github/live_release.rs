@@ -127,7 +127,7 @@ impl LiveRelease for GithubAssetClient {
 
 /// Where each asset of the GitHub release for `tag` is read, by name;
 /// `None` when the release does not exist.
-pub(crate) async fn live_sources(
+pub(crate) async fn github_live_sources(
     ctx: &Context,
     token: &str,
     owner: &str,

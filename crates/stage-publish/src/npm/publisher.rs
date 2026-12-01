@@ -128,7 +128,7 @@ fn npm_hint(
     version: &str,
     registry: &anodizer_core::http::RenderedUrl,
 ) -> String {
-    if registry.as_str().trim_end_matches('/') == super::manifest::DEFAULT_REGISTRY {
+    if registry.as_str().trim_end_matches('/') == super::manifest::NPM_DEFAULT_REGISTRY {
         format!("npm {verb} {package}@{version}")
     } else {
         format!(

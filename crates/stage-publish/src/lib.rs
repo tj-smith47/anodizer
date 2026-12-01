@@ -1317,6 +1317,7 @@ mod tests {
     /// template would silently poll for a package that cannot exist.
     #[test]
     fn strict_unrenderable_package_identifier_errors_instead_of_polling_the_template() {
+        // live-host-ok: skip_post_publish_poll records each candidate as not polled before any request, and the moderation polls take no endpoint field (the chocolatey poll reads the community gallery only, the winget poll the GitHub API)
         let mut ctx = Context::new(
             winget_crate_with_unrenderable_identifier(),
             ContextOptions {
@@ -1355,6 +1356,7 @@ mod tests {
     /// listing (or the PR search built from it) carries.
     #[test]
     fn non_strict_unrenderable_package_identifier_keeps_the_render_fallback() {
+        // live-host-ok: skip_post_publish_poll records each candidate as not polled before any request, and the moderation polls take no endpoint field (the chocolatey poll reads the community gallery only, the winget poll the GitHub API)
         let mut ctx = Context::new(
             winget_crate_with_unrenderable_identifier(),
             ContextOptions {
@@ -1387,6 +1389,7 @@ mod tests {
     /// the crate that failed must not appear to belong to a later one.
     #[test]
     fn an_unresolvable_poll_candidate_keeps_its_dispatch_position() {
+        // live-host-ok: skip_post_publish_poll records each candidate as not polled before any request, and the moderation polls take no endpoint field (the chocolatey poll reads the community gallery only, the winget poll the GitHub API)
         use anodizer_core::config::{PostPublishPollConfig, WingetConfig};
 
         let polled_winget = |package_identifier: Option<&str>| {
@@ -1455,6 +1458,7 @@ mod tests {
     /// version.
     #[test]
     fn a_crate_whose_version_cannot_be_resolved_is_not_polled_in_every_config_mode() {
+        // live-host-ok: skip_post_publish_poll records each candidate as not polled before any request, and the moderation polls take no endpoint field (the chocolatey poll reads the community gallery only, the winget poll the GitHub API)
         use anodizer_core::config::{ChocolateyConfig, PostPublishPollConfig, WingetConfig};
         use anodizer_core::test_helpers::tag_families::{
             SCOPE_MODES, scope_mode_config, scope_mode_ctx,
@@ -1566,6 +1570,7 @@ mod tests {
     /// under test is independent of that flag.)
     #[test]
     fn allowlist_deselected_publisher_is_not_polled() {
+        // live-host-ok: skip_post_publish_poll records each candidate as not polled before any request, and the moderation polls take no endpoint field (the chocolatey poll reads the community gallery only, the winget poll the GitHub API)
         use anodizer_core::config::{ChocolateyConfig, PostPublishPollConfig, WingetConfig};
 
         let mut config = Config::default();
@@ -1646,7 +1651,7 @@ mod tests {
             publish: Some(PublishConfig {
                 chocolatey: Some(ChocolateyConfig {
                     name: Some("mylib-choco".to_string()),
-                    source_repo: Some("https://nuget.internal.example/v2/".to_string()),
+                    source_repo: Some("https://nuget.internal.invalid/v2/".to_string()),
                     post_publish_poll: Some(PostPublishPollConfig {
                         enabled: true,
                         ..Default::default()
@@ -1683,7 +1688,7 @@ mod tests {
         assert!(
             notes.iter().any(|m| m.contains("not the community gallery")
                 && m.contains("mylib-choco")
-                && m.contains("nuget.internal.example")),
+                && m.contains("nuget.internal.invalid")),
             "the skip must be summarized at default visibility: {notes:?}"
         );
     }

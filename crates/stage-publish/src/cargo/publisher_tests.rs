@@ -194,12 +194,37 @@ fn run_no_eligible_crates_warning_names_remediation() {
     assert!(msg.contains("--all"), "{msg}");
 }
 
+/// Points the crates.io token probe at the refusing address, behind the
+/// network guard, for the life of the guards, so a preflight test that
+/// expects no probe cannot reach crates.io if the short-circuit it relies on
+/// changes. The tuple drops in order, so the env lock is released last.
+fn crates_io_api_refused() -> (
+    anodizer_core::test_helpers::env::EnvGuard,
+    anodizer_core::test_helpers::env::EnvGuard,
+    anodizer_core::test_helpers::network_guard::OfflineProcess,
+    std::sync::MutexGuard<'static, ()>,
+) {
+    use anodizer_core::test_helpers::env::{EnvGuard, env_mutex};
+    let lock = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let offline = anodizer_core::test_helpers::network_guard::offline_process();
+    let harness = EnvGuard::set("ANODIZE_TEST_HARNESS", "1");
+    let base = EnvGuard::set(
+        "ANODIZER_TEST_CRATES_IO_API_BASE",
+        format!(
+            "http://{}",
+            anodizer_core::test_helpers::refusing_addr::refusing_addr()
+        ),
+    );
+    (harness, base, offline, lock)
+}
+
 #[test]
 fn cargo_preflight_passes_when_unconfigured() {
     // No `publish.cargo` block ⇒ the token-validity probe is skipped
     // (nothing to publish), so no network round-trip occurs. The live
     // 401⇒Blocker / 2xx⇒Pass mapping is covered by
     // `publisher_preflight::tests::token_auth_*`.
+    let _api = crates_io_api_refused();
     let ctx = TestContextBuilder::new().build();
     let p = CargoPublisher::new();
     assert!(matches!(
@@ -228,6 +253,7 @@ fn cargo_preflight_skips_crates_io_probe_for_alternate_registry() {
         }),
         ..Default::default()
     };
+    let _api = crates_io_api_refused();
     let ctx = TestContextBuilder::new()
         .project_name("mytool")
         .crates(vec![crate_cfg])

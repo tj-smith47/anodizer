@@ -769,6 +769,7 @@ mod publisher_tests {
 
     #[test]
     fn chocolatey_preflight_defaults_to_pass() {
+        // live-host-ok: no crate configures chocolatey, so there is no feed field to point at a loopback; the probe runs only for a configured entry
         let ctx = TestContextBuilder::new().build();
         let p = ChocolateyPublisher::new();
         assert!(matches!(
@@ -869,10 +870,7 @@ mod publisher_tests {
     #[test]
     fn chocolatey_preflight_optional_warns_when_key_missing() {
         let ctx = TestContextBuilder::new()
-            .crates(vec![choco_crate_src(
-                "demo",
-                "https://push.chocolatey.org/",
-            )])
+            .crates(vec![choco_crate_src("demo", "http://127.0.0.1:1/")])
             .sealed_env()
             .build();
         let p = ChocolateyPublisher::new();
@@ -929,10 +927,7 @@ mod publisher_tests {
     #[test]
     fn chocolatey_preflight_required_blocks_when_key_missing() {
         let ctx = TestContextBuilder::new()
-            .crates(vec![choco_crate_src(
-                "demo",
-                "https://push.chocolatey.org/",
-            )])
+            .crates(vec![choco_crate_src("demo", "http://127.0.0.1:1/")])
             .sealed_env()
             .build();
         let p = ChocolateyPublisher::with_overrides(Some(true), None);

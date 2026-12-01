@@ -29,7 +29,7 @@ pub(crate) const DEFAULT_FORMAT: &str = "tgz";
 pub(crate) const DEFAULT_TAG: &str = "latest";
 
 /// Default registry endpoint.
-pub(crate) const DEFAULT_REGISTRY: &str = "https://registry.npmjs.org";
+pub(crate) const NPM_DEFAULT_REGISTRY: &str = "https://registry.npmjs.org";
 
 /// Default `extra_files` glob set when the user does not override it
 /// (`README*`, `LICENSE*`).
@@ -197,7 +197,7 @@ pub(crate) fn resolve_registry(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_REGISTRY);
+        .unwrap_or(NPM_DEFAULT_REGISTRY);
     let rendered = ctx
         .render_url(raw)
         .context("npm: render the registry template")?;

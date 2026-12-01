@@ -2370,7 +2370,16 @@ mod publisher_tests {
 
     #[test]
     fn dockerhub_preflight_defaults_to_pass() {
-        let ctx = TestContextBuilder::new().build();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
+        let ctx = TestContextBuilder::new()
+            .env(
+                "ANODIZER_DOCKERHUB_API_BASE",
+                format!(
+                    "http://{}",
+                    anodizer_core::test_helpers::refusing_addr::refusing_addr()
+                ),
+            )
+            .build();
         let p = DockerhubPublisher::new();
         assert!(matches!(
             p.preflight(&ctx).expect("preflight ok"),

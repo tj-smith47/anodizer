@@ -205,7 +205,7 @@ pub(crate) fn run_gitea_backend(
 
 /// Where each asset of the Gitea release for `tag` on `owner/name` is read,
 /// by name; `None` when the release does not exist.
-pub(crate) async fn live_sources(
+pub(crate) async fn gitea_live_sources(
     ctx: &anodizer_core::context::Context,
     log: &anodizer_core::log::StageLogger,
     token: &str,

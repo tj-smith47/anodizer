@@ -1,0 +1,47 @@
+//! Production readers of a registered default host, one per shape scan 1c
+//! tells apart.
+
+pub const COMMUNITY_PUSH_SOURCE: &str = "https://push.chocolatey.org/";
+
+/// The resolver HOST_RESOLVER names for the constant: it hands the URL on,
+/// so it is not a reader of its own.
+pub fn push_source(custom: Option<&str>) -> &str {
+    custom.unwrap_or(COMMUNITY_PUSH_SOURCE)
+}
+
+/// Registered in the constant's row by name.
+pub fn publish_to_chocolatey(client: &Client) {
+    client.post(COMMUNITY_PUSH_SOURCE);
+}
+
+/// Unregistered, and reads the constant by name.
+pub fn demo_direct_reader(client: &Client) {
+    client.post(format!("{COMMUNITY_PUSH_SOURCE}api/v2/package"));
+}
+
+/// Unregistered, and reaches the constant through the resolver.
+pub fn demo_resolver_caller(client: &Client, custom: Option<&str>) {
+    client.post(push_source(custom));
+}
+
+/// Listed in HOST_NON_REQUEST: it compares the feed with the constant.
+pub fn targets_community_gallery(feed: &str) -> bool {
+    feed == COMMUNITY_PUSH_SOURCE
+}
+
+pub struct ChocolateyPublisher;
+pub struct DemoPublisher;
+
+impl ChocolateyPublisher {
+    /// Registered as `ChocolateyPublisher.preflight`.
+    pub fn preflight(&self, client: &Client) {
+        client.get(COMMUNITY_PUSH_SOURCE);
+    }
+}
+
+impl DemoPublisher {
+    /// A method of the same name on another type is not covered by that row.
+    pub fn preflight(&self, demo_client: &Client) {
+        demo_client.get(COMMUNITY_PUSH_SOURCE);
+    }
+}

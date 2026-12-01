@@ -55,13 +55,13 @@ pub(crate) fn merge_live_checksums(
     let sources: Option<HashMap<String, LiveAssetSource>> = rt.block_on(async {
         match ctx.token_type {
             ScmTokenType::GitHub => {
-                crate::github::live_sources(ctx, token, &owner, &name, tag).await
+                crate::github::github_live_sources(ctx, token, &owner, &name, tag).await
             }
             ScmTokenType::GitLab => {
-                crate::gitlab::live_sources(ctx, log, token, &owner, &name, tag).await
+                crate::gitlab::gitlab_live_sources(ctx, log, token, &owner, &name, tag).await
             }
             ScmTokenType::Gitea => {
-                crate::gitea::live_sources(ctx, log, token, &owner, &name, tag).await
+                crate::gitea::gitea_live_sources(ctx, log, token, &owner, &name, tag).await
             }
         }
     })?;

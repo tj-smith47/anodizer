@@ -624,6 +624,7 @@ mod publisher_tests {
 
     #[test]
     fn mcp_preflight_defaults_to_pass() {
+        // live-host-ok: no mcp block is configured, so there is no registry field to point at a loopback; the probe runs only for a configured block
         let ctx = TestContextBuilder::new().build();
         let p = McpPublisher::new();
         assert!(matches!(

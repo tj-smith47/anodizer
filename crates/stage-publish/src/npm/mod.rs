@@ -153,7 +153,7 @@ pub fn static_registry(cfg: &anodizer_core::config::NpmConfig) -> Option<String>
     {
         Some(r) if r.contains("{{") => None,
         Some(r) => Some(r.trim_end_matches('/').to_string()),
-        None => Some(manifest::DEFAULT_REGISTRY.to_string()),
+        None => Some(manifest::NPM_DEFAULT_REGISTRY.to_string()),
     }
 }
 

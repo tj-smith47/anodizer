@@ -14,6 +14,15 @@ fn ctx_with_cloudsmiths(entries: Vec<CloudSmithConfig>) -> Context {
     Context::new(config, ContextOptions::default())
 }
 
+/// The API base every test hands the publisher, so a test that expects no
+/// request still cannot reach api.cloudsmith.io.
+fn refused_api_base() -> String {
+    format!(
+        "http://{}",
+        anodizer_core::test_helpers::refusing_addr::refusing_addr()
+    )
+}
+
 fn active_entry(org: &str) -> CloudSmithConfig {
     CloudSmithConfig {
         organization: Some(org.to_string()),
@@ -36,7 +45,10 @@ fn cloudsmith_publisher_classification() {
 
 #[test]
 fn cloudsmith_preflight_defaults_to_pass() {
-    let ctx = TestContextBuilder::new().build();
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
+    let ctx = TestContextBuilder::new()
+        .env("ANODIZE_CLOUDSMITH_API_BASE", refused_api_base())
+        .build();
     let p = CloudsmithPublisher::new();
     assert!(matches!(
         p.preflight(&ctx).expect("preflight ok"),
@@ -46,13 +58,16 @@ fn cloudsmith_preflight_defaults_to_pass() {
 
 #[test]
 fn cloudsmith_rollback_warns_when_no_targets_recorded() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Empty evidence drives rollback into the no-targets branch.
     // The capture checks that production actually invoked `log.warn`
     // with the helper-formatted message — a hand-constructed expected
     // string compared against the helper output would pass even if
     // the rollback body forgot the warn entirely.
     let capture = anodizer_core::log::LogCapture::new();
-    let mut ctx = TestContextBuilder::new().build();
+    let mut ctx = TestContextBuilder::new()
+        .env("ANODIZE_CLOUDSMITH_API_BASE", refused_api_base())
+        .build();
     ctx.with_log_capture(capture.clone());
     let evidence = PublishEvidence::new("cloudsmith");
     let p = CloudsmithPublisher::new();
@@ -250,11 +265,14 @@ fn cloudsmith_target_extra_carries_no_secret_material() {
 // also absent here to make doubly sure no network call fires.
 #[test]
 fn cloudsmith_rollback_leaves_a_slugless_package_in_place_by_design() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Inject an empty env source so `CLOUDSMITH_API_KEY` resolves
     // unset regardless of the ambient process env; the warn-only
     // path is forced for both the no-slug AND no-token reasons.
     let mut ctx = TestContextBuilder::new().build();
-    ctx.set_env_source(anodizer_core::MapEnvSource::new());
+    ctx.set_env_source(
+        anodizer_core::MapEnvSource::new().with("ANODIZE_CLOUDSMITH_API_BASE", refused_api_base()),
+    );
     let targets = vec![
         CloudsmithTarget {
             org: "acme".to_string(),

@@ -1671,6 +1671,7 @@ fn oidc_mint_errors_on_custom_index() {
 
 #[test]
 fn preflight_blocks_on_illegal_project_name() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let mut ctx = TestContextBuilder::new()
         .project_name("demo")
         .tag("v1.2.3")
@@ -1678,6 +1679,10 @@ fn preflight_blocks_on_illegal_project_name() {
         .build();
     ctx.config.pypis = Some(vec![PypiConfig {
         name: Some("-bad-name-".into()),
+        index_url: Some(format!(
+            "http://{}/simple/",
+            anodizer_core::test_helpers::refusing_addr::refusing_addr()
+        )),
         ..Default::default()
     }]);
     match PypiPublisher::new().preflight(&ctx).expect("preflight") {
@@ -1688,6 +1693,7 @@ fn preflight_blocks_on_illegal_project_name() {
 
 #[test]
 fn preflight_blocks_on_unmappable_version() {
+    // live-host-ok: the index_url "not a url" never parses, so the version probe sends nothing; a loopback index would add the probe's own unreachable warning to the verdict under test
     let mut ctx = TestContextBuilder::new()
         .project_name("demo")
         .tag("v1.2.3-nightly.1")
@@ -1707,6 +1713,7 @@ fn preflight_blocks_on_unmappable_version() {
 
 #[test]
 fn preflight_skips_deselected_entries() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let mut ctx = TestContextBuilder::new()
         .project_name("demo")
         .tag("v1.2.3")
@@ -1715,6 +1722,10 @@ fn preflight_skips_deselected_entries() {
     ctx.config.pypis = Some(vec![PypiConfig {
         name: Some("-bad-name-".into()),
         if_condition: Some("false".into()),
+        index_url: Some(format!(
+            "http://{}/simple/",
+            anodizer_core::test_helpers::refusing_addr::refusing_addr()
+        )),
         ..Default::default()
     }]);
     assert!(matches!(
@@ -2180,6 +2191,7 @@ fn crate_with_targets(name: &str, path: &str, targets: &[&str]) -> CrateConfig {
 
 #[test]
 fn preflight_warns_on_cross_crate_platform_tag_collision() {
+    // live-host-ok: the index_url "not a url" never parses, so the version probe sends nothing; a loopback index would add the probe's own unreachable warning to the verdict under test
     let mut ctx = TestContextBuilder::new()
         .project_name("demo")
         .tag("v1.2.3")
@@ -2206,6 +2218,7 @@ fn preflight_warns_on_cross_crate_platform_tag_collision() {
 
 #[test]
 fn preflight_passes_single_crate_multi_target() {
+    // live-host-ok: the index_url "not a url" never parses, so the version probe sends nothing; a loopback index would add the probe's own unreachable warning to the verdict under test
     let mut ctx = TestContextBuilder::new()
         .project_name("demo")
         .tag("v1.2.3")
