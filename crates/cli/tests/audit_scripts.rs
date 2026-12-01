@@ -69,6 +69,11 @@ fn fixture_tree() -> TempDir {
 const LIVE_HOST_CONSTS_RS: &str = include_str!("fixtures/audit_scripts/live_host_consts.rs.txt");
 const LIVE_HOST_TESTS_RS: &str = include_str!("fixtures/audit_scripts/live_host_tests.rs.txt");
 const LIVE_HOST_READERS_RS: &str = include_str!("fixtures/audit_scripts/live_host_readers.rs.txt");
+const LIVE_HOST_FALLBACKS_RS: &str =
+    include_str!("fixtures/audit_scripts/live_host_fallbacks.rs.txt");
+const LIVE_HOST_SHADOWS_RS: &str = include_str!("fixtures/audit_scripts/live_host_shadows.rs.txt");
+const LIVE_HOST_FALLBACKS_TESTS_RS: &str =
+    include_str!("fixtures/audit_scripts/live_host_fallbacks_tests.rs.txt");
 
 /// `audit-test-live-host.sh` gets a tree of its own: its first scan fails on
 /// any unregistered default-host constant, so a constant placed in the shared
@@ -88,10 +93,12 @@ fn live_host_tree(with_consts: bool) -> TempDir {
 }
 
 /// A compiled-in host nobody registered is a way to reach a live registry that
-/// the second scan cannot see, so the first scan refuses the tree by name,
-/// a declaration whose value rustfmt moved to the next line and a `static`
-/// included. A loopback default needs no row, and a URL written in prose is
-/// not a declaration.
+/// the second scan cannot see, so the first scan refuses the tree by name: a
+/// declaration whose value rustfmt moved to the next line, a `static`, a
+/// `&[&str]` or `[&str; N]` list, a `concat!`, and a `LazyLock<String>` built
+/// on one line or in a block of several statements. A loopback default needs
+/// no row; a URL written in prose, a host that is only a placeholder and a
+/// namespace inside a document literal are not declarations of a host.
 #[test]
 fn an_unregistered_default_host_constant_stops_the_audit() {
     let dir = live_host_tree(true);
@@ -100,60 +107,49 @@ fn an_unregistered_default_host_constant_stops_the_audit() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("DEMO_PUSH_SOURCE"), "{out}");
     assert!(out.contains("DEMO_WRAPPED_SOURCE"), "{out}");
-    assert!(out.contains("DEMO_STATIC_SOURCE"), "{out}");
-    assert!(!out.contains("DEMO_LOCAL_SOURCE"), "{out}");
-    assert!(!out.contains("DEMO_DOC_SOURCE"), "{out}");
-    assert!(!out.contains("COMMUNITY_PUSH_SOURCE"), "{out}");
+    for name in [
+        "DEMO_STATIC_SOURCE",
+        "DEMO_MIRROR_LIST",
+        "DEMO_MIRROR_ARRAY",
+        "DEMO_CONCAT_SOURCE",
+        "DEMO_LAZY_SOURCE",
+        "DEMO_BLOCK_SOURCE",
+        "DEMO_SUBDOMAIN_SOURCE",
+    ] {
+        assert!(out.contains(name), "{name}: {out}");
+    }
+    for name in [
+        "DEMO_LOCAL_SOURCE",
+        "DEMO_DOC_SOURCE",
+        "COMMUNITY_PUSH_SOURCE",
+        "DEMO_TEMPLATE_SOURCE",
+        "DEMO_XML_DOC",
+    ] {
+        assert!(!out.contains(name), "{name}: {out}");
+    }
 }
 
 /// A default host written as a literal fallback in production is invisible to
 /// the constant scan, so the audit refuses it by the line its statement starts
 /// on, in each spelling: `unwrap_or`, `unwrap_or_else` with the literal on the
-/// same line or inside a block on the next, a `None =>` or `_ =>` arm,
-/// `map_or`, the literal wrapped in `String::from`, a closure taking a
-/// parameter (`|_|`, `|e|`), a `format!` with a fixed host, an `else` block,
-/// `.or(Some(…))` and `.or_else(|| Some(…))`. A loopback or reserved
-/// fallback, a `String::from` that is no fallback, a `format!` that fills in
-/// the host, one in prose and one in test code are not refused.
+/// same line or inside a block on the next, any match arm (`None =>`, `_ =>`,
+/// `Ok(None) =>`, `Err(_) =>`, `Err(e) =>`), `map_or`, the literal wrapped in
+/// one call (`String::from`, `Url::parse`, `format!`), a closure taking a
+/// parameter (`|_|`, `|e|`), an `else` block, `.or(Some(…))`,
+/// `.or_else(|| Some(…))`, `get_or_insert` and `get_or_insert_with`, and a
+/// `format!` whose placeholder fills only part of the host. A loopback or
+/// reserved fallback, a `String::from` that is no fallback, a `format!` whose
+/// host is only a placeholder, one in prose and one in test code are not
+/// refused.
 #[test]
 fn a_default_host_written_as_a_literal_fallback_stops_the_audit() {
     let dir = live_host_tree(false);
-    let prod = r#"fn base(e: Option<String>, k: u8) -> String {
-    let a = e.clone().unwrap_or_else(|| "https://hub.demo.io".to_string());
-    let b = e.as_deref().unwrap_or("https://api.demo.io/v1");
-    let local = e.as_deref().unwrap_or("http://127.0.0.1:1");
-    // falls back to unwrap_or("https://prose.demo.io")
-    let c = e.clone().unwrap_or_else(|| {
-        "https://block.demo.io".to_string()
-    });
-    let d = match e.as_deref() {
-        Some(v) => v.to_string(),
-        None => "https://none.demo.io".to_string(),
-    };
-    let f = e.as_deref().map_or("https://mapor.demo.io", |v| v);
-    let g = e.clone().unwrap_or(String::from("https://from.demo.io"));
-    let plain = String::from("https://plain.demo.io");
-    let reserved = e.as_deref().unwrap_or("https://feed.demo.invalid/");
-    match k {
-        1 => a,
-        _ => "https://rpc.demo.io".to_string(),
-    }
-}
-fn more(e: Result<String, u8>, o: Option<&str>, h: &str) -> Vec<String> {
-    let a = e.clone().unwrap_or_else(|_| "https://underscore.demo.io".to_string());
-    let b = e.clone().map_or_else(|e| format!("https://maporelse.demo.io/{e}"), |v| v);
-    let c = o.map(String::from).unwrap_or_else(|| format!("https://format.demo.io"));
-    let d = if o.is_some() { h.to_string() } else { "https://else.demo.io".to_string() };
-    let f = o.or(Some("https://orsome.demo.io"));
-    let g = o.or_else(|| Some("https://orelse.demo.io"));
-    let filled = o.map(String::from).unwrap_or_else(|| format!("https://{h}/api"));
-    vec![a, b, c, d, f.unwrap().into(), g.unwrap().into(), filled]
-}
-"#;
-    let test = "#[test]\nfn t() { let x = None.unwrap_or(\"https://test.demo.io\"); }\n";
     for (rel, body) in [
-        ("crates/demo/src/base.rs", prod),
-        ("crates/demo/src/base_tests.rs", test),
+        ("crates/demo/src/base.rs", LIVE_HOST_FALLBACKS_RS),
+        (
+            "crates/demo/src/base_tests.rs",
+            LIVE_HOST_FALLBACKS_TESTS_RS,
+        ),
     ] {
         std::fs::write(dir.path().join(rel), body).expect("fixture file");
     }
@@ -164,21 +160,32 @@ fn more(e: Result<String, u8>, o: Option<&str>, h: &str) -> Vec<String> {
         out.contains("DEFAULT HOST WRITTEN AS A LITERAL FALLBACK"),
         "{out}"
     );
-    for (line, host) in [
-        (2, "hub.demo.io"),
-        (3, "api.demo.io"),
-        (6, "block.demo.io"),
-        (11, "none.demo.io"),
-        (13, "mapor.demo.io"),
-        (14, "from.demo.io"),
-        (19, "rpc.demo.io"),
-        (23, "underscore.demo.io"),
-        (24, "maporelse.demo.io"),
-        (25, "format.demo.io"),
-        (26, "else.demo.io"),
-        (27, "orsome.demo.io"),
-        (28, "orelse.demo.io"),
-    ] {
+    // A statement is reported at the line it starts on, which for a literal
+    // inside a block is the line before the host.
+    let reported = [
+        ("hub.demo.io", 0),
+        ("api.demo.io", 0),
+        ("block.demo.io", 1),
+        ("none.demo.io", 0),
+        ("mapor.demo.io", 0),
+        ("from.demo.io", 0),
+        ("rpc.demo.io", 0),
+        ("underscore.demo.io", 0),
+        ("maporelse.demo.io", 0),
+        ("format.demo.io", 0),
+        ("else.demo.io", 0),
+        ("orsome.demo.io", 0),
+        ("orelse.demo.io", 0),
+        ("{h}.subdomain.demo.io", 0),
+        ("okNone.demo.io", 0),
+        ("errunderscore.demo.io", 0),
+        ("errnamed.demo.io", 0),
+        ("urlparse.demo.io", 0),
+        ("insertwith.demo.io", 0),
+        ("insert.demo.io", 0),
+    ];
+    for (host, back) in reported {
+        let line = at(LIVE_HOST_FALLBACKS_RS, &format!("//{host}")).0 - back;
         assert!(
             out.contains(&format!("crates/demo/src/base.rs:{line}:")) && out.contains(host),
             "{host} at line {line}: {out}"
@@ -186,7 +193,7 @@ fn more(e: Result<String, u8>, o: Option<&str>, h: &str) -> Vec<String> {
     }
     assert_eq!(
         hits(&out).len(),
-        13,
+        reported.len(),
         "one line per fallback statement: {out}"
     );
     for host in [
@@ -195,7 +202,7 @@ fn more(e: Result<String, u8>, o: Option<&str>, h: &str) -> Vec<String> {
         "test.demo.io",
         "plain.demo.io",
         "demo.invalid",
-        "https://{h}",
+        "https://{h}/api",
     ] {
         assert!(!out.contains(host), "{host}: {out}");
     }
@@ -251,14 +258,43 @@ fn a_default_host_read_outside_its_row_stops_the_audit() {
 /// A test proves it stays local by naming a loopback endpoint in its own body
 /// or in a same-file fixture helper it calls, or by stating in a comment what
 /// else keeps the run offline. A marker spelled inside a string literal is
-/// code and proves nothing; and a helper that is not itself
-/// a `#[test]` never runs on its own. A `Type.method` entry is driven when the
-/// test names the type and calls the method on a value or through the type;
-/// the same method on another type is not the entry.
+/// code and proves nothing, a loopback or `dry_run` named only in a comment
+/// proves nothing, and a helper that is not itself a `#[test]` never runs on
+/// its own. An entry is driven when it is called (a turbofish included) or
+/// handed on by name, never when it is only quoted; a path attribute
+/// (`#[test_log::test]`) marks a test; a test is judged by its own body when
+/// another module of the file has a test of the same name. A `Type.method`
+/// entry is driven when the test names the type and calls the method on a
+/// value or through the type; the same method on another type is not the
+/// entry.
 #[test]
 fn a_test_reaching_a_registry_is_reported_and_a_bounded_one_is_not() {
     let dir = live_host_tree(false);
     let (code, out) = run_audit("audit-test-live-host.sh", dir.path());
+
+    let line = |needle: &str| at(LIVE_HOST_TESTS_RS, needle).0;
+    let mut expected = vec![
+        format!(
+            "crates/demo/src/tests.rs:{}: a_comment_naming_the_loopback_bounds_nothing",
+            line("fn a_comment_naming_the_loopback")
+        ),
+        format!(
+            "crates/demo/src/tests.rs:{}: an_entry_handed_on_by_name_is_judged",
+            line("fn an_entry_handed_on_by_name")
+        ),
+        format!(
+            "crates/demo/src/tests.rs:{}: an_entry_called_with_a_turbofish_is_judged",
+            line("fn an_entry_called_with_a_turbofish")
+        ),
+        format!(
+            "crates/demo/src/tests.rs:{}: a_test_under_a_path_attribute_is_judged",
+            line("fn a_test_under_a_path_attribute")
+        ),
+        format!(
+            "crates/demo/src/tests.rs:{}: one_name_in_two_modules",
+            line("fn one_name_in_two_modules")
+        ),
+    ];
 
     let (forged_line, _) = at(LIVE_HOST_TESTS_RS, "fn a_forged_marker_in_a_string_literal");
     let (unbounded_line, _) = at(LIVE_HOST_TESTS_RS, "fn nothing_bounds_the_endpoint_here");
@@ -270,45 +306,35 @@ fn a_test_reaching_a_registry_is_reported_and_a_bounded_one_is_not() {
         LIVE_HOST_TESTS_RS,
         "fn a_registered_method_called_through_its_type",
     );
-    assert_eq!(
-        hits(&out),
-        vec![
-            format!(
-                "crates/demo/src/tests.rs:{forged_line}: a_forged_marker_in_a_string_literal_bounds_nothing"
-            ),
-            format!("crates/demo/src/tests.rs:{unbounded_line}: nothing_bounds_the_endpoint_here"),
-            format!(
-                "crates/demo/src/tests.rs:{value_line}: a_registered_method_called_on_a_value_is_judged"
-            ),
-            format!(
-                "crates/demo/src/tests.rs:{path_line}: a_registered_method_called_through_its_type_is_judged"
-            ),
-        ],
-        "{out}"
-    );
+    expected.extend([
+        format!(
+            "crates/demo/src/tests.rs:{forged_line}: a_forged_marker_in_a_string_literal_bounds_nothing"
+        ),
+        format!("crates/demo/src/tests.rs:{unbounded_line}: nothing_bounds_the_endpoint_here"),
+        format!(
+            "crates/demo/src/tests.rs:{value_line}: a_registered_method_called_on_a_value_is_judged"
+        ),
+        format!(
+            "crates/demo/src/tests.rs:{path_line}: a_registered_method_called_through_its_type_is_judged"
+        ),
+    ]);
+    expected.sort();
+    assert_eq!(hits(&out), expected, "{out}");
     assert_eq!(code, 1, "{out}");
 }
 
 /// A test helper carrying an entry's name makes every call of it read as a
 /// call of the entry, so such a name could never be registered; the audit
-/// refuses the helper by name. A `#[cfg(test)]` build of the entry itself,
-/// marked `live-host-entry:`, sends the same request and is no shadow.
+/// refuses the helper by name, and a closure bound to an entry's name or an
+/// import renamed to one in the same way. A `#[cfg(test)]` build of the entry
+/// itself, marked `live-host-entry:` above an attribute rustfmt wrapped over
+/// several lines, sends the same request and is no shadow.
 #[test]
 fn a_test_helper_named_like_an_entry_point_is_refused() {
-    // live-host-ok: the entry is named inside a fixture string; nothing is called
     let dir = TempDir::new().expect("tempdir");
-    // The item keyword is passed in, so the shared scanner's body splitter
-    // does not read the fixture's second item as a function of this file.
-    let body = format!(
-        "fn publish_to_chocolatey(cfg: &str) -> String {{\n    cfg.to_string()\n}}\n\n\
-         // live-host-entry: a test build of the entry point; it sends the same requests\n\
-         #[cfg(test)]\n\
-         pub(crate) {} publish_to_cloudsmith() {{}}\n",
-        "fn"
-    );
     let path = dir.path().join("crates/demo/src/tests.rs");
     std::fs::create_dir_all(path.parent().unwrap()).expect("fixture dir");
-    std::fs::write(&path, body).expect("fixture file");
+    std::fs::write(&path, LIVE_HOST_SHADOWS_RS).expect("fixture file");
     let (code, out) = run_audit("audit-test-live-host.sh", dir.path());
 
     assert_eq!(code, 1, "{out}");
@@ -316,11 +342,23 @@ fn a_test_helper_named_like_an_entry_point_is_refused() {
         out.contains("ENTRY NAME SHADOWED BY A TEST HELPER"),
         "{out}"
     );
-    assert_eq!(
-        hits(&out),
-        vec!["crates/demo/src/tests.rs:1: publish_to_chocolatey".to_string()],
-        "{out}"
-    );
+    let line = |needle: &str| at(LIVE_HOST_SHADOWS_RS, needle).0;
+    let mut expected = vec![
+        format!(
+            "crates/demo/src/tests.rs:{}: publish_to_chocolatey",
+            line("fn publish_to_chocolatey")
+        ),
+        format!(
+            "crates/demo/src/tests.rs:{}: publish_to_gemfury",
+            line("let publish_to_gemfury")
+        ),
+        format!(
+            "crates/demo/src/tests.rs:{}: publish_to_krew",
+            line("as publish_to_krew")
+        ),
+    ];
+    expected.sort();
+    assert_eq!(hits(&out), expected, "{out}");
 }
 
 const PROSE_VOICE_RS: &str = include_str!("fixtures/audit_scripts/prose_voice.rs.txt");

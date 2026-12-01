@@ -1220,6 +1220,7 @@ mod tests {
         // polling on both publisher blocks before asserting that
         // `--no-post-publish-poll` overrides emit `NotPolled` rows for
         // each eligible publisher.
+        // live-host-ok: skip_post_publish_poll records each candidate as not polled before any request, and the moderation polls take no endpoint field (the chocolatey poll reads the community gallery only, the winget poll the GitHub API)
         use anodizer_core::config::{ChocolateyConfig, PostPublishPollConfig, WingetConfig};
 
         let mut config = Config::default();

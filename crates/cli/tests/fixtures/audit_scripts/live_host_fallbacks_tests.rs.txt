@@ -1,0 +1,2 @@
+#[test]
+fn t() { let x = None.unwrap_or("https://test.demo.io"); }

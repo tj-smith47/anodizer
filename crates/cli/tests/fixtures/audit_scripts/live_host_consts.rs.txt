@@ -23,3 +23,34 @@ pub const DEMO_LOCAL_SOURCE: &str = "http://127.0.0.1:8080/api/v2/package";
 pub fn push_source(custom: Option<&str>) -> &str {
     custom.unwrap_or(DEMO_PUSH_SOURCE)
 }
+
+/// Unregistered: a list of hosts.
+pub const DEMO_MIRROR_LIST: &[&str] = &["http://127.0.0.1:1", "https://list.demo-registry.dev/"];
+
+/// Unregistered: an array of hosts.
+pub const DEMO_MIRROR_ARRAY: [&str; 2] = ["https://array.demo-registry.dev/", "https://b.demo.io"];
+
+/// Unregistered: a URL spelled across `concat!` literals.
+pub const DEMO_CONCAT_SOURCE: &str = concat!("https://", "concat.demo-registry.dev/");
+
+/// Unregistered: a URL built once at first use.
+pub static DEMO_LAZY_SOURCE: LazyLock<String> =
+    LazyLock::new(|| format!("https://lazy.demo-registry.dev/{}", 1));
+
+/// Unregistered: built in a block whose own statements end in `;`.
+pub static DEMO_BLOCK_SOURCE: LazyLock<String> = LazyLock::new(|| {
+    let version = 1;
+    let path = "v1";
+    format!("https://block.demo-registry.dev/{path}/{version}")
+});
+
+/// Unregistered: a placeholder fills in only part of the host.
+pub static DEMO_SUBDOMAIN_SOURCE: LazyLock<String> =
+    LazyLock::new(|| format!("https://{}.demo-registry.dev", "eu"));
+
+/// The host is nothing but a placeholder, so the caller supplies it.
+pub static DEMO_TEMPLATE_SOURCE: &str = "https://{host}/api/v2";
+
+/// A namespace inside a document is text, not a URL the code opens.
+pub const DEMO_XML_DOC: &str = r#"<Types xmlns="http://schemas.demo-vocabulary.dev/package">
+</Types>"#;

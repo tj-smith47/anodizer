@@ -1,0 +1,17 @@
+fn publish_to_chocolatey(cfg: &str) -> String {
+    cfg.to_string()
+}
+
+// live-host-entry: a test build of the entry point; it sends the same requests
+#[cfg(
+    test
+)]
+pub(crate) fn publish_to_cloudsmith() {}
+
+#[test]
+fn a_closure_named_like_an_entry() {
+    let publish_to_gemfury = |id: &str| id.len();
+    let _ = publish_to_gemfury("demo");
+}
+
+use crate::fixtures::make_feed as publish_to_krew;

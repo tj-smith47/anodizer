@@ -97,10 +97,12 @@ declare -A HOST_CONST_ENTRY=(
     [NPM_DEFAULT_REGISTRY]='publish_with_registry check_not_burned_on_npm_pypi publish_optional_deps publish_postinstall NpmPublisher.preflight NpmPublisher.reconcile ReTagger.retag_config'
     [OPENAI_API_BASE]='make_provider OpenAiProvider.from_env'
     [PUSH_BASE]='publish_to_gemfury publish_crate_to_gemfury'
+    [PYPI_MINT_URL]='mint_trusted_publishing_token'
     [REDDIT_OAUTH_BASE]='send_reddit'
     [REDDIT_TOKEN_BASE]='send_reddit'
     [SNAP_INFO_BASE]='snap_version_in_channel_map'
     [TELEGRAM_API_BASE]='send_telegram'
+    [TEST_PYPI_MINT_URL]='mint_trusted_publishing_token'
     [TWITTER_TWEETS_URL]='send_twitter'
 )
 
@@ -120,6 +122,7 @@ declare -A HOST_RESOLVER=(
     [dockerhub_api_base]='DOCKERHUB_API_BASE'
     [forge_download_base]='DEFAULT_GITEA_INSTANCE GITHUB_WEB'
     [gitea_api_base]='DEFAULT_GITEA_INSTANCE'
+    [mint_token_url]='PYPI_MINT_URL TEST_PYPI_MINT_URL'
     [normalize_include_url]='GITHUB_RAW'
     [opencollective_graphql_base]='GRAPHQL_URL'
     [public_index_api_base]='GITHUB_API'
@@ -147,6 +150,7 @@ declare -A HOST_RESOLVER=(
 declare -A HOST_NON_REQUEST=(
     ['COMMUNITY_PUSH_SOURCE:targets_community_gallery']='compares the configured feed with the community gallery'
     ['COMMUNITY_PUSH_SOURCE:check_not_burned_on_moderated_registries']='prints the push target in the skip line; the probe it calls takes a package id, and the caller builds the probe'
+    ['DEFAULT_GITEA_INSTANCE:apply_inferred_repository']='the repository URL written into server.json'
     ['DEFAULT_GITEA_INSTANCE:default_download_base']='the base the download URLs written into manifests are built on'
     ['DEFAULT_GITEA_INSTANCE:known_forge_hosts']='lists hosts that a remote URL is compared with'
     ['DEFAULT_GITEA_INSTANCE:release_forge_hosts']='lists hosts that a remote URL is compared with'
@@ -195,17 +199,21 @@ declare -A HOST_NON_REQUEST=(
 EXTRA_ENTRIES='close_milestones delete_version github_release_access publish_to_artifactory publish_to_cargo release_preflight run_github_backend version_already_published'
 
 # Scan 1: every non-loopback absolute-URL constant or static declared in
-# production must have a row above. rustfmt moves a long declaration's value
-# onto the next line, so each declaration is read whole, from its keyword to
-# its `;`. The URL is read off the raw text with comments cut, so a URL in a
-# comment is prose rather than a declaration.
+# production must have a row above, whatever its type (`&str`, `&[&str]`,
+# `[&str; N]`, `LazyLock<String>`) and however the value is built (a literal,
+# `concat!`, a `format!` inside `LazyLock::new(|| { … })`). Each declaration
+# is read whole, from its keyword to the `;` that ends it with every bracket
+# closed, so rustfmt's wrapping and a block's inner `;` do not cut it short;
+# every `"http://` or `"https://` literal after its `=` is judged. The URL is read off the
+# raw text with comments cut, so a URL in a comment is prose rather than a
+# declaration.
 collect_files CONST_FILES -rlE --include='*.rs' --exclude-dir=target \
     -- '(const|static)[[:space:]]+[A-Z][A-Z0-9_]*[[:space:]]*:' crates
 run_scanner declared_names -f "$LIB_DIR/rust-lex.awk" -f "$LIB_DIR/test-regions.awk" -f - \
     "${CONST_FILES[@]}" <<'AWK'
-    FNR == 1 { whole_file_is_test = is_test_file(FILENAME); decl = "" }
+    FNR == 1 { whole_file_is_test = is_test_file(FILENAME); decl = ""; depth = 0 }
     {
-        if (whole_file_is_test || in_test_region) { decl = ""; next }
+        if (whole_file_is_test || in_test_region) { decl = ""; depth = 0; next }
         code = strip_code($0)
         raw = $0
         cmt = comment_part($0)
@@ -213,25 +221,46 @@ run_scanner declared_names -f "$LIB_DIR/rust-lex.awk" -f "$LIB_DIR/test-regions.
             raw = substr(raw, 1, length(raw) - length(cmt))
         if (decl == "") {
             if (code !~ /(^|[^A-Za-z0-9_])(const|static)[ \t]+[A-Z][A-Z0-9_]*[ \t]*:/) next
-            decl = raw
+            decl = raw; depth = 0
         } else {
             decl = decl " " raw
         }
-        if (code !~ /;[ \t]*$/) next
+        depth += count_char(code, "(") + count_char(code, "[") + count_char(code, "{") \
+               - count_char(code, ")") - count_char(code, "]") - count_char(code, "}")
+        if (depth > 0 || code !~ /;[ \t]*$/) next
         d = decl
-        decl = ""
+        decl = ""; depth = 0
         gsub(/[[:space:]]+/, " ", d)
-        # The literal is elided from the code half, so read the host from the
-        # raw text: only a declaration reaches here.
-        if (d !~ /:[ ]?&[^=]*=[ ]?"https?:\/\//) next
-        if (d ~ /"https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)/) next
-        if (d ~ /"https?:\/\/(example\.(com|org)|[A-Za-z0-9.-]*\.invalid)/) next
-        # Schema and predicate identifiers name a vocabulary, not a service.
-        if (d ~ /"https?:\/\/(in-toto\.io|slsa\.dev|schemas\.microsoft\.com|www\.w3\.org|json-schema\.org)/) next
-        match(d, /(^|[^A-Za-z0-9_])(const|static) [A-Z][A-Z0-9_]*/)
-        name = substr(d, RSTART, RLENGTH)
+        # `concat!("https://", HOST_PART)` splits the URL over literals; joined,
+        # the host is judged like any other.
+        gsub(/:\/\/" ?, ?"/, "://", d)
+        name = d
+        match(name, /(^|[^A-Za-z0-9_])(const|static) [A-Z][A-Z0-9_]*/)
+        name = substr(name, RSTART, RLENGTH)
         sub(/^.*(const|static) /, "", name)
-        print name
+        at = index(d, "=")
+        if (at == 0) next
+        if (live_url(substr(d, at + 1))) print name
+    }
+
+    # True when the text holds a literal opening `"http://` or `"https://` that names a
+    # live host. A
+    # loopback, a reserved name, a vocabulary identifier, and a host that is
+    # nothing but a format placeholder (`"https://{host}/api"`) are not one.
+    # A `"` opens a literal only after a delimiter, a space or a raw-string
+    # prefix; an attribute inside a literal (`xmlns="http://…"`) is text.
+    function live_url(text,   rest) {
+        rest = " " text
+        while (match(rest, /[ (\[{,#r!]"https?:\/\//)) {
+            rest = substr(rest, RSTART + RLENGTH)
+            if (rest ~ /^\{[^}]*\}([\/:"]|$)/) continue
+            if (rest ~ /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)/) continue
+            if (rest ~ /^(example\.(com|org)|[A-Za-z0-9.-]*\.invalid)/) continue
+            # Schema and predicate identifiers name a vocabulary, not a service.
+            if (rest ~ /^(in-toto\.io|slsa\.dev|schemas\.microsoft\.com|www\.w3\.org|json-schema\.org)/) continue
+            return 1
+        }
+        return 0
     }
 AWK
 
@@ -259,13 +288,16 @@ fi
 
 # Scan 1b: a default host written as a literal fallback is a default host scan
 # 1 cannot see, so it must be named as a constant and registered. The
-# spellings: `_ => "https://…"`, `None => "https://…"`, `unwrap_or("https://…")`,
-# `unwrap_or_else(|…| "https://…"…)`, `map_or("https://…", …)`,
-# `map_or_else(|…| "https://…", …)`, `else { "https://…" }`,
-# `.or(Some("https://…"))`, `.or_else(|…| Some("https://…"))`, the closure
-# taking any parameters, each also with the literal wrapped in
-# `String::from(…)` or `format!(…)` (unless the format fills in the host) or
-# behind a `{` block. rustfmt breaks a long statement
+# spellings: any match arm (`_ =>`, `None =>`, `Err(e) =>`, `Ok(None) =>`),
+# `unwrap_or("https://…")`, `unwrap_or_else(|…| "https://…"…)`,
+# `map_or("https://…", …)`, `map_or_else(|…| "https://…", …)`,
+# `else { "https://…" }`, `.or(Some("https://…"))`,
+# `.or_else(|…| Some("https://…"))`, `get_or_insert(…)`,
+# `get_or_insert_with(|| …)`, `or_insert(…)`, `or_insert_with(|| …)`, the
+# closure taking any parameters, each also with the literal wrapped in one
+# call (`String::from(…)`, `Url::parse(…)`, `format!(…)`) or behind a `{`
+# block. A format whose host is nothing but a placeholder fills the host in
+# and is no default host; `format!("https://{sub}.fixed.com")` is one. rustfmt breaks a long statement
 # over several lines, so the scan reads each statement whole: lines join
 # until the parentheses balance and the line ends in `;`, `,`, `{` or `}`,
 # and the joined text has its whitespace squeezed.
@@ -303,12 +335,12 @@ if [[ ${#FALLBACK_FILES[@]} -gt 0 ]]; then
         gsub(/\( /, "(", s)
         gsub(/ \)/, ")", s)
         rest = s
-        while (match(rest, /(^|[^A-Za-z0-9_])((_|None) ?=> ?|unwrap_or ?\(|(unwrap_or_else|map_or_else|or_else) ?\(\|[^|]*\| ?|map_or ?\(|else ?|or ?\()(\{ ?)?(Some ?\()?((String::from|format!) ?\()?"https?:\/\//)) {
+        while (match(rest, /(^|[^A-Za-z0-9_])(=> ?|(unwrap_or|map_or|or|get_or_insert|or_insert) ?\(|(unwrap_or_else|map_or_else|or_else|get_or_insert_with|or_insert_with) ?\(\|[^|]*\| ?|else ?)(\{ ?)?(Some ?\()?([A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*!? ?\()?"https?:\/\//)) {
             url = substr(rest, RSTART, RLENGTH)
             rest = substr(rest, RSTART + RLENGTH)
             sub(/^.*"https?:\/\//, "", url)
             # A host the format string fills in is no default host.
-            if (rest ~ /^\{/) continue
+            if (rest ~ /^\{[^}]*\}([\/:"]|$)/) continue
             if (rest ~ /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)/) continue
             if (rest ~ /^(example\.(com|org)|[A-Za-z0-9.-]*\.invalid)/) continue
             printf("%s:%d: %s\n", stmt_file, stmt_line, s)
@@ -574,7 +606,7 @@ METHOD_ENTRIES="$(printf '%s\n' "${method_entries[@]}" | paste -sd'|' -)"
 CALL_RE="$(printf '%s\n' "${bare_entries[@]}" "${method_words[@]}" | sort -u | paste -sd'|' -)"
 
 collect_files FILES -rlE --include='*.rs' --exclude-dir=target \
-    -- "\\b($CALL_RE)[[:space:]]*\\(" crates
+    -- "\\b($CALL_RE)\\b" crates
 
 if [[ ${#FILES[@]} -eq 0 ]]; then
     echo "audit-test-live-host: no network entry-point call sites found."
@@ -587,18 +619,34 @@ fi
 # flagging tests that reach nothing, which is how a request path came to be
 # left out of the table; the entry takes a name no test helper carries.
 # A test build of the entry itself (a `#[cfg(test)]` wrapper that sends the
-# same request) carries `// live-host-entry: <why>` in the run above it.
+# same request) carries `// live-host-entry: <why>` in the run above it. A
+# closure bound to an entry's name (`let gitlab = |…| …;`) and an import
+# renamed to one (`use fixtures::make as gitlab;`) shadow it the same way.
 run_scanner shadowed -v ENTRY_RE="$ENTRY_RE" \
     -f "$LIB_DIR/rust-lex.awk" -f "$LIB_DIR/test-regions.awk" -f - "${FILES[@]}" <<'AWK'
-    FNR == 1 { whole_file_is_test = is_test_file(FILENAME); marked = 0 }
+    FNR == 1 { whole_file_is_test = is_test_file(FILENAME); marked = 0; attr_depth = 0 }
     {
         code = strip_code($0)
         if (comment_part($0) ~ /live-host-entry:/) marked = 1
         is_fn = (code ~ ("(^|[^A-Za-z0-9_])fn[ \t]+(" ENTRY_RE ")[ \t]*[(<]"))
+        is_binding = (code ~ ("(^|[^A-Za-z0-9_])let[ \t]+(mut[ \t]+)?(" ENTRY_RE ")[ \t]*[:=]") || \
+                      code ~ ("(^|[^A-Za-z0-9_])use[ \t].*[ \t]as[ \t]+(" ENTRY_RE ")[ \t]*[;,}]"))
         was_marked = marked
-        # The marker covers the attribute/comment run above one fn.
-        if (is_fn || (code !~ /^[ \t]*(#\[.*)?$/)) marked = 0
+        # The marker covers the attribute/comment run above one fn, an
+        # attribute rustfmt wrapped over several lines included.
+        in_attr = (attr_depth > 0 || code ~ /^[ \t]*#\[/)
+        if (in_attr) attr_depth += count_char(code, "[") - count_char(code, "]")
+        if (attr_depth < 0) attr_depth = 0
+        if (is_fn || (!in_attr && code !~ /^[ \t]*$/)) marked = 0
         if (!(whole_file_is_test || in_test_region)) next
+        if (is_binding) {
+            name = code
+            if (code ~ /(^|[^A-Za-z0-9_])use[ \t]/) sub(/^.*[ \t]as[ \t]+/, "", name)
+            else sub(/^.*let[ \t]+(mut[ \t]+)?/, "", name)
+            sub(/[^A-Za-z0-9_].*$/, "", name)
+            printf("%s:%d: %s\n", FILENAME, FNR, name)
+            next
+        }
         if (!is_fn || was_marked) next
         name = code
         sub(/^(.*[^A-Za-z0-9_])?fn[ \t]+/, "", name)
@@ -640,8 +688,9 @@ run_scanner violations -v ENTRY_RE="$ENTRY_RE" -v METHOD_ENTRIES="$METHOD_ENTRIE
         reset_lex()
         whole_file_is_test = is_test_file(FILENAME)
         fn_open = 0; fn_depth = 0; fn_body = ""; fn_name = ""; fn_line = 0
-        fn_cmt = ""; fn_code = ""; is_test_attr = 0; fn_is_test = 0; n_tests = 0
-        delete body_of; delete code_of; delete cmt_of; delete test_name; delete test_line
+        fn_cmt = ""; fn_code = ""; fn_proof = ""; is_test_attr = 0; fn_is_test = 0; n_tests = 0
+        delete body_of; delete code_of; delete proof_of; delete test_name; delete test_line
+        delete test_body; delete test_code; delete test_cmt; delete test_proof
     }
 
     {
@@ -650,7 +699,7 @@ run_scanner violations -v ENTRY_RE="$ENTRY_RE" -v METHOD_ENTRIES="$METHOD_ENTRIE
         in_test = (whole_file_is_test || in_test_region)
         # The attribute survives the attribute/comment run between it and the
         # `fn` line.
-        if (code ~ /^[ \t]*#\[(test|tokio::test)/) is_test_attr = 1
+        if (code ~ /^[ \t]*#\[(test|rstest|test_case|([A-Za-z_][A-Za-z0-9_]*::)+test)([^A-Za-z0-9_]|$)/) is_test_attr = 1
 
         if (!fn_open && in_test && code ~ /(^|[^A-Za-z0-9_])fn[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*[(<]/) {
             fn_name = code
@@ -664,18 +713,32 @@ run_scanner violations -v ENTRY_RE="$ENTRY_RE" -v METHOD_ENTRIES="$METHOD_ENTRIE
         if (fn_open) {
             fn_body = fn_body "\n" line
             fn_code = fn_code "\n" code
-            fn_cmt = fn_cmt "\n" comment_part(line)
+            cmt = comment_part(line)
+            fn_cmt = fn_cmt "\n" cmt
+            # The proof of a local endpoint is read without comments, so a
+            # comment naming `127.0.0.1` or `dry_run` proves nothing; a line
+            # holding a block comment gives only its code half.
+            if (cmt == "") proof = line
+            else if (substr(cmt, 1, 2) == "//" && length(cmt) <= length(line)) proof = substr(line, 1, length(line) - length(cmt))
+            else proof = code
+            fn_proof = fn_proof "\n" proof
             fn_depth += count_char(code, "{") - count_char(code, "}")
             if (fn_depth <= 0 && fn_body ~ /\{/) {
                 body_of[fn_name] = fn_body
                 code_of[fn_name] = fn_code
-                cmt_of[fn_name] = fn_cmt
+                proof_of[fn_name] = fn_proof
+                # A test is kept by its place, so a later function of the same
+                # name in another module of the file cannot replace its body.
                 if (fn_is_test) {
                     n_tests++
                     test_name[n_tests] = fn_name
                     test_line[n_tests] = fn_line
+                    test_body[n_tests] = fn_body
+                    test_code[n_tests] = fn_code
+                    test_cmt[n_tests] = fn_cmt
+                    test_proof[n_tests] = fn_proof
                 }
-                fn_open = 0; fn_body = ""; fn_cmt = ""; fn_code = ""
+                fn_open = 0; fn_body = ""; fn_cmt = ""; fn_code = ""; fn_proof = ""
                 is_test_attr = 0; fn_is_test = 0
             }
         }
@@ -687,42 +750,40 @@ run_scanner violations -v ENTRY_RE="$ENTRY_RE" -v METHOD_ENTRIES="$METHOD_ENTRIE
     # replaces them (bwk awk has no ENDFILE).
     function report(   i, body, combined) {
         for (i = 1; i <= n_tests; i++) {
-            body = body_of[test_name[i]]
-            combined = with_helpers(body)
-            if (!(ENTRY_RE != "" && body ~ ("[^A-Za-z0-9_](" ENTRY_RE ")[ \t]*\\(")) && !calls_method_entry(code_with_helpers(body, code_of[test_name[i]]))) continue
+            body = test_body[i]
+            combined = with_helpers(body, test_proof[i], proof_of)
+            if (!drives_bare_entry(body, test_code[i]) && !calls_method_entry(with_helpers(body, test_code[i], code_of))) continue
             # A body that cannot name a local endpoint at all — the entry point
             # derives its URL from the host it is given, so a loopback argument
             # would test a different code path — carries the reason it stays
             # offline instead.
-            if (cmt_of[test_name[i]] ~ /live-host-ok:/) continue
+            if (test_cmt[i] ~ /live-host-ok:/) continue
             if (has_local_endpoint(combined)) continue
             printf("%s:%d: %s\n", prev_file, test_line[i], test_name[i])
         }
         n_tests = 0
     }
 
-    # One hop: the body plus the body of every same-file function it calls. A
-    # deeper search would let an unrelated helper three levels down excuse a
-    # reach the test itself never bounded.
-    function with_helpers(body,   helper, combined) {
-        combined = body
-        for (helper in body_of) {
-            if (helper == "") continue
-            if (body ~ ("[^A-Za-z0-9_]" helper "[ \t]*\\("))
-                combined = combined "\n" body_of[helper]
-        }
-        return combined
+    # A bare entry is driven when the test calls it (a turbofish included) or
+    # hands it on by name (`run(publish_to_x)`, `.map(publish_to_x)`); the
+    # name handed on is read from the code half, so a quoted name is not one.
+    function drives_bare_entry(body, code) {
+        if (ENTRY_RE == "") return 0
+        return body ~ ("[^A-Za-z0-9_](" ENTRY_RE ")[ \t]*(::<[^>]*>)?[ \t]*\\(") ||
+               code ~ ("[^A-Za-z0-9_:](" ENTRY_RE ")[ \t]*[,)]")
     }
 
-    # The code half of the body and its one-hop helpers: a method entry is
-    # matched without string literals, since a scanner test quotes
-    # `impl Publisher for …` fixtures that call nothing.
-    function code_with_helpers(body, code,   helper, combined) {
-        combined = code
-        for (helper in code_of) {
+    # One hop: the given text of the body plus that of every same-file
+    # function it calls (`texts` is `proof_of` or `code_of`). A deeper search
+    # would let an unrelated helper three levels down excuse a reach the test
+    # itself never bounded. A method entry is matched on the code half, since
+    # a scanner test quotes `impl Publisher for …` fixtures that call nothing.
+    function with_helpers(body, own, texts,   helper, combined) {
+        combined = own
+        for (helper in texts) {
             if (helper == "") continue
             if (body ~ ("[^A-Za-z0-9_]" helper "[ \t]*\\("))
-                combined = combined "\n" code_of[helper]
+                combined = combined "\n" texts[helper]
         }
         return combined
     }

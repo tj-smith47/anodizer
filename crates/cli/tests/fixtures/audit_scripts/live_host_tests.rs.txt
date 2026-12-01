@@ -96,3 +96,50 @@ fn the_same_method_on_another_type_is_not_an_entry() {
     let ctx = ctx_with(ambient_cfg());
     let _ = DemoPublisher::new().preflight(&ctx);
 }
+
+#[test]
+fn a_comment_naming_the_loopback_bounds_nothing() {
+    // the feed would be http://127.0.0.1:1 under a dry_run
+    let mut ctx = ctx_with(ambient_cfg());
+    assert!(!publish_to_chocolatey(&mut ctx, "demo").unwrap());
+}
+
+#[test]
+fn an_entry_handed_on_by_name_is_judged() {
+    let mut ctx = ctx_with(ambient_cfg());
+    let _ = ["demo"].iter().map(|id| run_with(&mut ctx, id, publish_to_chocolatey));
+}
+
+#[test]
+fn an_entry_called_with_a_turbofish_is_judged() {
+    let mut ctx = ctx_with(ambient_cfg());
+    let _ = publish_to_chocolatey::<Demo>(&mut ctx, "demo");
+}
+
+#[test_log::test]
+fn a_test_under_a_path_attribute_is_judged() {
+    let mut ctx = ctx_with(ambient_cfg());
+    let _ = publish_to_chocolatey(&mut ctx, "demo");
+}
+
+#[test]
+fn a_quoted_entry_name_is_not_a_call() {
+    let ctx = ctx_with(ambient_cfg());
+    assert_eq!(ctx.entry_name(), "publish_to_chocolatey");
+}
+
+mod first {
+    #[test]
+    fn one_name_in_two_modules() {
+        let mut ctx = ctx_with(ambient_cfg());
+        let _ = publish_to_chocolatey(&mut ctx, "demo");
+    }
+}
+
+mod second {
+    #[test]
+    fn one_name_in_two_modules() {
+        let mut ctx = ctx_with(local_cfg());
+        let _ = publish_to_chocolatey(&mut ctx, "demo");
+    }
+}

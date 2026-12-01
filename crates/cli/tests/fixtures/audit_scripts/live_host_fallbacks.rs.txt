@@ -1,0 +1,47 @@
+fn base(e: Option<String>, k: u8) -> String {
+    let a = e.clone().unwrap_or_else(|| "https://hub.demo.io".to_string());
+    let b = e.as_deref().unwrap_or("https://api.demo.io/v1");
+    let local = e.as_deref().unwrap_or("http://127.0.0.1:1");
+    // falls back to unwrap_or("https://prose.demo.io")
+    let c = e.clone().unwrap_or_else(|| {
+        "https://block.demo.io".to_string()
+    });
+    let d = match e.as_deref() {
+        Some(v) => v.to_string(),
+        None => "https://none.demo.io".to_string(),
+    };
+    let f = e.as_deref().map_or("https://mapor.demo.io", |v| v);
+    let g = e.clone().unwrap_or(String::from("https://from.demo.io"));
+    let plain = String::from("https://plain.demo.io");
+    let reserved = e.as_deref().unwrap_or("https://feed.demo.invalid/");
+    match k {
+        1 => a,
+        _ => "https://rpc.demo.io".to_string(),
+    }
+}
+fn more(e: Result<String, u8>, o: Option<&str>, h: &str) -> Vec<String> {
+    let a = e.clone().unwrap_or_else(|_| "https://underscore.demo.io".to_string());
+    let b = e.clone().map_or_else(|e| format!("https://maporelse.demo.io/{e}"), |v| v);
+    let c = o.map(String::from).unwrap_or_else(|| format!("https://format.demo.io"));
+    let d = if o.is_some() { h.to_string() } else { "https://else.demo.io".to_string() };
+    let f = o.or(Some("https://orsome.demo.io"));
+    let g = o.or_else(|| Some("https://orelse.demo.io"));
+    let filled = o.map(String::from).unwrap_or_else(|| format!("https://{h}/api"));
+    let sub = o.map(String::from).unwrap_or_else(|| format!("https://{h}.subdomain.demo.io"));
+    vec![a, b, c, d, f.unwrap().into(), g.unwrap().into(), filled, sub]
+}
+fn arms(e: Result<Option<String>, u8>, mut slot: Option<String>) -> Vec<String> {
+    let a = match e.clone() {
+        Ok(Some(v)) => v,
+        Ok(None) => "https://okNone.demo.io".to_string(),
+        Err(_) => "https://errunderscore.demo.io".to_string(),
+    };
+    let b = match e.clone() {
+        Ok(v) => v.unwrap_or_default(),
+        Err(e) => format!("https://errnamed.demo.io/{e}"),
+    };
+    let c = slot.clone().map(|s| Url::parse(&s)).unwrap_or_else(|| Url::parse("https://urlparse.demo.io"));
+    let d = slot.get_or_insert_with(|| "https://insertwith.demo.io".to_string()).clone();
+    let f = slot.get_or_insert(String::from("https://insert.demo.io")).clone();
+    vec![a, b, c.unwrap().to_string(), d, f]
+}
