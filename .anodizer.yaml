@@ -1220,12 +1220,12 @@ publishers:
     # injected into the in-cluster runner alongside the blob publisher), then
     # copy. `mc alias set` is used instead of an MC_HOST_<alias> URL so secret
     # keys with URL-reserved characters are handled correctly. The endpoint is
-    # the in-cluster MinIO Service (same one the blobs publisher targets).
+    # the in-cluster RustFS Service, which speaks the S3 API (same one the blobs publisher targets).
     cmd: sh
     args:
       - -ec
       - |
-        mc alias set jarvispro "http://minio.jarvispro.svc.cluster.local:9003" \
+        mc alias set jarvispro "http://rustfs.jarvispro.svc.cluster.local:9003" \
           "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" >/dev/null
         mc cp --quiet "{{ .ArtifactPath }}" \
           "jarvispro/anodizer-releases/{{ .Tag }}/{{ .ArtifactName }}"

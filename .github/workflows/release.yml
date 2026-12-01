@@ -88,7 +88,7 @@ jobs:
   #
   # It runs on arc-anodizer, the same runner the publish job uses, so the
   # blob store's ambient S3 credentials and the in-cluster endpoints
-  # (minio.jarvispro.svc.cluster.local, api-server.jarvispro.svc.cluster.local)
+  # (rustfs.jarvispro.svc.cluster.local, api-server.jarvispro.svc.cluster.local)
   # are checked where they live. The binary is the CI build of THIS checkout
   # (from-artifact), so a flag added in this release is already there.
   #
