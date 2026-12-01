@@ -146,9 +146,9 @@ impl Harness {
         // (no Sign stage → no keys needed).
         let signing_keys: Option<EphemeralSigningKeys> =
             if effective_stages.contains(&StageId::Sign) {
-                Some(anodizer_core::harness_signing::provision_ephemeral_keys(
-                    self.sde,
-                )?)
+                let mut keys = anodizer_core::harness_signing::provision_ephemeral_keys(self.sde)?;
+                keys.log_to(StageLogger::new("check-determinism", self.verbosity));
+                Some(keys)
             } else {
                 None
             };

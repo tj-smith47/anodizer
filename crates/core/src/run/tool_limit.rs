@@ -441,7 +441,7 @@ mod tests {
             (
                 "core/src/harness_signing.rs",
                 "provision_gpg",
-                5,
+                4,
                 "generates a throwaway signing key for the determinism harness",
             ),
             (

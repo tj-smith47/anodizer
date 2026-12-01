@@ -76,18 +76,58 @@ pub struct EphemeralSigningKeys {
     /// Keeps the tmpdir alive for the harness's run loop. Dropped
     /// when [`EphemeralSigningKeys`] goes out of scope.
     _tmpdir: TempDir,
+    /// Where the drop reports an agent it could not end; quiet until
+    /// [`Self::log_to`] names the run's logger.
+    log: crate::log::StageLogger,
+}
+
+/// How long `gpgconf --launch` / `--kill gpg-agent` may take.
+const GPGCONF_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Runs `gpgconf <action> gpg-agent` for `home` under [`GPGCONF_LIMIT`],
+/// returning why it failed.
+fn run_gpgconf(action: &str, home: &Path, log: &crate::log::StageLogger) -> Result<(), String> {
+    let mut cmd = Command::new("gpgconf");
+    cmd.args([action, "gpg-agent"])
+        .env("GNUPGHOME", path_for_subprocess_env(home));
+    match crate::run::run_capture_timeout(
+        &mut cmd,
+        log,
+        &format!("gpgconf {action} gpg-agent"),
+        crate::run::fixed_limit(GPGCONF_LIMIT),
+    ) {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => Err(format!(
+            "{}: {}",
+            crate::text::exit_text(output.status.code()),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
+impl EphemeralSigningKeys {
+    /// Report through `log` (at verbose) a gpg-agent the drop could not end.
+    pub fn log_to(&mut self, log: crate::log::StageLogger) {
+        self.log = log;
+    }
 }
 
 impl Drop for EphemeralSigningKeys {
     /// Ends the gpg-agent gpg started for the keyring. Left running, it
     /// outlives the deleted home, and on Windows it holds the handles it
     /// inherited from the run that started it.
+    ///
+    /// The kill is held to a short limit and its failure only logged, so a
+    /// gpgconf that hangs or is missing cannot hold up or fail the run.
     fn drop(&mut self) {
-        if self.gnupg_home.is_dir() {
-            let _ = Command::new("gpgconf")
-                .args(["--kill", "gpg-agent"])
-                .env("GNUPGHOME", path_for_subprocess_env(&self.gnupg_home))
-                .recorded_output();
+        if !self.gnupg_home.is_dir() {
+            return;
+        }
+        if let Err(failure) = run_gpgconf("--kill", &self.gnupg_home, &self.log) {
+            self.log.verbose(&format!(
+                "could not end the gpg-agent of the harness keyring ({failure})"
+            ));
         }
     }
 }
@@ -111,6 +151,7 @@ impl EphemeralSigningKeys {
             gpg_key_path: tmpdir.path().join("anodizer-harness.asc"),
             apk_key_path,
             _tmpdir: tmpdir,
+            log: crate::log::StageLogger::new("harness-signing", crate::log::Verbosity::Quiet),
         }
     }
 }
@@ -150,6 +191,7 @@ pub fn provision_ephemeral_keys(sde: i64) -> Result<EphemeralSigningKeys> {
         gpg_key_path,
         apk_key_path,
         _tmpdir: tmpdir,
+        log: crate::log::StageLogger::new("harness-signing", crate::log::Verbosity::Quiet),
     })
 }
 
@@ -376,10 +418,12 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
 
     // Explicitly launch the agent before keygen so the socket exists
     // by the time `gpg --gen-key` attempts to talk to it.
-    let _ = Command::new("gpgconf")
-        .args(["--launch", "gpg-agent"])
-        .env("GNUPGHOME", path_for_subprocess_env(&gnupg_home))
-        .recorded_output();
+    // A launch that fails shows up as the keygen's own error below.
+    let _ = run_gpgconf(
+        "--launch",
+        &gnupg_home,
+        &crate::log::StageLogger::new("harness-signing", crate::log::Verbosity::Quiet),
+    );
 
     let creation_dt = chrono::DateTime::<chrono::Utc>::from_timestamp(sde, 0)
         .ok_or_else(|| anyhow::anyhow!("harness signing: SDE {} out of range", sde))?;
@@ -595,6 +639,32 @@ mod provision_tests {
             lines.lines().last(),
             Some(format!("--kill gpg-agent {home}").as_str()),
             "{lines}"
+        );
+    }
+
+    /// A gpgconf that never exits holds up the launch and the drop only for
+    /// their limit: both return and the run goes on.
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn the_drop_returns_when_gpgconf_never_exits() {
+        let tools = FakeToolDir::new();
+        stub_cosign_ok(&tools);
+        stub_gpg_ok(&tools);
+        stub_openssl_ok(&tools);
+        tools
+            .tool("gpgconf")
+            .script("while :; do sleep 1; done")
+            .install();
+        let _g = tools.activate();
+
+        let _short = crate::run::shorten_fixed_limits(std::time::Duration::from_millis(300));
+        let keys = provision_ephemeral_keys(1735689600).expect("provision succeeds");
+        let started = std::time::Instant::now();
+        drop(keys);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the drop waited {:?} for a gpgconf that never exits",
+            started.elapsed()
         );
     }
 
