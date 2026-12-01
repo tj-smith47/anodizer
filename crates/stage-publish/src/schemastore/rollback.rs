@@ -604,6 +604,7 @@ mod tests {
     /// any network call — guarding against a credential-less GitHub request.
     #[test]
     fn rollback_skips_target_when_no_token_resolvable() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let capture = LogCapture::new();
         // An address that refuses connections proves the skip arm makes no
         // request (a connect would show up as a query-failure warn).

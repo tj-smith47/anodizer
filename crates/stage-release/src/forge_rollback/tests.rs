@@ -224,6 +224,7 @@ fn a_forge_release_is_deleted_and_a_404_is_absent_only_when_the_listing_agrees()
 /// leave the release in place and name the page to clean it up by hand.
 #[test]
 fn a_forge_release_that_cannot_be_reached_or_has_no_token_stays_and_names_its_page() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     for shape in &FORGES {
         let name = shape.forge.name();
         for token in [Some("forge-token"), None] {

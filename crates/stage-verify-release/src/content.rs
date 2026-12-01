@@ -473,6 +473,7 @@ mod tests {
 
     #[test]
     fn a_digest_download_outlasts_the_api_request_limit() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let sha = download_sha256(&short_client(), &slow_asset(), None, 64)
             .expect("the body is read while it moves, past the request limit");
         assert_eq!(
@@ -483,6 +484,7 @@ mod tests {
 
     #[test]
     fn a_signature_download_outlasts_the_api_request_limit() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("sig");
         download_to_file(&short_client(), &slow_asset(), None, 64, &dest)
@@ -516,6 +518,7 @@ mod tests {
 
     #[test]
     fn a_download_past_its_cap_is_refused() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let err = download_sha256(&short_client(), &slow_asset(), None, 3)
             .expect_err("5 bytes exceed a 3-byte cap");
         assert!(

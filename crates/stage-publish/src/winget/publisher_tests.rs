@@ -404,6 +404,7 @@ fn msi_installer_manifest_emits_silent_switch() {
 /// not a differently-derived name that cannot exist.
 #[test]
 fn preflight_probes_the_package_identifier_the_submission_uses() {
+    // live-host-ok: every registry checker comes from CannedFactory, which answers without a request, and skip_post_publish_poll keeps the pollers offline
     let crate_cfg = winget_crate_with("demo", "v{{ .Version }}", "{{ .Env.WINGET_OWNER");
 
     let mut ctx = TestContextBuilder::new().crates(vec![crate_cfg]).build();
@@ -1328,8 +1329,6 @@ fn run_winget_rollback(
     anodizer_core::log::LogCapture,
     Vec<anodizer_core::test_helpers::scripted_responder::RequestLog>,
 ) {
-    // Every caller holds the env lock, which is not reentrant.
-    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (addr, log) =
         anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder(routes);
     let capture = anodizer_core::log::LogCapture::new();
@@ -1450,6 +1449,7 @@ fn winget_rollback_of_a_merged_pr_is_left_by_design() {
 /// request is made.
 #[test]
 fn winget_rollback_without_a_token_leaves_the_pr_in_place() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dead = anodizer_core::test_helpers::refusing_addr::refusing_addr();
     let mut ctx = TestContextBuilder::new()
         .sealed_env()

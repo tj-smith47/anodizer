@@ -472,8 +472,6 @@ fn a_library_item_id_with_two_artifacts_is_refused_before_any_call() {
 /// Run with `artifacts` against a responder and return the skip line, the
 /// outcome and the requests made.
 fn run_expecting_skip(cfg_edit: impl FnOnce(&mut IruConfig), artifacts: Vec<Artifact>) -> String {
-    // Every caller holds the env lock, which is not reentrant.
-    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (addr, log) = spawn_scripted_responder_with(create_routes);
     let mut cfg = base_cfg(&format!("http://{addr}"));
     cfg_edit(&mut cfg);
@@ -579,8 +577,6 @@ fn run_expecting_config_error(
     kind: ArtifactKind,
     cfg_edit: impl FnOnce(&mut IruConfig),
 ) -> String {
-    // Every caller holds the env lock, which is not reentrant.
-    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(create_routes);
     let a = file_artifact(dir.path(), file, kind, b"x");
@@ -851,8 +847,6 @@ fn run_failing(
     routes: impl FnOnce(std::net::SocketAddr) -> Vec<ScriptedRoute>,
     cfg_edit: impl FnOnce(&mut IruConfig),
 ) -> (String, Requests, Option<PublishEvidence>) {
-    // Every caller holds the env lock, which is not reentrant.
-    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let dir = tempfile::tempdir().unwrap();
     let (addr, log) = spawn_scripted_responder_with(routes);
     let a = file_artifact(dir.path(), "demo.pkg", ArtifactKind::MacOsPackage, b"m");
@@ -1103,6 +1097,7 @@ fn a_missing_file_fails_before_any_upload() {
 
 #[test]
 fn an_unreachable_server_fails_the_upload_init() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let dir = tempfile::tempdir().unwrap();
     let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
     let a = file_artifact(dir.path(), "demo.pkg", ArtifactKind::MacOsPackage, b"m");
@@ -1294,8 +1289,6 @@ fn rollback(
     routes: impl FnOnce(std::net::SocketAddr) -> Vec<ScriptedRoute>,
     left: Option<&str>,
 ) -> (Requests, LogCapture, String) {
-    // Every caller holds the env lock, which is not reentrant.
-    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let (addr, log) = spawn_scripted_responder_with(routes);
     let base = format!("http://{addr}");
     let mut evidence = evidence.clone();
@@ -1641,6 +1634,8 @@ fn a_missing_library_item_blocks_and_an_unreachable_host_warns() {
     assert!(text.starts_with("preflight: iru: library item 42 not found at http://"));
     assert_eq!(requests(&log)[0].path, "/api/v1/library/custom-apps/42");
 
+    // `preflight` takes the env lock itself, so the guard starts after it.
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
     let (ctx, _) = ctx_with(base_cfg(&format!("http://{addr}")), Vec::new());
     let check = IruPublisher::new().preflight(&ctx).unwrap();

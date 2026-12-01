@@ -2543,6 +2543,7 @@ fn npm_publisher_required_override_honored() {
 
 #[test]
 fn npm_publisher_preflight_passes() {
+    // live-host-ok: no npm entry is configured, so there is no registry field to point at a loopback; the probe runs only for a configured entry
     let ctx = TestContextBuilder::new().sealed_env().build();
     let p = NpmPublisher::new();
     assert!(matches!(
@@ -2577,6 +2578,7 @@ fn resolve_token_filters_empty_env_and_reads_set_value() {
 
 #[test]
 fn preflight_skip_metapackage_without_artifacts_does_not_block() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // No binary artifacts yet (preflight runs before the build): the
     // per-platform name probe is skipped, NOT folded into a false-clean pass
     // that hides real errors — and it must not itself Blocker.
@@ -2592,6 +2594,10 @@ fn preflight_skip_metapackage_without_artifacts_does_not_block() {
         metapackage: Some("demo".into()),
         bin: Some("demo".into()),
         skip_metapackage: Some(StringOrBool::Bool(true)),
+        registry: Some(format!(
+            "http://{}/",
+            anodizer_core::test_helpers::refusing_addr::refusing_addr()
+        )),
         ..Default::default()
     };
     ctx.config.npms = Some(vec![cfg]);
@@ -2604,6 +2610,7 @@ fn preflight_skip_metapackage_without_artifacts_does_not_block() {
 
 #[test]
 fn preflight_skip_metapackage_layout_error_blocks() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Artifacts ARE present but the config is invalid (optional-deps mode with
     // no scope and no platform_name_template): generate_layout errors, and
     // preflight must report it as a Blocker.
@@ -2614,6 +2621,10 @@ fn preflight_skip_metapackage_layout_error_blocks() {
         metapackage: Some("demo".into()),
         bin: Some("demo".into()),
         skip_metapackage: Some(StringOrBool::Bool(true)),
+        registry: Some(format!(
+            "http://{}/",
+            anodizer_core::test_helpers::refusing_addr::refusing_addr()
+        )),
         ..Default::default()
     };
     ctx.config.npms = Some(vec![cfg]);
@@ -3669,6 +3680,7 @@ fn probe_existence_maps_5xx_to_unknown() {
 
 #[test]
 fn probe_existence_transport_error_is_unknown() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The probe's GET hits connection-refused (a transport error with no
     // HTTP status) and must degrade to Unknown without a panic.
     let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
@@ -3843,6 +3855,7 @@ fn probe_dist_tag_is_none_on_absent_field() {
 
 #[test]
 fn probe_dist_tag_is_none_on_transport_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
     let registry = format!("http://{addr}");
     let ctx = TestContextBuilder::new().project_name("demo").build();
@@ -3883,6 +3896,7 @@ fn guarded_helper_demotes_against_a_live_newer_latest() {
 
 #[test]
 fn guarded_helper_skips_the_probe_for_an_explicit_tag() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A non-default tag short-circuits: no network round-trip at all.
     let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
     let registry = format!("http://{addr}");

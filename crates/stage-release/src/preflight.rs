@@ -789,6 +789,7 @@ mod tests {
     /// repository is not probed with the run token in its place.
     #[test]
     fn a_release_token_that_does_not_render_is_a_blocker() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let crate_cfg = CrateConfig {
             name: "app".into(),
             release: Some(ReleaseConfig {

@@ -92,6 +92,7 @@ mod tests {
 
     #[test]
     fn announce_blocking_clients_construct() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // Both client chokepoints feed ANNOUNCE_HTTP_TIMEOUT into the
         // builder; a successful build proves the timeout-setting path runs.
         blocking_client().expect("default announce client builds");

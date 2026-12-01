@@ -1787,6 +1787,7 @@ mod tests {
 
     #[test]
     fn github_close_empty_token_bails_before_http() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let rt = dummy_rt();
         let err = close_milestone_github(
             &rt,
@@ -1855,6 +1856,7 @@ mod tests {
 
     #[test]
     fn gitlab_close_empty_token_bails_before_http() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let rt = dummy_rt();
         // A refusing loopback port, so a request sent past the token check
         // fails here and never reaches the forge's default host.
@@ -1884,6 +1886,7 @@ mod tests {
 
     #[test]
     fn gitea_close_empty_token_bails_before_http() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let rt = dummy_rt();
         // A refusing loopback port, so a request sent past the token check
         // fails here and never reaches the forge's default host.

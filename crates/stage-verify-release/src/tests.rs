@@ -805,6 +805,7 @@ fn spawn_release_route(
 
 #[test]
 fn asset_existence_passes_when_every_produced_asset_is_published() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Produced {app.tar.gz, checksums.txt} all present on the release => no
     // issue, gate returns Ok despite running the live fetch + diff.
     let (addr, _log) = spawn_release_route(&["app.tar.gz", "checksums.txt"]);
@@ -821,6 +822,7 @@ fn asset_existence_passes_when_every_produced_asset_is_published() {
 
 #[test]
 fn asset_existence_bails_when_a_produced_asset_is_missing() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Produced {app.tar.gz, checksums.txt} but the release only stores
     // app.tar.gz => checksums.txt is reported missing and the gate bails with
     // the published-note prefix and the missing name.
@@ -846,6 +848,7 @@ fn asset_existence_bails_when_a_produced_asset_is_missing() {
 
 #[test]
 fn verify_release_records_summary_slot_on_pass() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Clean pass: the gate stamps Some(issues:[]) — the Some encodes "the gate
     // ran" so the run-summary can render a passing verify-release row.
     let (addr, _log) = spawn_release_route(&["app.tar.gz", "checksums.txt"]);
@@ -869,6 +872,7 @@ fn verify_release_records_summary_slot_on_pass() {
 
 #[test]
 fn verify_release_records_summary_slot_before_bail() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Failure path: the slot is set with the issue(s) BEFORE the bail, so the
     // pipeline-end summary (emit_summary fires after the stage returns Err)
     // can render the FAILED verify-release row instead of a false all-passing row.
@@ -919,6 +923,7 @@ fn verify_release_slot_stays_none_when_disabled() {
 
 #[test]
 fn asset_existence_orphan_published_asset_is_advisory_not_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The release stores an EXTRA asset (stale.txt) not produced this run. An
     // orphan is advisory only — the gate still passes when nothing produced is
     // missing.
@@ -1039,6 +1044,7 @@ fn asset_check_disabled_makes_no_network_call() {
 
 #[test]
 fn multi_crate_asset_check_bails_naming_the_offending_crate() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Workspace per-crate: crate-a fully present, crate-b missing one asset.
     // Both crates target their own owner/repo (me/repo here via the shared
     // fixture, distinguished by tag is unnecessary — both use the same route).
@@ -1778,6 +1784,7 @@ fn derived_expectations_resolve_per_crate() {
 
 #[test]
 fn unsigned_release_fails_listing_missing_signature_assets() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // THE v0.8.0 regression: signing configured and not skipped, but the
     // sign stage registered nothing (no Signature artifacts in the registry)
     // and the published release stores none. The gate previously PASSED;
@@ -1809,6 +1816,7 @@ fn unsigned_release_fails_listing_missing_signature_assets() {
 
 #[test]
 fn signed_release_with_uploaded_sigs_passes() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Healthy case: signing configured AND the sig asset is on the release.
     // No Signature artifact needs to be in the registry for the gate to pass —
     // the published set satisfies the config-derived expectation.
@@ -1828,6 +1836,7 @@ fn signed_release_with_uploaded_sigs_passes() {
 
 #[test]
 fn skipped_sign_stage_does_not_fail_unsigned_release() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // --skip=sign is explicit operator intent: the release is knowingly
     // unsigned and the gate must not demand signatures.
     let (addr, _log) = spawn_release_route(&["app.tar.gz", "app_checksums.txt"]);
@@ -1843,6 +1852,7 @@ fn skipped_sign_stage_does_not_fail_unsigned_release() {
 
 #[test]
 fn sbom_expectations_fail_when_configured_sboms_never_uploaded() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // sboms: configured with the built-in (Cargo.lock) generator, whose
     // archive-independent content collapses to one `<project>-<version>` SBOM;
     // neither the registry nor the release has it => the gate fails naming the
@@ -2011,6 +2021,7 @@ fn real_sboms_config() -> Vec<anodizer_core::config::SbomConfig> {
 
 #[test]
 fn v080_mirror_split_checksum_signing_demands_second_level_sigs_no_recursion() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Reproduction of the v0.8.0 asset shape: split (`split: true`) per-artifact
     // `.sha256` sidecars, the real signs (`artifacts: checksum`) / sboms
     // (`artifacts: archive`) config, and the real published set — which has
@@ -2128,6 +2139,7 @@ fn live_v080_real_release_fails_missing_signature_assets() {
 
 #[test]
 fn gate_demands_sig_of_subjectless_sbom_under_release_ids() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // release.ids + a project-wide (subject-less) SBOM + signs over sboms:
     // the any-SBOM uploads regardless of the ids filter, so its signature
     // must be expected — transitively record-less, never stranded behind a
@@ -2305,6 +2317,7 @@ fn spawn_content_release_route(
 
 #[test]
 fn content_check_passes_when_size_and_digest_match_local_bytes() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let bytes = b"release bytes v1";
     let sha = {
         use sha2::Digest as _;
@@ -2334,6 +2347,7 @@ fn content_check_passes_when_size_and_digest_match_local_bytes() {
 
 #[test]
 fn content_check_bails_on_size_mismatch() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Stored size disagrees with the local file => truncated/stale upload.
     let bytes = b"release bytes v1";
     let addr = spawn_content_release_route("app.tar.gz", bytes.len() as u64 + 5, None, None);
@@ -2360,6 +2374,7 @@ fn content_check_bails_on_size_mismatch() {
 
 #[test]
 fn content_check_bails_on_digest_mismatch() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let bytes = b"release bytes v1";
     let wrong = "0000000000000000000000000000000000000000000000000000000000000000";
     let addr = spawn_content_release_route(
@@ -2390,6 +2405,7 @@ fn content_check_bails_on_digest_mismatch() {
 
 #[test]
 fn content_check_falls_back_to_download_when_digest_absent() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // No digest field (older GHES): the gate downloads the asset (small,
     // under the cap) and hashes it. Serving DIFFERENT bytes than the local
     // artifact must fail the gate through the download path.
@@ -2418,6 +2434,7 @@ fn content_check_falls_back_to_download_when_digest_absent() {
 
 #[test]
 fn content_check_prefers_checksum_stage_metadata_sha() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A checksum-stage sha256 in artifact metadata is trusted over re-hashing:
     // plant a WRONG metadata sha and serve the file's REAL digest — the gate
     // must report a mismatch, proving the metadata value was used.
@@ -2533,6 +2550,7 @@ fn spawn_multi_content_release_route(assets: &[(&str, u64, Option<&str>)]) -> So
 
 #[test]
 fn content_check_exempts_signature_assets_from_digest_comparison() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let checksum_bytes = b"app.tar.gz  deadbeef";
     let checksum_sha = {
         use sha2::Digest as _;
@@ -2584,6 +2602,7 @@ fn content_check_exempts_signature_assets_from_digest_comparison() {
 
 #[test]
 fn content_check_exempts_certificate_assets_from_digest_comparison() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The Certificate half of the Signature/Certificate exemption —
     // `content_check_exempts_signature_assets_from_digest_comparison` above
     // only exercises `ArtifactKind::Signature`. A keyless cosign certificate
@@ -2657,6 +2676,7 @@ fn content_check_exempts_certificate_assets_from_digest_comparison() {
 
 #[test]
 fn content_check_flags_a_zero_byte_published_signature_as_a_silent_signing_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The non-empty-residual guarantee in the signature/certificate
     // exemption's rustdoc ("present and non-empty") is otherwise asserted in
     // prose only. This tests the actual issue path: a 0-byte PUBLISHED
@@ -2717,6 +2737,7 @@ fn content_check_flags_a_zero_byte_published_signature_as_a_silent_signing_failu
 
 #[test]
 fn content_check_exempts_remote_only_signature_via_suffix_fallback() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Every OTHER exemption test registers the signature/certificate LOCALLY
     // (an `ArtifactKind::Signature`/`Certificate` entry in `ctx.artifacts`),
     // so `is_signature_asset` (the suffix-set fallback for a name with no
@@ -2773,6 +2794,7 @@ fn content_check_exempts_remote_only_signature_via_suffix_fallback() {
 
 #[test]
 fn content_check_does_not_exempt_non_signature_asset_with_signature_like_suffix() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // A genuine content artifact that happens to be named "*.sig" (not
     // registered with ArtifactKind::Signature) must still be digest-compared
     // — the suffix-based exemption is only the remote-only fallback, not a
@@ -2947,6 +2969,7 @@ fn npm_landing_missing_version_bails_naming_the_package() {
 
 #[test]
 fn run_asset_gate_passes_when_every_produced_asset_is_published() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_release_route(&["app.tar.gz", "checksums.txt"]);
     let mut ctx = asset_ctx(addr, vec![published_crate("app", None)]);
     add_artifact(&mut ctx, ArtifactKind::Archive, "app.tar.gz", "app");
@@ -2960,6 +2983,7 @@ fn run_asset_gate_passes_when_every_produced_asset_is_published() {
 
 #[test]
 fn run_asset_gate_returns_ok_false_not_err_on_a_missing_asset() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The gate's contract is Ok(false) on a content defect (dispatch treats
     // this as "blocked, try again later"), never Err (dispatch treats Err the
     // same as false but logs it as an unrecoverable setup failure).
@@ -2974,6 +2998,7 @@ fn run_asset_gate_returns_ok_false_not_err_on_a_missing_asset() {
 
 #[test]
 fn run_asset_gate_still_checks_assets_when_github_release_is_deselected() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The publish-oidc.yml leg runs `--publishers npm,pypi,cargo`, which
     // deselects github-release. The immutable registries (npm/pypi/cargo)
     // still depend on the release's asset content being correct, so the gate
@@ -3028,6 +3053,7 @@ fn add_real_file_artifact(
 
 #[test]
 fn run_asset_gate_submitter_only_exempts_combined_checksum_byte_mismatch() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Repro of publish-oidc run 29653381802: the OIDC leg (github-release
     // deselected) recomputes the combined checksums.txt WITHOUT the docker
     // publish-time digest lines the uploading leg folded in at upload time,
@@ -3061,6 +3087,7 @@ fn run_asset_gate_submitter_only_exempts_combined_checksum_byte_mismatch() {
 
 #[test]
 fn run_asset_gate_submitter_only_still_blocks_corrupted_payload_asset() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The cross-leg exemption is scoped to the combined checksum manifest
     // ONLY: a payload asset (archive) whose local bytes disagree with the
     // published size must still block the gate in a submitter-only leg.
@@ -3088,6 +3115,7 @@ fn run_asset_gate_submitter_only_still_blocks_corrupted_payload_asset() {
 
 #[test]
 fn run_asset_gate_submitter_only_still_blocks_missing_combined_checksum() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // The exemption only covers the BYTE comparison — a combined checksum
     // manifest missing from the release entirely is a genuine defect the
     // missing-asset diff must still catch, even cross-leg.
@@ -3116,6 +3144,7 @@ fn run_asset_gate_submitter_only_still_blocks_missing_combined_checksum() {
 
 #[test]
 fn run_asset_gate_full_leg_still_blocks_combined_checksum_mismatch() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // In the leg that itself uploads the assets (github-release selected),
     // the combined checksum bytes MUST match — a mismatch there is real
     // corruption (or a broken refresh).
@@ -3142,6 +3171,7 @@ fn run_asset_gate_full_leg_still_blocks_combined_checksum_mismatch() {
 
 #[test]
 fn run_asset_gate_submitter_only_exempts_per_crate_combined_checksums() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Per-crate / lockstep workspace shape: each crate carries its own
     // combined checksum manifest; the cross-leg exemption resolves per crate
     // by name, so both crates' manifests are exempted while every other
@@ -3280,6 +3310,7 @@ fn run_asset_gate_dry_run_makes_no_network_call_and_passes() {
 
 #[test]
 fn run_asset_gate_scopes_to_the_selected_crate_in_a_multi_crate_workspace() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Workspace per-crate with --crate=crate-a selected: only crate-a's
     // assets are checked; crate-b's (unrelated, unchecked) missing asset
     // must not fail the gate.
@@ -3303,6 +3334,7 @@ fn run_asset_gate_scopes_to_the_selected_crate_in_a_multi_crate_workspace() {
 
 #[test]
 fn run_asset_gate_ignores_skip_verify_release_and_still_blocks() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // `--skip=verify-release` MUST NOT reopen the one-way-door safety gate —
     // that is the whole point of the gate being a SEPARATE hook from the
     // terminal stage's `run()`, which DOES honor `should_skip`. The only
@@ -4105,6 +4137,7 @@ mod signature_crypto_verification {
 
     #[test]
     fn tampered_published_signature_bytes_are_caught() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // The locally-produced signature verifies, but the PUBLISHED copy
         // was replaced after upload: the gate must verify the downloaded
         // published bytes, not the local ones, and report the tamper.
@@ -4352,6 +4385,7 @@ fn crates_to_verify_keeps_every_published_crate_when_nothing_was_skipped() {
 /// itself, read off the run's log capture.
 #[test]
 fn the_findings_quoted_in_the_verify_release_docs_are_what_the_gate_produces() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let page =
         anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/verify-release.md");
     let quoted = |label: &str| -> Vec<String> {

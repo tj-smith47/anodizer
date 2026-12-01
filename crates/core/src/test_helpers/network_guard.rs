@@ -668,96 +668,388 @@ mod tests {
     /// new body in a listed file raises the count and fails until it calls
     /// [`offline_process`] or the entry is updated with its reason.
     const IN_PROCESS_UNGUARDED: &[(&str, usize, &str)] = &[
-        ("cli/tests/preflight_integration.rs", 6, BINARY_STUB),
-        ("core/src/http/tests.rs", 2, HELPER_URL),
+        ("cli/tests/integration.rs", 3, BINARY_STUB),
+        ("cli/tests/preflight_integration.rs", 48, BINARY_STUB),
+        ("cli/tests/release_failure_record.rs", 10, BINARY_STUB),
+        ("core/src/http/tests.rs", 1, NO_CONNECTION),
+        ("stage-release/src/github/client.rs", 2, PROXYLESS_CLIENT),
         (
-            "stage-publish/src/cargo/partial_rollback_tests.rs",
+            "stage-release/src/github/retry_classify.rs",
             1,
-            CONFIGURED_LOOPBACK,
+            PROXYLESS_CLIENT,
         ),
-        ("stage-release/src/github/client.rs", 1, HELPER_URL),
         (
             "stage-release/src/github/secondary_rate_limit.rs",
-            1,
-            HELPER_URL,
+            5,
+            PROXYLESS_CLIENT,
         ),
-        ("stage-verify-release/src/content.rs", 1, HELPER_URL),
-        ("stage-verify-release/src/tests.rs", 3, CONFIGURED_LOOPBACK),
     ];
 
-    /// The request URL is the responder's own 127.0.0.1 address, handed
-    /// straight to the helper under test; no config field or default host
-    /// is read.
-    const HELPER_URL: &str = "the helper is handed the responder's 127.0.0.1 address as its URL";
-    /// The stub the binary run talks to is stood up in the test process;
-    /// the binary itself runs through `network_guard::offline`.
-    const BINARY_STUB: &str = "stands up the loopback stub a binary run reads; the run goes through network_guard::offline";
-    /// The test writes the listener's 127.0.0.1 address into the config
-    /// field or the test hook (`ANODIZER_GITHUB_API_BASE`, a registry hook)
-    /// the code reads; `audit:test-live-host` holds the field.
-    const CONFIGURED_LOOPBACK: &str = "the listener's 127.0.0.1 address is written into the config field or test hook the code reads (audit:test-live-host)";
+    /// The stub, or the refusing address, the binary run talks to is set
+    /// up in the test process, which sends nothing itself; the binary runs
+    /// through `network_guard::offline`.
+    const BINARY_STUB: &str = "stands up the loopback stub or names the refusing address a binary run reads; the run goes through network_guard::offline";
+    /// octocrab and a hyper connector built by hand ignore the proxy
+    /// variables, so the guard would see nothing; the address they dial is
+    /// the responder's or the refusing one, written in the test.
+    const PROXYLESS_CLIENT: &str = "octocrab or a hand-built hyper connector, which ignores the proxy variables, dials only the responder's or the refusing 127.0.0.1 address";
+    /// A client built with `.no_proxy()` and a resolver that refuses every
+    /// name never opens a connection.
+    const NO_CONNECTION: &str = "the client takes no proxy and a resolver that refuses every name, so it opens no connection";
 
-    /// A loopback forge, a listener, a responder module's spawning function
-    /// (`spawn_…`) or client builder (`…_client`) reached through its path or
-    /// named in a `use` list, or a reqwest client. A responder's constant,
+    /// A loopback forge, a listener (`TcpListener::bind`), a responder
+    /// module's spawning function (`spawn_…`) or client builder (`…_client`)
+    /// reached through its path or named in a `use` list, a refused connect
+    /// (`refusing_addr()`), or an HTTP client built by
+    /// reqwest or by a production builder (`http::blocking_client`,
+    /// `blocking_client_no_redirect`, `async_client`, a policy's
+    /// `.blocking_builder` / `.async_builder`). A responder's constant,
     /// route type, canned response or certificate builds no request, so
     /// naming one is not a use.
-    const REACH: &str = r"git_forge::|\bspawn_\w*_listener\s*\(|responder::(?:spawn_\w*|\w*_client)\b|responder::\{[^}]*\b(?:spawn_\w*|\w*_client)\b|reqwest::(?:blocking::)?Client\b|\bClient::builder\s*\(";
+    const REACH: &str = concat!(
+        r"git_forge::|\bspawn_\w*_listener\s*\(|responder::(?:spawn_\w*|\w*_client)\b",
+        r"|responder::\{[^}]*\b(?:spawn_\w*|\w*_client)\b",
+        r"|reqwest::(?:blocking::)?Client\b|\bClient::builder\s*\(|\bClientBuilder::new\s*\(",
+        r"|\b(?:blocking_client(?:_no_redirect)?|async_client)\s*\(",
+        r"|\.\s*(?:blocking|async)_builder\s*\(",
+        r"|\brefusing_addr\s*\(|\bTcpListener::bind\s*\(",
+    );
 
     /// A responder function that sends or serves requests: the name decides,
     /// as in [`REACH`].
     const SPAWNING_NAME: &str = r"^(?:spawn_\w*|\w*_client)$";
 
-    /// The function bodies of a source's test code (the whole file for a
-    /// test source, else the text after its production half) that reach a
-    /// loopback forge, listener or responder, or build a reqwest client, and
-    /// never call [`offline_process`].
-    fn unguarded_in_process_requests(path: &std::path::Path, text: &str) -> usize {
-        use crate::test_helpers::test_sources::{
-            cached_regex, function_bodies, is_test_source_path, production_half,
-            without_comments_or_literals,
-        };
-        let test_code = if is_test_source_path(path) {
-            text
-        } else {
-            &text[production_half(text).len()..]
-        };
-        let reach = cached_regex(REACH);
-        let code = without_comments_or_literals(test_code);
-        let imported = imported_functions(&code);
-        let call = cached_regex(r"(?:^|[^\w.:])([a-z_]\w*)\s*\(");
-        function_bodies(&code)
-            .iter()
-            .filter(|body| {
-                let inner = body.find('{').map_or("", |i| &body[i..]);
-                let calls_imported = || call.captures_iter(inner).any(|c| imported.contains(&c[1]));
-                (reach.is_match(inner) || calls_imported())
-                    && !inner.contains("offline_process(")
-                    && !inner.contains("offline_process_locked(")
-            })
-            .count()
+    /// A module whose spawning functions [`SPAWNING_NAME`] picks out.
+    const RESPONDER_MODULE: &str = r"^(?:\w*responder|git_forge)$";
+
+    /// What a source's `use` declarations bring into scope from the
+    /// responder modules, and the other names it imports.
+    #[derive(Default)]
+    struct Imports {
+        /// Spawning functions, by the name a body calls them.
+        spawners: std::collections::BTreeSet<String>,
+        /// Spawning functions imported again by `pub use`, which other files
+        /// import from this one.
+        reexported: std::collections::BTreeSet<String>,
+        /// A responder module imported whole (`use …::responder::*;`).
+        glob: bool,
+        /// The names a responder module or `git_forge` is reached by, each
+        /// marked true for `git_forge`, every item of which builds a forge.
+        modules: std::collections::BTreeMap<String, bool>,
+        /// Every other imported name, matched against the helpers other
+        /// files define.
+        others: std::collections::BTreeSet<String>,
     }
 
-    /// The spawning functions ([`SPAWNING_NAME`]) a source imports from a
-    /// responder module or `git_forge`, by the name a body calls them (after
-    /// any `as` rename), so a bare call counts as a call through the path
-    /// does.
-    fn imported_functions(code: &str) -> std::collections::BTreeSet<String> {
+    /// Each path a `use` tree names, with the name it is bound to:
+    /// `a::{b::c, d as e, f::*}` gives `a::b::c` (bound `c`), `a::d` (bound
+    /// `e`) and `a::f::*` (bound `*`).
+    fn use_paths(tree: &str) -> Vec<(Vec<String>, String)> {
+        let spaced = tree
+            .replace("::", " :: ")
+            .replace('{', " { ")
+            .replace('}', " } ")
+            .replace(',', " , ");
+        let tokens: Vec<&str> = spaced.split_whitespace().collect();
+        fn parse(
+            tokens: &[&str],
+            at: &mut usize,
+            prefix: &[String],
+            out: &mut Vec<(Vec<String>, String)>,
+        ) {
+            let mut path = prefix.to_vec();
+            while let Some(&token) = tokens.get(*at) {
+                *at += 1;
+                match token {
+                    "::" => {}
+                    "{" => {
+                        while tokens.get(*at).is_some_and(|t| *t != "}") {
+                            parse(tokens, at, &path, out);
+                            if tokens.get(*at) == Some(&",") {
+                                *at += 1;
+                            }
+                        }
+                        *at += 1;
+                        return;
+                    }
+                    "," | "}" => {
+                        *at -= 1;
+                        break;
+                    }
+                    "as" => {
+                        let bound = tokens.get(*at).copied().unwrap_or_default();
+                        *at += 1;
+                        if path.len() > prefix.len() {
+                            if path.last().is_some_and(|last| last == "self") {
+                                path.pop();
+                            }
+                            out.push((path, bound.to_string()));
+                        }
+                        return;
+                    }
+                    word => path.push(word.to_string()),
+                }
+            }
+            if path.len() > prefix.len()
+                && let Some(last) = path.last().cloned()
+            {
+                let bound = if last == "self" {
+                    path.pop();
+                    path.last().cloned().unwrap_or_default()
+                } else {
+                    last
+                };
+                out.push((path, bound));
+            }
+        }
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < tokens.len() {
+            parse(&tokens, &mut at, &[], &mut out);
+            at += 1;
+        }
+        out
+    }
+
+    /// The names a source's `use` declarations bring in, sorted by what
+    /// they reach ([`Imports`]).
+    fn imports(code: &str) -> Imports {
         use crate::test_helpers::test_sources::cached_regex;
         let spawning = cached_regex(SPAWNING_NAME);
-        cached_regex(r"\buse\s+[\w:]*(?:responder|git_forge)::(\{[^}]*\}|\w+(?:\s+as\s+\w+)?)\s*;")
-            .captures_iter(code)
-            .flat_map(|c| {
-                c[1].trim_matches(|ch| ch == '{' || ch == '}')
-                    .split(',')
-                    .filter_map(|part| {
-                        let words: Vec<&str> = part.split_whitespace().collect();
-                        let (name, called) = (*words.first()?, *words.last()?);
-                        spawning.is_match(name).then(|| called.to_string())
+        let module = cached_regex(RESPONDER_MODULE);
+        let mut found = Imports::default();
+        for c in
+            cached_regex(r"(?:\b(pub)\b(?:\s*\([^)]*\))?\s*)?\buse\s+([^;]+);").captures_iter(code)
+        {
+            let public = c.get(1).is_some();
+            for (path, bound) in use_paths(&c[2]) {
+                let Some(last) = path.last() else { continue };
+                let parent = path.len().checked_sub(2).map(|i| path[i].as_str());
+                let from_responder = parent.is_some_and(|p| module.is_match(p));
+                if last == "*" {
+                    found.glob |= from_responder;
+                } else if from_responder && spawning.is_match(last) {
+                    if public {
+                        found.reexported.insert(bound.clone());
+                    }
+                    found.spawners.insert(bound);
+                } else if module.is_match(last) {
+                    found.modules.insert(bound, last == "git_forge");
+                } else {
+                    found.others.insert(bound);
+                }
+            }
+        }
+        found
+    }
+
+    /// One function body of a source's test code.
+    struct Body {
+        name: String,
+        guarded: bool,
+        reaches: bool,
+        /// The function it reaches through, when it does not reach itself.
+        via: Option<String>,
+        /// The functions it calls by a bare name.
+        calls: std::collections::BTreeSet<String>,
+        /// The functions it calls through a module path (`module::name(`).
+        path_calls: std::collections::BTreeSet<String>,
+    }
+
+    /// Marks every body that calls by its bare name an unguarded reaching
+    /// function of the same source as reaching, until nothing changes. A
+    /// helper that holds the guard itself covers what it sends, so its
+    /// callers are not marked through it.
+    fn settle(bodies: &mut [Body]) {
+        loop {
+            let reaching: std::collections::BTreeSet<String> = bodies
+                .iter()
+                .filter(|b| b.reaches && !b.guarded)
+                .map(|b| b.name.clone())
+                .collect();
+            let mut moved = false;
+            for body in bodies.iter_mut().filter(|b| !b.reaches) {
+                if let Some(helper) = body.calls.iter().find(|c| reaching.contains(*c)) {
+                    body.via = Some(helper.clone());
+                    body.reaches = true;
+                    moved = true;
+                }
+            }
+            if !moved {
+                return;
+            }
+        }
+    }
+
+    /// A source's test code read for the network guard scan: its function
+    /// bodies, each marked as reaching when it reaches a responder or a
+    /// client itself or through a function of the same file that does.
+    struct SourceScan {
+        bodies: Vec<Body>,
+        imports: Imports,
+    }
+
+    impl SourceScan {
+        fn new(path: &std::path::Path, text: &str) -> Self {
+            use crate::test_helpers::test_sources::{
+                cached_regex, function_bodies, is_test_source_path, production_half,
+                without_comments_or_literals,
+            };
+            let test_code = if is_test_source_path(path) {
+                text
+            } else {
+                &text[production_half(text).len()..]
+            };
+            let code = without_comments_or_literals(test_code);
+            let imports = imports(&code);
+            let reach = cached_regex(REACH);
+            let spawning = cached_regex(SPAWNING_NAME);
+            let call = cached_regex(r"(?:^|[^\w.:])([a-z_]\w*)\s*\(");
+            let path_call = cached_regex(r"\b([a-z_]\w*)::([a-z_]\w*)\s*\(");
+            let module_use = cached_regex(r"\b([a-z_]\w*)::(\w+)");
+            let fn_name = cached_regex(r"\bfn\s+(\w+)");
+            let mut bodies: Vec<Body> = function_bodies(&code)
+                .iter()
+                .map(|body| {
+                    let inner = body.find('{').map_or("", |i| &body[i..]);
+                    let calls: std::collections::BTreeSet<String> = call
+                        .captures_iter(inner)
+                        .map(|c| c[1].to_string())
+                        .collect();
+                    let through_module = module_use.captures_iter(inner).any(|c| {
+                        imports
+                            .modules
+                            .get(&c[1])
+                            .is_some_and(|forge| *forge || spawning.is_match(&c[2]))
+                    });
+                    let reaches = reach.is_match(inner)
+                        || through_module
+                        || calls.iter().any(|name| {
+                            imports.spawners.contains(name)
+                                || (imports.glob && spawning.is_match(name))
+                        });
+                    Body {
+                        name: fn_name
+                            .captures(body)
+                            .map_or_else(String::new, |c| c[1].to_string()),
+                        guarded: inner.contains("offline_process(")
+                            || inner.contains("offline_process_locked("),
+                        reaches,
+                        via: None,
+                        calls,
+                        path_calls: path_call
+                            .captures_iter(inner)
+                            .map(|c| c[2].to_string())
+                            .collect(),
+                    }
+                })
+                .collect();
+            settle(&mut bodies);
+            SourceScan { bodies, imports }
+        }
+
+        fn defines(&self, name: &str) -> bool {
+            self.bodies.iter().any(|b| b.name == name)
+        }
+
+        /// The functions of this source another file can call to reach a
+        /// responder or a client: its unguarded reaching functions and the
+        /// spawners it re-exports.
+        fn helpers(&self) -> impl Iterator<Item = &String> {
+            self.bodies
+                .iter()
+                .filter(|b| b.reaches && !b.guarded)
+                .map(|b| &b.name)
+                .chain(&self.imports.reexported)
+        }
+
+        /// Marks the bodies that call, through an import or a module path, a
+        /// helper another file defines, and returns the helpers called.
+        fn reach_through(
+            &mut self,
+            helpers: &std::collections::BTreeSet<String>,
+        ) -> std::collections::BTreeSet<String> {
+            let foreign = |name: &String| helpers.contains(name) && !self.defines(name);
+            let mut called = std::collections::BTreeSet::new();
+            let mut marked = Vec::new();
+            for (i, body) in self.bodies.iter().enumerate() {
+                let through_import = body
+                    .calls
+                    .iter()
+                    .filter(|c| self.imports.others.contains(*c) && foreign(c));
+                let through_path = body.path_calls.iter().filter(|c| foreign(c));
+                let hits: Vec<&String> = through_import.chain(through_path).collect();
+                if let Some(first) = hits.first() {
+                    marked.push((i, (*first).clone()));
+                    called.extend(hits.into_iter().cloned());
+                }
+            }
+            for (i, helper) in marked {
+                if !self.bodies[i].reaches {
+                    self.bodies[i].reaches = true;
+                    self.bodies[i].via = Some(helper);
+                }
+            }
+            settle(&mut self.bodies);
+            called
+        }
+    }
+
+    /// For each source, the function bodies of its test code (the whole
+    /// file for a test source, else the text after its production half)
+    /// that reach a loopback forge, listener or responder, a refused
+    /// connect, or build an HTTP client, directly or through a function
+    /// that does (of the same file, or of another file it imports or calls
+    /// through a module path), and never call [`offline_process`]. A helper
+    /// called by another function is not counted itself: its callers are.
+    fn unguarded_in_process_requests_in(sources: &[(&std::path::Path, &str)]) -> Vec<Vec<String>> {
+        let mut scans: Vec<SourceScan> = sources
+            .iter()
+            .map(|(path, text)| SourceScan::new(path, text))
+            .collect();
+        let mut helpers: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut called: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        loop {
+            let before = (helpers.len(), called.len());
+            for scan in &scans {
+                helpers.extend(scan.helpers().cloned());
+            }
+            for scan in &mut scans {
+                called.extend(scan.reach_through(&helpers));
+            }
+            if (helpers.len(), called.len()) == before {
+                break;
+            }
+        }
+        scans
+            .iter()
+            .map(|scan| {
+                scan.bodies
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, body)| {
+                        let called_here = scan
+                            .bodies
+                            .iter()
+                            .enumerate()
+                            .any(|(j, other)| j != *i && other.calls.contains(&body.name));
+                        body.reaches
+                            && !body.guarded
+                            && !called_here
+                            && !called.contains(&body.name)
                     })
-                    .collect::<Vec<_>>()
+                    .map(|(_, body)| match &body.via {
+                        Some(helper) => format!("{} (through {helper})", body.name),
+                        None => body.name.clone(),
+                    })
+                    .collect()
             })
             .collect()
+    }
+
+    /// [`unguarded_in_process_requests_in`] over one source.
+    fn unguarded_in_process_requests(path: &std::path::Path, text: &str) -> usize {
+        unguarded_in_process_requests_in(&[(path, text)])[0].len()
     }
 
     /// Every test body that sends requests from the test process (a
@@ -768,15 +1060,22 @@ mod tests {
     fn every_in_process_request_test_holds_the_guard_or_is_listed() {
         let mut found = Vec::new();
         let mut matched = std::collections::BTreeSet::new();
-        for path in crate::test_helpers::test_sources::workspace_sources() {
-            let shown = crate::path_util::slash_display(&path);
-            if shown.contains("/core/src/test_helpers/") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let n = unguarded_in_process_requests(&path, &text);
+        let sources: Vec<(std::path::PathBuf, String)> =
+            crate::test_helpers::test_sources::workspace_sources()
+                .into_iter()
+                .filter(|path| {
+                    !crate::path_util::slash_display(path).contains("/core/src/test_helpers/")
+                })
+                .filter_map(|path| Some((path.clone(), std::fs::read_to_string(&path).ok()?)))
+                .collect();
+        let read: Vec<(&std::path::Path, &str)> = sources
+            .iter()
+            .map(|(path, text)| (path.as_path(), text.as_str()))
+            .collect();
+        let counts = unguarded_in_process_requests_in(&read);
+        for ((path, _), bodies) in read.iter().zip(counts) {
+            let shown = crate::path_util::slash_display(path);
+            let n = bodies.len();
             let entry = IN_PROCESS_UNGUARDED
                 .iter()
                 .find(|(suffix, _, _)| shown.ends_with(suffix));
@@ -784,10 +1083,10 @@ mod tests {
                 Some((suffix, count, _)) => {
                     matched.insert(*suffix);
                     if n != *count {
-                        found.push(format!("{shown}: {n} (listed {count})"));
+                        found.push(format!("{shown}: {n} (listed {count}): {bodies:?}"));
                     }
                 }
-                None if n > 0 => found.push(format!("{shown}: {n}")),
+                None if n > 0 => found.push(format!("{shown}: {n}: {bodies:?}")),
                 None => {}
             }
         }
@@ -815,6 +1114,14 @@ mod tests {
             "fn t() { use x::scripted_responder::{ScriptedRoute, spawn_scripted_responder}; }",
             "fn t() { let c = reqwest::blocking::Client::new(); }",
             "fn t() { let c = Client::builder().build(); }",
+            "fn t() { let c = reqwest::ClientBuilder::new().build(); }",
+            "fn t() { let c = anodizer_core::http::blocking_client(UA); }",
+            "fn t() { let c = crate::http::blocking_client_no_redirect(UA); }",
+            "fn t() { let c = async_client(UA); }",
+            "fn t() { let c = UPLOAD_POLICY.blocking_builder(L).build(); }",
+            "fn t() { let c = TWO_SECONDS\n    .async_builder(L)\n    .build(); }",
+            "fn t() { let a = refusing_addr(); }",
+            "fn t() { let l = std::net::TcpListener::bind(\"127.0.0.1:0\"); }",
         ] {
             assert_eq!(unguarded_in_process_requests(path, body), 1, "{body}");
             let guarded = body.replacen('{', "{ let _o = offline_process();", 1);
@@ -936,6 +1243,88 @@ mod tests {
             unguarded_in_process_requests(path, "fn spawn_status_listener(code: u16) {}"),
             0
         );
+        // Every spelling of a use tree that brings a spawner in: a glob, a
+        // nested tree, a module alias, a `self` alias.
+        for (text, want) in [
+            (
+                "use anodizer_core::test_helpers::responder::*;\nfn t() { spawn_x(); }",
+                1,
+            ),
+            (
+                "use anodizer_core::test_helpers::responder::*;\nfn t() { let l = SLOW_BODY_READ_LIMIT; }",
+                0,
+            ),
+            (
+                "use anodizer_core::test_helpers::{responder::spawn_x, env::EnvGuard};\nfn t() { spawn_x(); }",
+                1,
+            ),
+            (
+                "use anodizer_core::test_helpers::{responder::{self as r}, env};\nfn t() { r::spawn_x(); }",
+                1,
+            ),
+            (
+                "use anodizer_core::test_helpers::responder as r;\nfn t() { r::spawn_x(); }",
+                1,
+            ),
+            (
+                "use anodizer_core::test_helpers::responder as r;\nfn t() { let l = r::SLOW_BODY_READ_LIMIT; }",
+                0,
+            ),
+            (
+                "use anodizer_core::test_helpers::git_forge as forge;\nfn t() { let f = forge::GitForge::start(); }",
+                1,
+            ),
+        ] {
+            assert_eq!(unguarded_in_process_requests(path, text), want, "{text}");
+        }
+        // A same-file helper that reaches makes each caller reach,
+        // transitively; the callers are counted and the helper is not. A
+        // helper that holds the guard itself covers its callers.
+        let helpers = "fn serve() -> A {\n    responder::spawn_x()\n}\nfn wrap() -> A {\n    serve()\n}\nfn t1() {\n    wrap();\n}\nfn t2() {\n    serve();\n}\n";
+        assert_eq!(unguarded_in_process_requests(path, helpers), 2);
+        let guarded_helper = "fn serve() -> A {\n    let _o = offline_process();\n    responder::spawn_x()\n}\nfn t1() {\n    serve();\n}\n";
+        assert_eq!(unguarded_in_process_requests(path, guarded_helper), 0);
+        let one_guarded_caller = "fn serve() -> A {\n    responder::spawn_x()\n}\nfn t1() {\n    let _o = offline_process();\n    serve();\n}\nfn t2() {\n    serve();\n}\n";
+        assert_eq!(unguarded_in_process_requests(path, one_guarded_caller), 1);
+        // A helper in another file, called through an import or a module
+        // path, or a spawner that file re-exports, reaches as well.
+        let common = std::path::Path::new("crates/x/tests/common/mod.rs");
+        for (helper, caller, want) in [
+            (
+                "pub fn stub() -> A { responder::spawn_x() }",
+                "use common::stub;\nfn t() { stub(); }",
+                1,
+            ),
+            (
+                "pub fn stub() -> A { responder::spawn_x() }",
+                "fn t() { common::stub(); }",
+                1,
+            ),
+            (
+                "pub fn stub() -> A { responder::spawn_x() }",
+                "fn t() { let _o = offline_process(); common::stub(); }",
+                0,
+            ),
+            (
+                "pub use anodizer_core::test_helpers::responder::spawn_x;",
+                "use common::spawn_x;\nfn t() { spawn_x(); }",
+                1,
+            ),
+            (
+                "pub fn stub() -> A { let _o = offline_process(); responder::spawn_x() }",
+                "use common::stub;\nfn t() { stub(); }",
+                0,
+            ),
+            (
+                "pub fn quiet() -> u8 { 1 }",
+                "use common::quiet;\nfn t() { quiet(); }",
+                0,
+            ),
+        ] {
+            let counts = unguarded_in_process_requests_in(&[(common, helper), (path, caller)]);
+            assert_eq!(counts[1].len(), want, "{helper} / {caller}");
+            assert!(counts[0].is_empty(), "{helper}: {:?}", counts[0]);
+        }
         // Production code before the inline test module is not read.
         let prod = std::path::Path::new("crates/x/src/lib.rs");
         let text = "fn send() { let c = reqwest::Client::new(); }\n#[cfg(test)]\nmod tests {\n    fn t() { let c = reqwest::Client::new(); }\n}\n";

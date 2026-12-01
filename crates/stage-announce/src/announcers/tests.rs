@@ -1231,6 +1231,7 @@ fn render_all_collects_enabled_provider_render_error() {
 /// panic against a missing URL.
 #[test]
 fn discord_send_missing_webhook_warn_and_skips() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let announce = AnnounceConfig {
         discord: Some(DiscordAnnounce {
             enabled: Some(StringOrBool::Bool(true)),
@@ -1239,7 +1240,11 @@ fn discord_send_missing_webhook_warn_and_skips() {
         }),
         ..Default::default()
     };
-    let mut ctx = live_ctx(announce.clone(), &[]);
+    let api = format!(
+        "http://{}",
+        anodizer_core::test_helpers::refusing_addr::refusing_addr()
+    );
+    let mut ctx = live_ctx(announce.clone(), &[("DISCORD_API", &api)]);
     let logger = ctx.logger("announce");
     send_drained(&DiscordAnnouncer, &mut ctx, &announce, &no_retry(), &logger)
         .expect("missing webhook_url must skip cleanly in normal mode");
@@ -1251,6 +1256,7 @@ fn discord_send_missing_webhook_warn_and_skips() {
 /// and sends nothing to an empty URL.
 #[test]
 fn a_blank_discord_or_webhook_url_counts_as_unset() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let announce = AnnounceConfig {
         discord: Some(DiscordAnnounce {
             enabled: Some(StringOrBool::Bool(true)),
@@ -1264,7 +1270,11 @@ fn a_blank_discord_or_webhook_url_counts_as_unset() {
         }),
         ..Default::default()
     };
-    let mut ctx = live_ctx(announce.clone(), &[]);
+    let api = format!(
+        "http://{}",
+        anodizer_core::test_helpers::refusing_addr::refusing_addr()
+    );
+    let mut ctx = live_ctx(announce.clone(), &[("DISCORD_API", &api)]);
     let logger = ctx.logger("announce");
     send_drained(&DiscordAnnouncer, &mut ctx, &announce, &no_retry(), &logger)
         .expect("a blank discord webhook_url skips in normal mode");
@@ -2377,6 +2387,7 @@ fn webhook_url_channels(url: &str) -> Vec<(&'static str, &'static dyn Announcer,
 /// path out.
 #[test]
 fn a_refused_webhook_send_never_prints_the_secret_in_its_url() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
     let secret = "S3CRETWEBHOOKTOKEN";
     let url = format!("http://{addr}/api/webhooks/123/{secret}");
@@ -2402,9 +2413,9 @@ fn a_refused_webhook_send_never_prints_the_secret_in_its_url() {
 #[test]
 fn a_mistyped_webhook_url_never_prints_its_secret_on_any_channel() {
     for url in [
-        "hooks.example/services/T0/B0/SECRET",
-        "ftp://hooks.example/services/T0/B0/SECRET",
-        "https://ci:SE/CRET@hooks.example/services/T0/B0/SECRET",
+        "hooks.invalid/services/T0/B0/SECRET",
+        "ftp://hooks.invalid/services/T0/B0/SECRET",
+        "https://ci:SE/CRET@hooks.invalid/services/T0/B0/SECRET",
     ] {
         for (name, announcer, announce) in webhook_url_channels(url) {
             let mut ctx = live_ctx(announce.clone(), &[]);

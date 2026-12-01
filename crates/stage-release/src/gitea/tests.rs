@@ -277,6 +277,7 @@ async fn gitea_create_release_redacts_bearer_in_error_body() {
 
 #[tokio::test]
 async fn gitea_release_tag_empty_bails_with_actionable_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Gitea's `POST /repos/{owner}/{repo}/releases` rejects empty
     // `tag_name` with a vague 422; the helper must bail upfront
     // (before listing existing releases) so users see the real
@@ -331,6 +332,7 @@ async fn gitea_release_tag_empty_bails_with_actionable_error() {
 
 #[tokio::test]
 async fn gitea_release_commit_empty_bails_with_actionable_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Gitea's create endpoint uses `target_commitish` to create the
     // tag when it doesn't already exist; empty values come back as a
     // 422. Bail upfront so users see that `ctx.git_info.commit` was

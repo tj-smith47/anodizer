@@ -903,6 +903,7 @@ mod tests {
 
     #[test]
     fn token_auth_indeterminate_on_network_error() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
         let url = format!("http://{addr}/-/whoami");
         assert!(matches!(
@@ -1222,6 +1223,7 @@ mod tests {
 
     #[test]
     fn github_repo_warns_on_network_error() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
         let url = format!("http://{addr}/repos/o/r");
         assert!(matches!(
@@ -1314,6 +1316,7 @@ mod tests {
 
     #[test]
     fn classify_unreachable_on_closed_port() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
         let client = default_probe_client().expect("client");
         let url = format!("http://{addr}/health");

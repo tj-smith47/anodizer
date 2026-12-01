@@ -591,6 +591,7 @@ mod tests {
 
     #[test]
     fn a_refused_connection_reports_the_cause() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
         let err = http_get_json(
             &format!("http://{addr}/"),

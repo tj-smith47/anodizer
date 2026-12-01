@@ -752,6 +752,7 @@ fn ai_receives_flat_commit_list_not_grouped() {
 /// or query; a send that cannot connect names the endpoint by its origin.
 #[test]
 fn a_failed_post_names_the_endpoint_by_its_origin() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
     let url = format!("http://proxy:SECRET@{addr}/SECRET/v1/messages?key=SECRET");
     let err = super::post_for_json(

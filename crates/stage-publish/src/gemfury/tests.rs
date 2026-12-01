@@ -405,7 +405,16 @@ fn gemfury_publisher_classification() {
 
 #[test]
 fn gemfury_publisher_preflight_passes() {
-    let ctx = TestContextBuilder::new().build();
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
+    let ctx = TestContextBuilder::new()
+        .env(
+            "ANODIZE_GEMFURY_API_BASE",
+            format!(
+                "http://{}",
+                anodizer_core::test_helpers::refusing_addr::refusing_addr()
+            ),
+        )
+        .build();
     let p = GemFuryPublisher::new();
     assert!(matches!(
         p.preflight(&ctx).expect("preflight"),
@@ -621,6 +630,7 @@ fn version_already_published_bails_on_non_404() {
 /// same reason: an unproven absence cannot approve an irreversible push.
 #[test]
 fn version_already_published_bails_on_transport_failure() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use super::publish::version_already_published;
 
     let dead_addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();

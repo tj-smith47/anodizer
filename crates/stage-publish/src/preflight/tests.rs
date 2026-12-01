@@ -719,6 +719,7 @@ fn aur_rpc_absent_on_404() {
 
 #[test]
 fn crates_io_checker_unknown_on_network_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
 
     let url = format!("http://{}/", addr);

@@ -240,6 +240,7 @@ fn partial_publish_records_only_succeeded_crate() {
     let _env = anodizer_core::test_helpers::env::env_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let _index = local_index_guards();
     let _path = anodizer_core::test_helpers::env::EnvGuard::set("PATH", &new_path);
     let result = publish_to_cargo_with(
@@ -323,6 +324,7 @@ fn run_failure_then_rollback_yanks_only_succeeded_crate() {
     let _env = anodizer_core::test_helpers::env::env_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let _index = local_index_guards();
     let _path = anodizer_core::test_helpers::env::EnvGuard::set("PATH", &new_path);
 
@@ -391,6 +393,7 @@ fn rollback_is_clean_noop_when_nothing_published() {
     let _env = anodizer_core::test_helpers::env::env_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let _index = local_index_guards();
     let _path = anodizer_core::test_helpers::env::EnvGuard::set("PATH", &new_path);
 
@@ -452,6 +455,7 @@ fn with_path<R>(new_path: &str, f: impl FnOnce() -> R) -> R {
     let _env = anodizer_core::test_helpers::env::env_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let _index = local_index_guards();
     let _path = anodizer_core::test_helpers::env::EnvGuard::set("PATH", new_path);
     f()
@@ -941,6 +945,7 @@ fn manifest_read_failure_does_not_skip_publish() {
     let _env = anodizer_core::test_helpers::env::env_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     let _index = local_index_guards();
     let _path = anodizer_core::test_helpers::env::EnvGuard::set("PATH", &new_path);
 

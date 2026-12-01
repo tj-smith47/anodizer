@@ -81,6 +81,7 @@ fn a_small_upload_keeps_the_clients_request_limit() {
 
 #[test]
 fn a_client_gives_deadlines_for_the_limit_it_was_built_with() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     for limit in [Duration::from_secs(60), Duration::from_secs(300)] {
         let blocking = UPLOAD_POLICY.blocking_builder(limit).build().unwrap();
         let asynchronous = UPLOAD_POLICY.async_builder(limit).build().unwrap();
@@ -100,6 +101,7 @@ fn a_client_gives_deadlines_for_the_limit_it_was_built_with() {
 
 #[test]
 fn a_timeout_set_in_configure_does_not_change_the_clients_limit() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let addr = answering_after(Duration::from_millis(450));
     let client = SHORT
         .blocking_builder(Duration::from_secs(5))
@@ -118,6 +120,7 @@ fn a_timeout_set_in_configure_does_not_change_the_clients_limit() {
 
 #[tokio::test]
 async fn a_timeout_set_in_configure_does_not_change_the_async_clients_limit() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let addr = answering_after(Duration::from_millis(450));
     let client = SHORT
         .async_builder(Duration::from_secs(5))
@@ -243,6 +246,7 @@ fn the_built_client_has_every_policy_setting_over_what_configure_set() {
 
 #[test]
 fn a_connect_limit_set_in_configure_is_replaced_on_both_reqwest_builders() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let other = Duration::from_secs(600);
     let blocking = SHORT
         .blocking_builder(Duration::from_secs(5))
@@ -282,6 +286,7 @@ fn a_too_slow_error_spells_each_count_for_its_number() {
 
 #[test]
 fn an_upload_deadline_outlasts_the_clients_request_limit() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let addr = answering_after(Duration::from_millis(450));
     let client = SHORT
         .blocking_builder(Duration::from_millis(200))
@@ -310,6 +315,7 @@ fn an_upload_deadline_outlasts_the_clients_request_limit() {
 
 #[test]
 fn an_upload_the_server_never_answers_ends_at_its_deadline() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let addr = answering_after(Duration::from_secs(30));
     let client = SHORT
         .blocking_builder(Duration::from_secs(30))
@@ -332,6 +338,7 @@ fn an_upload_the_server_never_answers_ends_at_its_deadline() {
 
 #[tokio::test]
 async fn the_async_builder_applies_the_same_limit_and_deadline() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let addr = answering_after(Duration::from_millis(450));
     let client = SHORT
         .async_builder(Duration::from_millis(200))
@@ -392,6 +399,7 @@ fn a_download_outlasts_the_clients_request_limit() {
 
 #[test]
 fn a_download_longer_than_its_request_limit_is_read_while_it_moves() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use crate::test_helpers::responder::SLOW_BODY_READ_LIMIT;
     // 4 KiB every 150 ms, the shared slow body's pace: 27 KiB/s, above the
     // 10 KiB/s minimum, for 900 ms, longer than the read limit.
@@ -417,6 +425,7 @@ fn a_download_longer_than_its_request_limit_is_read_while_it_moves() {
 
 #[test]
 fn a_download_slower_than_the_minimum_rate_ends() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let url = trickling(
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
         256,
@@ -443,6 +452,7 @@ fn a_download_slower_than_the_minimum_rate_ends() {
 
 #[test]
 fn a_download_whose_body_stalls_ends_at_the_request_limit() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     use crate::test_helpers::responder::{SLOW_BODY_READ_LIMIT, STALLED_BODY_ENDS_WITHIN};
     let url = trickling(
         "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n",
@@ -469,6 +479,7 @@ fn a_download_whose_body_stalls_ends_at_the_request_limit() {
 
 #[test]
 fn a_huge_declared_length_does_not_excuse_a_slow_body() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let url = trickling(
         "HTTP/1.1 200 OK\r\nContent-Length: 1099511627776\r\n\r\n",
         256,
@@ -495,6 +506,7 @@ fn a_huge_declared_length_does_not_excuse_a_slow_body() {
 
 #[test]
 fn a_download_is_read_up_to_one_byte_past_its_cap() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let url = trickling(
         "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n",
         4096,
@@ -1853,7 +1865,6 @@ fn every_production_reqwest_client_has_a_request_limit() {
 
 #[test]
 fn the_client_scan_reports_a_client_with_no_request_limit() {
-    let _offline = crate::test_helpers::network_guard::offline_process_locked();
     for code in [
         "fn f() {\n    let client = reqwest::Client::new();\n}",
         "fn f() {\n    let client = reqwest::blocking::Client::default();\n}",
@@ -2520,20 +2531,39 @@ fn a_failed_request_keeps_its_origin_and_drops_the_rest_of_the_url() {
 /// A mistyped API host is named in the error, so the typo can be found.
 #[test]
 fn a_host_that_does_not_resolve_is_named_in_the_error() {
-    let _offline = crate::test_helpers::network_guard::offline_process_locked();
-    // No proxy may take the request: the name has to fail to resolve here.
+    // A resolver that fails every name as the host's would, so the request
+    // asks no DNS server and no proxy is handed the name.
+    struct NoSuchHost;
+    impl reqwest::dns::Resolve for NoSuchHost {
+        fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            let err = std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!(
+                    "failed to lookup address information: {} not known",
+                    name.as_str()
+                ),
+            );
+            Box::pin(std::future::ready(Err(err.into())))
+        }
+    }
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
         .no_proxy()
+        .dns_resolver(std::sync::Arc::new(NoSuchHost))
         .build()
         .unwrap();
     let err = client
         .get("https://gitea.example.invalid/api/v1/repos/o/r/releases?token=SECRET")
         .send()
-        .expect_err("the .invalid domain never resolves");
+        .expect_err("the resolver refuses every name");
     let printed = format!("{:#}", redacted(err));
     assert!(
         printed.starts_with("error sending request (https://gitea.example.invalid): "),
+        "{printed}"
+    );
+    assert!(printed.contains("dns error"), "{printed}");
+    assert!(
+        printed.contains("gitea.example.invalid not known"),
         "{printed}"
     );
     assert!(!printed.contains("SECRET"), "{printed}");

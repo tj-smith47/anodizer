@@ -423,6 +423,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn a_bot_token_holding_a_url_delimiter_never_reaches_the_error() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let _base = set_base(anodizer_core::test_helpers::refusing_addr::refusing_addr());
         for token in [
             "98765:SE/CRET",
@@ -457,6 +458,7 @@ mod tests {
     #[serial_test::serial(announce_env)]
     fn a_refused_send_never_prints_the_bot_token() {
         let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let _base = set_base(anodizer_core::test_helpers::refusing_addr::refusing_addr());
         let token = "987654:SECRETBOTTOKEN";
         let err = format!(

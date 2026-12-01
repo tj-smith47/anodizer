@@ -621,6 +621,7 @@ mod tests {
 
     #[test]
     fn share_transport_error_is_classified_and_returned() {
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         // The connect gets ECONNREFUSED, which the userinfo arm classifies
         // as a (retriable) transport error and returns after attempts are
         // exhausted.

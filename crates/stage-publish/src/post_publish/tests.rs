@@ -587,6 +587,7 @@ fn chocolatey_burn_probe_absent_version_is_clear() {
 
 #[test]
 fn chocolatey_burn_probe_unreachable_gallery_is_an_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // Connection refused, which the retry classifier fast-fails.
     let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
     let base = format!("http://{}", addr);
@@ -716,6 +717,7 @@ fn winget_burn_probe_no_match_is_clear() {
 
 #[test]
 fn winget_burn_probe_unreachable_api_is_an_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
     let base = format!("http://{}", addr);
     super::winget::version_pr_blocking(

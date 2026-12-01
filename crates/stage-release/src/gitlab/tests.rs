@@ -484,6 +484,7 @@ async fn gitlab_create_release_redacts_bearer_in_error_body() {
 
 #[tokio::test]
 async fn gitlab_release_tag_empty_bails_with_actionable_error() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     // GitLab's `POST /projects/:id/releases` rejects empty `tag_name`
     // with a vague 400; the helper must bail upfront (before the GET
     // probe URL is constructed) so users see the real cause. Bail

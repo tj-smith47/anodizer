@@ -316,6 +316,7 @@ fn parallel_delete_5xx_counts_as_failed_and_warns() {
 /// counts as failed and emits a transport-error warn.
 #[test]
 fn parallel_delete_transport_error_counts_as_failed() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let capture = anodizer_core::log::LogCapture::new();
     let log =
         StageLogger::new("artifactory", Verbosity::Quiet).with_capture_handle(capture.clone());
@@ -498,6 +499,7 @@ fn rollback_sends_the_env_bearer_trimmed() {
 /// rollback line, and a URL no target names is treated the same way.
 #[test]
 fn a_rollback_delete_names_a_secret_url_by_its_origin() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     const SECRET: &str = "GISTSECRETid4242";
     let url = format!("http://127.0.0.1:1/repo/{SECRET}/app.tar.gz");
     let targets = [ArtifactoryTarget {
