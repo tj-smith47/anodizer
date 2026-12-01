@@ -421,11 +421,12 @@ pub(super) fn terminate_all_child_trees() -> usize {
     trees.len()
 }
 
-/// End every registered child subtree, put back the files of a version
-/// writeback that had not reached its commit
+/// End every registered child subtree and the gpg-agent of every harness
+/// keyring still open ([`crate::harness_signing::end_open_agents`]), put
+/// back the files of a version writeback that had not reached its commit
 /// ([`crate::git::put_back_open_writebacks`]), and put back the console code
-/// pages a running batch-file hook switched to 65001, as anodizer is about to end
-/// without running destructors. No child starts afterwards, and a thread
+/// pages a running batch-file hook switched to 65001, as anodizer is about
+/// to end without running destructors. No child starts afterwards, and a thread
 /// whose batch-file hook was ended waits there, so it neither switches the
 /// console again nor reaches an exit of its own before the process is gone.
 /// A second call waits the same way.
@@ -437,8 +438,26 @@ pub fn end_children_and_restore_console() {
     crate::tool_detect::lock_batch_files_for_exit();
     terminate_all_child_trees();
     super::untimed::end_untimed_children();
+    crate::harness_signing::end_open_agents();
     crate::git::put_back_open_writebacks();
     crate::tool_detect::restore_console_code_pages();
+}
+
+/// Run `f` on a thread of its own that holds the spawn gate for good, as the
+/// exit path does, then give the gate back.
+#[cfg(test)]
+pub(crate) fn on_a_thread_holding_the_spawn_gate_for_good<R: Send>(
+    f: impl FnOnce() -> R + Send,
+) -> R {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let _gate = hold_the_spawn_gate_for_good();
+                f()
+            })
+            .join()
+            .expect("the thread holding the spawn gate panicked")
+    })
 }
 
 /// Exit with `code` once [`end_children_and_restore_console`] has run, so a

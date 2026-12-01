@@ -17,6 +17,7 @@ use std::io;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use super::process_tree::spawn_gate;
 
@@ -112,6 +113,18 @@ impl RecordedChild {
         };
         self.reaped();
         status
+    }
+
+    /// Whether the child has exited, as [`Child::try_wait`].
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let status = match self.child.as_mut() {
+            Some(child) => child.try_wait()?,
+            None => return Err(io::Error::other("the child was already waited for")),
+        };
+        if status.is_some() {
+            self.reaped();
+        }
+        Ok(status)
     }
 
     /// Close stdin, read stdout and stderr to their end and wait for the
@@ -303,6 +316,67 @@ pub fn ending_tool_output_with_input(cmd: &mut Command, input: &[u8]) -> io::Res
     file.write_all(input)?;
     file.rewind()?;
     ending_tool_output_reading(cmd, Stdio::from(file))
+}
+
+/// [`ending_tool_output`] for a tool that must not hold up an exit: its
+/// output is dropped and it is ended at `limit`. Returns its exit status, or
+/// `None` when the limit ended it.
+pub fn ending_tool_within(cmd: &mut Command, limit: Duration) -> io::Result<Option<ExitStatus>> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let deadline = std::time::Instant::now() + limit;
+    let mut child = EndingChild::start(cmd)?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if std::time::Instant::now() >= deadline {
+            child.end();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The child of [`ending_tool_within`]: started directly on the thread that
+/// holds the spawn gate for good, recorded on any other.
+enum EndingChild {
+    Direct(Child),
+    Recorded(RecordedChild),
+}
+
+impl EndingChild {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "on the thread that holds the spawn gate for good the tool starts directly, as no child can start after it"
+    )]
+    fn start(cmd: &mut Command) -> io::Result<Self> {
+        if super::process_tree::holds_the_gate_for_good() {
+            cmd.spawn().map(Self::Direct)
+        } else {
+            cmd.recorded_spawn().map(Self::Recorded)
+        }
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match self {
+            Self::Direct(child) => child.try_wait(),
+            Self::Recorded(child) => child.try_wait(),
+        }
+    }
+
+    fn end(&mut self) {
+        match self {
+            Self::Direct(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Self::Recorded(child) => {
+                let _ = child.end();
+            }
+        }
+    }
 }
 
 #[expect(

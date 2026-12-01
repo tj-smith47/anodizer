@@ -73,31 +73,55 @@ pub struct EphemeralSigningKeys {
     /// the `APK_PRIVATE_KEY_PATH` env var. `None` when `openssl` is
     /// unavailable (apk then builds unsigned, as before).
     pub apk_key_path: Option<PathBuf>,
+    /// Ends the keyring's gpg-agent. Declared before `_tmpdir` so the agent
+    /// is ended while its home still exists.
+    agent: AgentGuard,
     /// Keeps the tmpdir alive for the harness's run loop. Dropped
     /// when [`EphemeralSigningKeys`] goes out of scope.
     _tmpdir: TempDir,
-    /// Where the drop reports an agent it could not end; quiet until
-    /// [`Self::log_to`] names the run's logger.
-    log: crate::log::StageLogger,
 }
 
 /// How long `gpgconf --launch` / `--kill gpg-agent` may take.
 const GPGCONF_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// What `gpgconf` is asked to do with the agent of a home.
+#[derive(Clone, Copy)]
+enum AgentAction {
+    Launch,
+    Kill,
+}
+
+impl AgentAction {
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Launch => "--launch",
+            Self::Kill => "--kill",
+        }
+    }
+}
+
 /// Runs `gpgconf <action> gpg-agent` for `home` under [`GPGCONF_LIMIT`],
-/// returning why it failed. The agent a `--launch` starts is left running
-/// when gpgconf returns, so the keys' drop can end it.
-fn run_gpgconf(action: &str, home: &Path, log: &crate::log::StageLogger) -> Result<(), String> {
+/// returning why it failed. Only a launch leaves the process it starts
+/// running when gpgconf returns, so the agent outlives it; a kill starts
+/// nothing that may stay.
+fn run_gpgconf(
+    action: AgentAction,
+    home: &Path,
+    log: &crate::log::StageLogger,
+) -> Result<(), String> {
     let mut cmd = Command::new("gpgconf");
-    cmd.args([action, "gpg-agent"])
+    cmd.args([action.flag(), "gpg-agent"])
         .env("GNUPGHOME", path_for_subprocess_env(home));
     let log = log.with_child_env(&cmd);
-    match crate::run::run_capture_timeout_leaving_daemons(
-        &mut cmd,
-        &log,
-        &format!("gpgconf {action} gpg-agent"),
-        crate::run::fixed_limit(GPGCONF_LIMIT),
-    ) {
+    let label = format!("gpgconf {} gpg-agent", action.flag());
+    let limit = crate::run::fixed_limit(GPGCONF_LIMIT);
+    let run = match action {
+        AgentAction::Launch => {
+            crate::run::run_capture_timeout_leaving_daemons(&mut cmd, &log, &label, limit)
+        }
+        AgentAction::Kill => crate::run::run_capture_timeout(&mut cmd, &log, &label, limit),
+    };
+    match run {
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => Err(format!(
             "{}: {}",
@@ -108,17 +132,39 @@ fn run_gpgconf(action: &str, home: &Path, log: &crate::log::StageLogger) -> Resu
     }
 }
 
-impl EphemeralSigningKeys {
-    /// Report through `log` (at verbose) a gpg-agent the drop could not end.
-    pub fn log_to(&mut self, log: crate::log::StageLogger) {
-        self.log = log;
+/// The homes whose gpg-agent an [`AgentGuard`] has not ended yet, read by
+/// [`end_open_agents`] when anodizer exits without running destructors.
+static OPEN_AGENT_HOMES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn open_agent_homes() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    OPEN_AGENT_HOMES.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Ends the gpg-agent of a harness keyring's home when dropped, from the
+/// moment the home exists: a provisioning step that fails after the launch
+/// would otherwise leave the agent running with handles into the removed
+/// home. While it lives the home is recorded, so an exit that runs no
+/// destructor (Ctrl+C, `--timeout`) ends the agent through
+/// [`end_open_agents`].
+struct AgentGuard {
+    home: PathBuf,
+    /// Where the drop reports an agent it could not end.
+    log: crate::log::StageLogger,
+}
+
+impl AgentGuard {
+    fn new(home: PathBuf) -> Self {
+        open_agent_homes().push(home.clone());
+        Self {
+            home,
+            log: crate::log::StageLogger::new("harness-signing", crate::log::Verbosity::Quiet),
+        }
     }
 }
 
-impl Drop for EphemeralSigningKeys {
-    /// Ends the gpg-agent gpg started for the keyring. Left running, it
-    /// outlives the deleted home, and on Windows it holds the handles it
-    /// inherited from the run that started it.
+impl Drop for AgentGuard {
+    /// Left running, the agent outlives the deleted home, and on Windows it
+    /// holds the handles it inherited from the run that started it.
     ///
     /// The kill is held to [`GPGCONF_LIMIT`] and its failure only logged, so
     /// a gpgconf that hangs or is missing cannot fail the run. A gpgconf that
@@ -126,14 +172,35 @@ impl Drop for EphemeralSigningKeys {
     /// 5 s the run helpers keep reading the pipes of a killed tool whose
     /// pipes another process still holds.
     fn drop(&mut self) {
-        if !self.gnupg_home.is_dir() {
-            return;
-        }
-        if let Err(failure) = run_gpgconf("--kill", &self.gnupg_home, &self.log) {
+        if self.home.is_dir()
+            && let Err(failure) = run_gpgconf(AgentAction::Kill, &self.home, &self.log)
+        {
             self.log.verbose(&format!(
                 "could not end the gpg-agent of the harness keyring ({failure})"
             ));
         }
+        open_agent_homes().retain(|h| h != &self.home);
+    }
+}
+
+/// End the gpg-agent of every harness keyring still open, each kill held to
+/// [`GPGCONF_LIMIT`]. Run by [`crate::run::end_children_and_restore_console`]
+/// on its way out, where no destructor runs; the agent left the run's
+/// process tree at its launch, so ending the children does not reach it.
+pub fn end_open_agents() {
+    let homes = std::mem::take(&mut *open_agent_homes());
+    for home in homes.iter().filter(|h| h.is_dir()) {
+        let mut cmd = Command::new("gpgconf");
+        cmd.args([AgentAction::Kill.flag(), "gpg-agent"])
+            .env("GNUPGHOME", path_for_subprocess_env(home));
+        let _ = crate::run::ending_tool_within(&mut cmd, crate::run::fixed_limit(GPGCONF_LIMIT));
+    }
+}
+
+impl EphemeralSigningKeys {
+    /// Report through `log` (at verbose) a gpg-agent the drop could not end.
+    pub fn log_to(&mut self, log: crate::log::StageLogger) {
+        self.agent.log = log;
     }
 }
 
@@ -155,8 +222,8 @@ impl EphemeralSigningKeys {
             gpg_fingerprint: "TESTFPR0000000000".into(),
             gpg_key_path: tmpdir.path().join("anodizer-harness.asc"),
             apk_key_path,
+            agent: AgentGuard::new(tmpdir.path().join("gnupg")),
             _tmpdir: tmpdir,
-            log: crate::log::StageLogger::new("harness-signing", crate::log::Verbosity::Quiet),
         }
     }
 }
@@ -167,6 +234,26 @@ impl EphemeralSigningKeys {
 /// Returns `Err` when either tool is missing or key generation fails —
 /// bailing is preferable to silently skipping sign-stage validation.
 pub fn provision_ephemeral_keys(sde: i64) -> Result<EphemeralSigningKeys> {
+    let tmpdir = keyring_tempdir().context("harness signing: create tempdir")?;
+
+    let cosign_key_contents = provision_cosign(tmpdir.path())?;
+    let (agent, gpg_fingerprint, gpg_key_path) = provision_gpg(tmpdir.path(), sde)?;
+    let apk_key_path = provision_apk(tmpdir.path())?;
+
+    Ok(EphemeralSigningKeys {
+        cosign_key_contents,
+        cosign_password: HARNESS_COSIGN_PASSWORD.into(),
+        gnupg_home: agent.home.clone(),
+        gpg_fingerprint,
+        gpg_key_path,
+        apk_key_path,
+        agent,
+        _tmpdir: tmpdir,
+    })
+}
+
+/// A new temporary directory to hold a harness keyring.
+fn keyring_tempdir() -> std::io::Result<TempDir> {
     // GNUPGHOME root must stay SHORT — macOS Unix-domain socket paths
     // are capped at 104 chars (`sun_path`), and gpg-agent's
     // `S.gpg-agent.extra` socket name eats ~18 of those. The system
@@ -179,25 +266,7 @@ pub fn provision_ephemeral_keys(sde: i64) -> Result<EphemeralSigningKeys> {
     } else {
         std::env::temp_dir()
     };
-    let tmpdir = tempfile::Builder::new()
-        .prefix("agpg-")
-        .tempdir_in(&root)
-        .context("harness signing: create tempdir")?;
-
-    let cosign_key_contents = provision_cosign(tmpdir.path())?;
-    let (gnupg_home, gpg_fingerprint, gpg_key_path) = provision_gpg(tmpdir.path(), sde)?;
-    let apk_key_path = provision_apk(tmpdir.path())?;
-
-    Ok(EphemeralSigningKeys {
-        cosign_key_contents,
-        cosign_password: HARNESS_COSIGN_PASSWORD.into(),
-        gnupg_home,
-        gpg_fingerprint,
-        gpg_key_path,
-        apk_key_path,
-        _tmpdir: tmpdir,
-        log: crate::log::StageLogger::new("harness-signing", crate::log::Verbosity::Quiet),
-    })
+    tempfile::Builder::new().prefix("agpg-").tempdir_in(&root)
 }
 
 /// Render `path` as the string handed to gpg's subprocess env vars
@@ -379,7 +448,7 @@ fn provision_apk(tmpdir: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(key_path))
 }
 
-fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> {
+fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(AgentGuard, String, PathBuf)> {
     if Command::new("gpg")
         .arg("--version")
         .current_dir(crate::path_util::probe_dir())
@@ -397,6 +466,7 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
 
     let gnupg_home = tmpdir.join("gnupg");
     std::fs::create_dir(&gnupg_home).context("harness signing: create GNUPGHOME")?;
+    let agent = AgentGuard::new(gnupg_home.clone());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -425,7 +495,7 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
     // by the time `gpg --gen-key` attempts to talk to it.
     // A launch that fails shows up as the keygen's own error below.
     let _ = run_gpgconf(
-        "--launch",
+        AgentAction::Launch,
         &gnupg_home,
         &crate::log::StageLogger::new("harness-signing", crate::log::Verbosity::Quiet),
     );
@@ -503,7 +573,7 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
             .context("harness signing: chmod 0600 exported key")?;
     }
 
-    Ok((gnupg_home, fingerprint, gpg_key_path))
+    Ok((agent, fingerprint, gpg_key_path))
 }
 
 /// Pull the full fingerprint out of `gpg --list-secret-keys --with-colons`.
@@ -573,7 +643,9 @@ mod tests {
             eprintln!("skipping: no gpgconf on PATH");
             return;
         }
-        let tmp = tempfile::tempdir().unwrap();
+        // The production location, so the agent's socket path stays under
+        // the macOS limit.
+        let tmp = keyring_tempdir().unwrap();
         let home = tmp.path().join("gnupg");
         std::fs::create_dir(&home).unwrap();
         #[cfg(unix)]
@@ -583,8 +655,9 @@ mod tests {
             std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let quiet = crate::log::StageLogger::new("test", crate::log::Verbosity::Quiet);
+        let agent = AgentGuard::new(home.clone());
         let started = std::time::Instant::now();
-        run_gpgconf("--launch", &home, &quiet).expect("gpgconf --launch");
+        run_gpgconf(AgentAction::Launch, &home, &quiet).expect("gpgconf --launch");
         let took = started.elapsed();
         let alive = agent_answers(&home);
         drop(EphemeralSigningKeys {
@@ -594,8 +667,8 @@ mod tests {
             gpg_fingerprint: String::new(),
             gpg_key_path: tmp.path().join("unused.asc"),
             apk_key_path: None,
+            agent,
             _tmpdir: tempfile::tempdir().unwrap(),
-            log: quiet,
         });
         // The agent ends after it answers the kill, so it may still answer
         // for a moment.
@@ -618,6 +691,51 @@ mod tests {
             took < std::time::Duration::from_secs(3),
             "the launch waited {took:?}"
         );
+    }
+
+    /// An exit that runs no destructor (Ctrl+C, `--timeout`) ends a launched
+    /// agent through the exit path's [`end_open_agents`], run from a thread
+    /// holding the spawn gate as it is there. Needs a real gpg on PATH.
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn the_exit_path_ends_a_launched_agent() {
+        if !matches!(
+            crate::tool_detect::runs("gpgconf"),
+            crate::tool_detect::ToolProbe::Available
+        ) {
+            eprintln!("skipping: no gpgconf on PATH");
+            return;
+        }
+        let tmp = keyring_tempdir().unwrap();
+        let home = tmp.path().join("gnupg");
+        std::fs::create_dir(&home).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // exec-writer-ok: a GNUPGHOME directory gpg refuses unless private
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let quiet = crate::log::StageLogger::new("test", crate::log::Verbosity::Quiet);
+        let agent = AgentGuard::new(home.clone());
+        run_gpgconf(AgentAction::Launch, &home, &quiet).expect("gpgconf --launch");
+        let alive = agent_answers(&home);
+        crate::run::on_a_thread_holding_the_spawn_gate_for_good(end_open_agents);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let gone = loop {
+            if !agent_answers(&home) {
+                break true;
+            }
+            if std::time::Instant::now() > deadline {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        let still_open = open_agent_homes().contains(&home);
+        drop(agent);
+        eprintln!("alive after launch {alive}, gone after the exit path {gone}");
+        assert!(alive, "the agent did not outlive the launch");
+        assert!(gone, "the exit path left the agent running");
+        assert!(!still_open, "the exit path kept the home open");
     }
 }
 
@@ -700,14 +818,7 @@ mod provision_tests {
         stub_gpg_ok(&tools);
         stub_openssl_ok(&tools);
         let record = tempfile::tempdir().unwrap();
-        let calls = record.path().join("gpgconf-calls");
-        tools
-            .tool("gpgconf")
-            .script(format!(
-                "if [ -d \"$GNUPGHOME\" ]; then printf '%s %s\\n' \"$*\" \"$GNUPGHOME\" >> '{}'; fi",
-                calls.display()
-            ))
-            .install();
+        let calls = recording_gpgconf(&tools, record.path());
         let _g = tools.activate();
 
         let keys = provision_ephemeral_keys(1735689600).expect("provision succeeds");
@@ -719,6 +830,84 @@ mod provision_tests {
             lines.lines().last(),
             Some(format!("--kill gpg-agent {home}").as_str()),
             "{lines}"
+        );
+    }
+
+    /// A `gpgconf` stub that appends its argv and `GNUPGHOME` to a file of
+    /// `record` while that home exists, returning the file.
+    fn recording_gpgconf(tools: &FakeToolDir, record: &Path) -> PathBuf {
+        let calls = record.join("gpgconf-calls");
+        tools
+            .tool("gpgconf")
+            .script(format!(
+                "if [ -d \"$GNUPGHOME\" ]; then printf '%s %s\\n' \"$*\" \"$GNUPGHOME\" >> '{}'; fi",
+                calls.display()
+            ))
+            .install();
+        calls
+    }
+
+    /// A key generation that fails after the agent's launch ends that agent
+    /// before the home is removed, and leaves no home for the exit path.
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn a_keygen_failing_after_the_launch_ends_the_agent() {
+        let tools = FakeToolDir::new();
+        stub_cosign_ok(&tools);
+        tools
+            .tool("gpg")
+            .script("if [ \"$1\" = '--version' ]; then exit 0; fi\nexit 9")
+            .install();
+        let record = tempfile::tempdir().unwrap();
+        let calls = recording_gpgconf(&tools, record.path());
+        let _g = tools.activate();
+
+        let err = provision_err(1735689600);
+        assert!(err.contains("gpg --gen-key failed"), "{err}");
+        let lines = std::fs::read_to_string(&calls).unwrap();
+        let verbs: Vec<&str> = lines
+            .lines()
+            .map(|l| l.split_whitespace().next().unwrap_or(""))
+            .collect();
+        assert_eq!(verbs, ["--launch", "--kill"], "{lines}");
+        let home = lines.lines().last().unwrap().rsplit(' ').next().unwrap();
+        assert!(
+            !open_agent_homes()
+                .iter()
+                .any(|h| path_for_subprocess_env(h) == home),
+            "the failed provisioning left its home for the exit path"
+        );
+    }
+
+    /// The exit path, which runs no destructor, ends the agent of a keyring
+    /// still open, from the thread holding the spawn gate as it does there.
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn the_exit_path_ends_the_agent_of_an_open_keyring() {
+        let tools = FakeToolDir::new();
+        let record = tempfile::tempdir().unwrap();
+        let calls = recording_gpgconf(&tools, record.path());
+        let _g = tools.activate();
+        let home = tempfile::tempdir().unwrap();
+        let agent = AgentGuard::new(home.path().to_path_buf());
+
+        crate::run::on_a_thread_holding_the_spawn_gate_for_good(end_open_agents);
+
+        let lines = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(
+            lines.trim_end(),
+            format!("--kill gpg-agent {}", path_for_subprocess_env(home.path())),
+        );
+        assert!(open_agent_homes().is_empty());
+        drop(agent);
+        let exit_path = include_str!("run/process_tree.rs");
+        let body = &exit_path[exit_path
+            .find("pub fn end_children_and_restore_console()")
+            .unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(
+            body.contains("crate::harness_signing::end_open_agents();"),
+            "the exit path no longer ends the open agents"
         );
     }
 

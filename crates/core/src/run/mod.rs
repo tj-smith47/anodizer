@@ -56,6 +56,8 @@ mod exec;
 mod fixed_limit;
 mod pipe;
 mod process_tree;
+#[cfg(test)]
+pub(crate) use process_tree::on_a_thread_holding_the_spawn_gate_for_good;
 mod tool_limit;
 mod untimed;
 
@@ -77,4 +79,5 @@ pub use process_tree::{
 pub use tool_limit::{CI_PROMPT_NOTE, ToolLimit, ToolTimedOut, is_tool_timeout};
 pub use untimed::{
     RecordedChild, RecordedCommand, ending_tool_output, ending_tool_output_with_input,
+    ending_tool_within,
 };
