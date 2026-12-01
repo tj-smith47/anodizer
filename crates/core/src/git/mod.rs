@@ -203,8 +203,8 @@ pub fn literal_pathspec(path: impl AsRef<str>) -> String {
 /// (`check-ignore`) must be handed it: a relative path is prefixed `./`, so
 /// a name that starts with `:` (`:v.md`) is read as that file instead of as
 /// magic naming `v.md`. Such a command reads no glob, so `[`, `*` and `?`
-/// already stand for themselves. An empty or absolute path is returned as
-/// it is.
+/// already stand for themselves. An empty path, and one that starts at a
+/// root or a Windows drive, is returned as it is.
 ///
 /// ```
 /// assert_eq!(anodizer_core::git::magic_free_path(":v.md"), "./:v.md");
@@ -212,7 +212,16 @@ pub fn literal_pathspec(path: impl AsRef<str>) -> String {
 /// ```
 pub fn magic_free_path(path: impl AsRef<str>) -> String {
     let path = path.as_ref();
-    if path.is_empty() || std::path::Path::new(path).is_absolute() || path.starts_with("./") {
+    let as_path = std::path::Path::new(path);
+    // `is_absolute` is false on Windows for `/abs/x` (a root with no drive)
+    // and for `C:x` (a drive with no root); neither can start with `:`, and
+    // `./` in front of either names another file.
+    let rooted = as_path.has_root()
+        || matches!(
+            as_path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        );
+    if path.is_empty() || rooted || path.starts_with("./") {
         return path.to_string();
     }
     format!("./{path}")
