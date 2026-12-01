@@ -90,9 +90,10 @@ fn run_gpgconf(action: &str, home: &Path, log: &crate::log::StageLogger) -> Resu
     let mut cmd = Command::new("gpgconf");
     cmd.args([action, "gpg-agent"])
         .env("GNUPGHOME", path_for_subprocess_env(home));
+    let log = log.with_child_env(&cmd);
     match crate::run::run_capture_timeout(
         &mut cmd,
-        log,
+        &log,
         &format!("gpgconf {action} gpg-agent"),
         crate::run::fixed_limit(GPGCONF_LIMIT),
     ) {
@@ -100,7 +101,7 @@ fn run_gpgconf(action: &str, home: &Path, log: &crate::log::StageLogger) -> Resu
         Ok(output) => Err(format!(
             "{}: {}",
             crate::text::exit_text(output.status.code()),
-            String::from_utf8_lossy(&output.stderr).trim()
+            log.redact(String::from_utf8_lossy(&output.stderr).trim())
         )),
         Err(e) => Err(format!("{e:#}")),
     }
