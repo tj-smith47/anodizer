@@ -274,8 +274,9 @@ pub fn offline(program: impl AsRef<OsStr>) -> Offline {
 }
 
 impl Offline {
-    /// Points the proxy variables at the recording proxy again, after an
-    /// `env_clear` or an override.
+    /// Points the proxy variables at the recording proxy again, and the
+    /// console code-page records at the test folder, after an `env_clear`
+    /// or an override.
     pub fn reapply(&mut self) -> &mut Command {
         let url = format!("http://{}", self.proxy);
         for var in PROXY_VARS {
@@ -287,6 +288,13 @@ impl Offline {
         // is refused them outright: a fixture's ssh remote fails at once
         // instead of reaching its host unseen.
         self.cmd.env("GIT_ALLOW_PROTOCOL", GIT_PROTOCOLS);
+        // Named from this process, so a binary run with another TEMP keeps
+        // its console records with the test's, out of the developer's
+        // profile.
+        self.cmd.env(
+            crate::tool_detect::CONSOLE_PAGES_DIR_HOOK,
+            crate::tool_detect::test_console_pages_dir(),
+        );
         for var in COMPILER_CACHE_VARS {
             self.cmd.env_remove(var);
         }
@@ -704,7 +712,9 @@ mod tests {
     /// module's spawning function (`spawn_…`) or client builder (`…_client`)
     /// reached through its path or named in a `use` list, a refused connect
     /// (`refusing_addr()`), or an HTTP client built by
-    /// reqwest or by a production builder (`http::blocking_client`,
+    /// reqwest (its `get` shorthand included) or octocrab (its builder, its
+    /// default client or the shared instance), a socket (`TcpStream`,
+    /// `UdpSocket`), or by a production builder (`http::blocking_client`,
     /// `blocking_client_no_redirect`, `async_client`, a policy's
     /// `.blocking_builder` / `.async_builder`). A responder's constant,
     /// route type, canned response or certificate builds no request, so
@@ -717,6 +727,8 @@ mod tests {
         r"|\.\s*(?:blocking|async)_builder\s*\(",
         r"|\brefusing_addr\s*\(|\bTcpListener::bind\s*\(",
         r"|\bClient::new\s*\(|\bTcpStream::connect\w*\s*\(|\bOctocrab::builder\s*\(",
+        r"|\breqwest::(?:blocking::)?get\s*\(|\bOctocrab::default\s*\(|\boctocrab::instance\s*\(",
+        r"|\bUdpSocket::bind\w*\s*\(",
     );
 
     /// A responder function that sends or serves requests: the name decides,
@@ -1132,6 +1144,12 @@ mod tests {
             "fn t() { let s = TcpStream::connect_timeout(&addr, D); }",
             "fn t() { let s = tokio::net::TcpStream::connect(addr).await; }",
             "fn t() { let o = octocrab::Octocrab::builder().base_uri(B).build(); }",
+            "fn t() { let r = reqwest::get(U).await; }",
+            "fn t() { let r = reqwest::blocking::get(U); }",
+            "fn t() { let o = octocrab::Octocrab::default(); }",
+            "fn t() { let o = octocrab::instance(); }",
+            "fn t() { let s = std::net::UdpSocket::bind(\"127.0.0.1:0\"); }",
+            "fn t() { let s = tokio::net::UdpSocket::bind(A).await; }",
         ] {
             assert_eq!(unguarded_in_process_requests(path, body), 1, "{body}");
             let guarded = body.replacen('{', "{ let _o = offline_process();", 1);

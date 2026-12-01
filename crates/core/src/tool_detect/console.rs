@@ -18,9 +18,16 @@
 //! at 65001, and otherwise takes the console's pages as the user's.
 //!
 //! When the console cannot be named (no console window, a host process that
-//! cannot be opened, no local application data folder) or the mutex cannot
-//! be taken, the process records and puts back the pages on its own, as one
-//! process at a time on a console needs.
+//! cannot be opened, no local application data folder), the mutex cannot be
+//! opened (another user's anodizer on the same console created it, and its
+//! default security admits only that user) or the record cannot be read, the
+//! process records the pages it found and puts them back on its own, only
+//! while the console is still at 65001, so it never overwrites a page set
+//! since. A leave that cannot take the mutex puts back the pages this
+//! process found at its enter the same way.
+//!
+//! Opening the record also removes the files of consoles whose host process
+//! has ended.
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -121,8 +128,28 @@ const NOT_HELD: u8 = 0;
 const HELD_SHARED: u8 = 1;
 const HELD_ALONE: u8 = 2;
 
-/// The pages recorded by a process holding the console on its own.
-static ALONE_PAGES: OnceLock<Option<(u32, u32)>> = OnceLock::new();
+/// The pages this process found at its last enter (after putting back a
+/// stale record's): what it puts back when it holds the console on its own,
+/// or when its leave cannot update the record.
+static ENTER_PAGES: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
+
+fn enter_pages() -> std::sync::MutexGuard<'static, Option<(u32, u32)>> {
+    ENTER_PAGES.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Put back the pages this process found at its enter, while the console is
+/// still at the 65001 a batch file set: a console at any other page was set
+/// since, by the user or another process that put its pages back.
+fn put_back_enter_pages() {
+    if let Some((input, output)) = pages_to_put_back(*enter_pages(), current()) {
+        set(input, output);
+    }
+}
+
+/// The pages found at the enter, when the console is `now` at 65001.
+fn pages_to_put_back(found: Option<(u32, u32)>, now: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    found.filter(|_| now == Some(UTF8))
+}
 
 /// Called before this process's first running batch file starts.
 pub(super) fn enter() {
@@ -141,18 +168,18 @@ fn enter_with(record: Option<&Record>) {
         }
         written
     });
-    if shared {
-        HELD.store(HELD_SHARED, Ordering::SeqCst);
-    } else {
-        ALONE_PAGES.get_or_init(current);
-        HELD.store(HELD_ALONE, Ordering::SeqCst);
-    }
+    *enter_pages() = current();
+    HELD.store(
+        if shared { HELD_SHARED } else { HELD_ALONE },
+        Ordering::SeqCst,
+    );
 }
 
 /// Called after this process's last running batch file has ended, and on
 /// the exit path; does nothing when this process does not hold the console.
 /// A record it could not update keeps this process held, so the exit path
-/// tries again.
+/// tries again, and meanwhile the pages found at the enter are put back: an
+/// ordinary return from main runs no exit path, and nothing else would.
 pub(super) fn leave() {
     leave_with(shared_record());
 }
@@ -170,12 +197,12 @@ fn leave_with(record: Option<&Record>) {
             }
             if left {
                 HELD.store(NOT_HELD, Ordering::SeqCst);
+            } else {
+                put_back_enter_pages();
             }
         }
         HELD_ALONE => {
-            if let Some(Some((input, output))) = ALONE_PAGES.get() {
-                set(*input, *output);
-            }
+            put_back_enter_pages();
             HELD.store(NOT_HELD, Ordering::SeqCst);
         }
         _ => {}
@@ -200,14 +227,19 @@ impl Entry {
     }
 
     /// The process is still running and is the one recorded, not a later
-    /// one handed the same pid. A process this one may not open (another
-    /// user's) counts as running, since its entry cannot be told stale.
+    /// one handed the same pid. A process this one may not open counts as
+    /// ended: every entry was written by a process of this user (the record
+    /// lives in the user's own folder), and a process of the same user opens
+    /// with this access whatever its elevation (checked on winserver: a
+    /// medium-integrity process without the Administrators group opened a
+    /// high-integrity one), so a refused open is a pid handed to another
+    /// user's process since.
     fn is_alive(&self) -> bool {
         // SAFETY: the handle is checked, read and closed here.
         unsafe {
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, self.pid);
             if process.is_null() {
-                return open_failure_means_alive(GetLastError());
+                return false;
             }
             let alive = WaitForSingleObject(process, 0) == STILL_RUNNING
                 && creation_time(process) == Some(self.created);
@@ -217,11 +249,22 @@ impl Entry {
     }
 }
 
-/// Whether a process `OpenProcess` refused with `error` may still be
-/// running: a refused access means it exists; any other failure (no such
-/// pid) means it has ended.
-fn open_failure_means_alive(error: u32) -> bool {
-    error == ERROR_ACCESS_DENIED
+/// Whether the console host `pid`, created at `created`, has surely ended:
+/// no process has the pid, or a later one has it. A host this process may
+/// not open is kept: removing the record of a live console would lose its
+/// user's pages, while keeping a stale one costs a small file.
+fn host_has_ended(pid: u32, created: u64) -> bool {
+    // SAFETY: the handle is checked, read and closed here.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return GetLastError() != ERROR_ACCESS_DENIED;
+        }
+        let ended = WaitForSingleObject(process, 0) != STILL_RUNNING
+            || creation_time(process) != Some(created);
+        CloseHandle(process);
+        ended
+    }
 }
 
 /// The creation time of `process`.
@@ -244,23 +287,22 @@ struct State {
 
 impl State {
     /// `<input> <output>` on the first line (`-` when none is recorded),
-    /// then `<pid> <creation time>` per line.
-    fn parse(text: &str) -> Self {
+    /// then `<pid> <creation time>` per line. `None` for any other text, so
+    /// a record that does not read is never taken for an empty one.
+    fn parse(text: &str) -> Option<Self> {
+        fn pair<A: std::str::FromStr, B: std::str::FromStr>(line: &str) -> Option<(A, B)> {
+            let (a, b) = line.split_once(' ')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        }
         let mut lines = text.lines();
-        let pages = lines.next().and_then(|line| {
-            let (input, output) = line.split_once(' ')?;
-            Some((input.parse().ok()?, output.parse().ok()?))
-        });
+        let pages = match lines.next()? {
+            "-" => None,
+            line => Some(pair(line)?),
+        };
         let entries = lines
-            .filter_map(|line| {
-                let (pid, created) = line.split_once(' ')?;
-                Some(Entry {
-                    pid: pid.parse().ok()?,
-                    created: created.parse().ok()?,
-                })
-            })
-            .collect();
-        State { pages, entries }
+            .map(|line| pair(line).map(|(pid, created)| Entry { pid, created }))
+            .collect::<Option<Vec<_>>>()?;
+        Some(State { pages, entries })
     }
 
     fn render(&self) -> String {
@@ -355,6 +397,30 @@ fn console_name() -> Option<String> {
 /// data folder, which every process of the user resolves alike whatever
 /// its `TEMP` or `TMP`.
 fn record_dir() -> Option<PathBuf> {
+    let dir = test_record_dir().or_else(profile_record_dir)?;
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// In a build with the `test-helpers` feature, the folder the
+/// [`super::CONSOLE_PAGES_DIR_HOOK`] test hook names, else
+/// [`super::test_console_pages_dir`], so no test writes into the developer's
+/// profile. A production build never reads the hook.
+#[cfg(feature = "test-helpers")]
+fn test_record_dir() -> Option<PathBuf> {
+    Some(
+        std::env::var_os(super::CONSOLE_PAGES_DIR_HOOK)
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(super::test_console_pages_dir, PathBuf::from),
+    )
+}
+
+#[cfg(not(feature = "test-helpers"))]
+fn test_record_dir() -> Option<PathBuf> {
+    None
+}
+
+fn profile_record_dir() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt as _;
     let mut path: *mut u16 = std::ptr::null_mut();
     // SAFETY: a valid folder id and out-pointer; the returned buffer is read
@@ -368,15 +434,49 @@ fn record_dir() -> Option<PathBuf> {
         CoTaskMemFree(path.cast());
         folder?
     };
-    let dir = PathBuf::from(folder).join("anodizer").join("console-pages");
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir)
+    Some(PathBuf::from(folder).join("anodizer").join("console-pages"))
 }
 
 fn open_record() -> Option<Record> {
     let name = console_name()?;
-    let file = record_dir()?.join(&name);
-    Record::open(&format!("Local\\{name}"), file)
+    let dir = record_dir()?;
+    remove_ended_records(&dir, &name);
+    Record::open(&format!("Local\\{name}"), dir.join(&name))
+}
+
+/// How many files of the record folder one open reads; each call removes
+/// what it can of them, so a folder of many stale records empties over
+/// several runs.
+const RECORDS_READ_PER_OPEN: usize = 64;
+
+/// Remove the records (and the `.new` files a process ended mid-write left)
+/// of consoles whose host process has ended, other than `own`'s. Only a
+/// file named as [`console_name`] names a record is touched.
+fn remove_ended_records(dir: &Path, own: &str) {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for file in files.flatten().take(RECORDS_READ_PER_OPEN) {
+        let name = file.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let console = name.strip_suffix(".new").unwrap_or(name);
+        if console != own
+            && record_host(console).is_some_and(|(pid, created)| host_has_ended(pid, created))
+        {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
+/// The host pid and creation time a record's name carries
+/// (`anodizer-console-pages-<window>-<pid>-<created>`).
+fn record_host(name: &str) -> Option<(u32, u64)> {
+    let mut parts = name.strip_prefix("anodizer-console-pages-")?.split('-');
+    let (window, pid, created) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || u64::from_str_radix(window, 16).is_err() {
+        return None;
+    }
+    Some((pid.parse().ok()?, created.parse().ok()?))
 }
 
 // SAFETY: the mutex handle is a kernel handle the mutex calls accept from
@@ -405,8 +505,12 @@ impl Record {
     }
 
     /// Read the record under the mutex, change it with `change`, and write
-    /// it back (or remove the file when no process is left in it). False
-    /// when the mutex could not be taken or the file not written.
+    /// it back (or remove the file when no process is left in it). False,
+    /// with nothing changed, when the mutex could not be taken or the file
+    /// not read; false when it could not be written. Only a missing file
+    /// reads as an empty record: a read refused or a file that does not
+    /// parse could hold another process's entry, which an empty record
+    /// would drop.
     fn update(&self, change: impl FnOnce(&mut State)) -> bool {
         // SAFETY: the mutex handle is open for the life of the record.
         let waited = unsafe { WaitForSingleObject(self.mutex, RECORD_WAIT_MS) };
@@ -415,9 +519,16 @@ impl Record {
         if waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED {
             return false;
         }
-        let mut state = std::fs::read_to_string(&self.file)
-            .map(|text| State::parse(&text))
-            .unwrap_or_default();
+        let read = match std::fs::read_to_string(&self.file) {
+            Ok(text) => State::parse(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(State::default()),
+            Err(_) => None,
+        };
+        let Some(mut state) = read else {
+            // SAFETY: this thread owns the mutex since the wait above.
+            unsafe { ReleaseMutex(self.mutex) };
+            return false;
+        };
         change(&mut state);
         let written = if state.entries.is_empty() {
             !matches!(std::fs::remove_file(&self.file),
@@ -456,11 +567,218 @@ mod tests {
             pages: Some((437, 850)),
             entries: vec![OTHER, ME],
         };
-        let back = State::parse(&state.render());
+        let back = State::parse(&state.render()).unwrap();
         assert_eq!(back.pages, Some((437, 850)));
         assert_eq!(back.entries, state.entries);
-        assert_eq!(State::parse("-\n3 4\ngarbage\n").pages, None);
-        assert_eq!(State::parse("-\n3 4\ngarbage\n").entries.len(), 1);
+        let none = State::parse("-\n3 4\n").unwrap();
+        assert_eq!((none.pages, none.entries.len()), (None, 1));
+        for unreadable in [
+            "",
+            "-\n3 4\ngarbage\n",
+            "437\n",
+            "x y\n",
+            "-\n3\n",
+            "437 437\n1 2 3\n",
+        ] {
+            assert!(State::parse(unreadable).is_none(), "{unreadable:?}");
+        }
+    }
+
+    /// A record whose file cannot be read, or reads as no record, is left
+    /// as it is and the update fails, so the process takes the fallback
+    /// instead of dropping the entries the file may hold. Only a missing
+    /// file is an empty record.
+    #[test]
+    fn only_a_missing_record_file_reads_as_an_empty_record() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("record");
+        let record = Record::open("", file.clone()).unwrap();
+
+        std::fs::write(&file, "437 437\n1 2\ngarbage\n").unwrap();
+        assert!(!record.update(|state| state.entries.clear()));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "437 437\n1 2\ngarbage\n"
+        );
+
+        std::fs::write(&file, "437 437\n1 2\n").unwrap();
+        // Shared with no one: another process holding the file this way
+        // makes the read fail with a sharing violation.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        assert!(!record.update(|state| state.entries.clear()));
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "437 437\n1 2\n");
+
+        std::fs::remove_file(&file).unwrap();
+        let mut seen = None;
+        assert!(record.update(|state| {
+            seen = Some((state.pages, state.entries.len()));
+            state.entries.push(ME);
+        }));
+        assert_eq!(seen, Some((None, 0)));
+    }
+
+    /// A process whose record does not read holds the console on its own;
+    /// one whose leave fails stays held and puts back the pages it found at
+    /// its enter, but only over a console still at 65001.
+    #[test]
+    fn a_record_that_fails_falls_back_to_the_pages_found_at_the_enter() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("record");
+        std::fs::write(&file, "garbage\n").unwrap();
+        let record = Record::open("", file.clone()).unwrap();
+        enter_with(Some(&record));
+        assert_eq!(HELD.load(Ordering::SeqCst), HELD_ALONE);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "garbage\n");
+
+        // No pages to put back, so the failed leave below leaves the
+        // console, which other test processes share, as it is.
+        *enter_pages() = None;
+        HELD.store(HELD_SHARED, Ordering::SeqCst);
+        leave_with(Some(&record));
+        assert_eq!(HELD.load(Ordering::SeqCst), HELD_SHARED);
+        HELD.store(NOT_HELD, Ordering::SeqCst);
+
+        assert_eq!(
+            pages_to_put_back(Some((437, 850)), Some(UTF8)),
+            Some((437, 850))
+        );
+        assert_eq!(pages_to_put_back(Some((437, 850)), Some((850, 850))), None);
+        assert_eq!(pages_to_put_back(None, Some(UTF8)), None);
+    }
+
+    /// Opening the record removes the files of consoles whose host has
+    /// ended, `.new` leftovers included, and keeps its own, a live host's
+    /// and any file not named as a record.
+    #[test]
+    fn opening_the_record_removes_those_of_ended_consoles() {
+        use std::os::windows::io::AsRawHandle as _;
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/d", "/q", "/c", "exit"])
+            .current_dir(dir.path())
+            .spawn()
+            .unwrap();
+        // SAFETY: the child's own process handle, open until it is dropped.
+        let created = unsafe { creation_time(child.as_raw_handle()) }.unwrap();
+        let ended_pid = child.id();
+        child.wait().unwrap();
+        drop(child);
+        let me = Entry::this_process();
+        let own = format!("anodizer-console-pages-1a-{}-{}", me.pid, me.created + 5);
+        let ended = format!("anodizer-console-pages-2b-{ended_pid}-{created}");
+        let live = format!("anodizer-console-pages-3c-{}-{}", me.pid, me.created);
+        let names = [
+            own.clone(),
+            ended.clone(),
+            format!("{ended}.new"),
+            live.clone(),
+            format!("{live}.new"),
+            "notes.txt".to_string(),
+            "anodizer-console-pages-zz-1-2".to_string(),
+        ];
+        for name in &names {
+            std::fs::write(dir.path().join(name), "-\n").unwrap();
+        }
+        remove_ended_records(dir.path(), &own);
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let mut want = vec![
+            own,
+            live.clone(),
+            format!("{live}.new"),
+            "notes.txt".to_string(),
+            "anodizer-console-pages-zz-1-2".to_string(),
+        ];
+        want.sort();
+        assert_eq!(left, want);
+    }
+
+    /// The mutex of a console another user's anodizer created first admits
+    /// only that user, so this process is refused it and holds the console
+    /// on its own instead of sharing a record it cannot guard. The mutex
+    /// here is made with a security descriptor refusing everyone, which is
+    /// how another user's default one reads to this user.
+    #[test]
+    fn a_console_mutex_of_another_user_leaves_the_process_on_its_own() {
+        #[repr(C)]
+        struct SecurityAttributes {
+            length: u32,
+            descriptor: *mut c_void,
+            inherit: i32,
+        }
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl: *const u16,
+                revision: u32,
+                descriptor: *mut *mut c_void,
+                size: *mut u32,
+            ) -> i32;
+        }
+        unsafe extern "system" {
+            fn LocalFree(memory: *mut c_void) -> *mut c_void;
+        }
+        let sddl: Vec<u16> = "D:(D;;GA;;;WD)".encode_utf16().chain([0]).collect();
+        let name = format!("Local\\anodizer-console-pages-test-{}", std::process::id());
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let mut descriptor = std::ptr::null_mut();
+        // SAFETY: a NUL-terminated SDDL string and out-pointers; the
+        // descriptor is freed and the mutex closed below.
+        let other = unsafe {
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    1,
+                    &mut descriptor,
+                    std::ptr::null_mut()
+                ),
+                0
+            );
+            let attributes = SecurityAttributes {
+                length: std::mem::size_of::<SecurityAttributes>() as u32,
+                descriptor,
+                inherit: 0,
+            };
+            CreateMutexW((&raw const attributes).cast(), 0, wide.as_ptr())
+        };
+        assert!(!other.is_null());
+        let dir = tempfile::tempdir().unwrap();
+        let refused = Record::open(&name, dir.path().join("record"));
+        // SAFETY: read right after the refused call on this thread.
+        let error = unsafe { GetLastError() };
+        // SAFETY: the mutex and descriptor made above, each released once.
+        unsafe {
+            CloseHandle(other);
+            LocalFree(descriptor);
+        }
+        assert!(refused.is_none());
+        assert_eq!(error, ERROR_ACCESS_DENIED);
+        enter_with(refused.as_ref());
+        assert_eq!(HELD.load(Ordering::SeqCst), HELD_ALONE);
+        HELD.store(NOT_HELD, Ordering::SeqCst);
+    }
+
+    /// A test build keeps its records out of the developer's profile.
+    #[test]
+    fn a_test_build_keeps_the_record_out_of_the_profile() {
+        let dir = record_dir().unwrap();
+        assert!(
+            dir.starts_with(super::super::test_console_pages_dir()),
+            "{}",
+            dir.display()
+        );
+        if let Some(profile) = profile_record_dir() {
+            assert!(!dir.starts_with(profile));
+        }
     }
 
     #[test]
@@ -571,11 +889,19 @@ mod tests {
         assert!(!entry.is_alive());
     }
 
+    /// A pid no process has is an ended entry and an ended console host.
     #[test]
-    fn only_a_refused_open_counts_as_a_running_process() {
-        assert!(open_failure_means_alive(ERROR_ACCESS_DENIED));
-        // ERROR_INVALID_PARAMETER: no process has the pid.
-        assert!(!open_failure_means_alive(87));
+    fn a_pid_no_process_has_is_ended() {
+        // Pids are multiples of 4, so this one is never handed out.
+        let nobody = Entry {
+            pid: 4_000_001,
+            created: 1,
+        };
+        assert!(!nobody.is_alive());
+        assert!(host_has_ended(nobody.pid, nobody.created));
+        let me = Entry::this_process();
+        assert!(!host_has_ended(me.pid, me.created));
+        assert!(host_has_ended(me.pid, me.created + 1));
     }
 
     /// A process on a console names it, so two anodizer processes there

@@ -479,6 +479,17 @@ fn console_code_pages() -> Option<(u32, u32)> {
 #[cfg(windows)]
 mod console;
 
+/// The test hook naming the folder of the Windows console code-page
+/// records, read only by a build with the `test-helpers` feature.
+pub const CONSOLE_PAGES_DIR_HOOK: &str = "ANODIZER_TEST_CONSOLE_PAGES_DIR";
+
+/// The folder of the console code-page records in a build with the
+/// `test-helpers` feature when [`CONSOLE_PAGES_DIR_HOOK`] is not set.
+#[cfg(feature = "test-helpers")]
+pub fn test_console_pages_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("anodizer-test-console-pages")
+}
+
 /// [`shell_command`] with this process's `PATH` given as `parent_path`.
 /// Only Windows chooses between two shells, so elsewhere `parent_path` is
 /// not read.
@@ -1754,14 +1765,25 @@ mod tests {
         use crate::test_helpers::test_sources::{
             cached_regex, function_bodies, is_test_source_path, production_half, workspace_sources,
         };
-        let reads =
-            cached_regex(r"\b(console_code_pages?|settled_code_pages)\(\)|chcp|GetConsoleOutputCP");
+        let reads = cached_regex(
+            r"\b(console_code_pages?|settled_code_pages|console::current)\(\)|chcp|GetConsoleOutputCP|GetConsoleCP\b",
+        );
+        // Inside the console module its reader is spelled bare.
+        let module_reads = cached_regex(r"(^|[^:\w])current\(\)");
+        // Each reads the page only to learn whether the process has a
+        // console, which no other test changes.
+        const NOT_A_PAGE_READ: &[(&str, &str)] = &[(
+            "a_process_on_a_console_names_it",
+            "asks only whether there is a console, to skip a host without one",
+        )];
         let mut read = 0;
+        let mut exempt_seen = Vec::new();
         let mut shared = Vec::new();
         for path in workspace_sources() {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
+            let console_module = path.ends_with("tool_detect/console.rs");
             let tests = if is_test_source_path(&path) {
                 text.as_str()
             } else {
@@ -1783,10 +1805,15 @@ mod tests {
                         | "settled_code_pages"
                         | "every_test_reading_the_console_code_page_runs_on_a_console_of_its_own"
                         | "every_test_that_runs_cmd_or_reads_the_console_code_page_is_in_the_console_group"
-                ) || !body.lines().skip(1).any(|line| reads.is_match(line))
-                    || body.contains("var_os(CTRL_BREAK_TARGET)")
+                ) || !body.lines().skip(1).any(|line| {
+                    reads.is_match(line) || (console_module && module_reads.is_match(line))
+                }) || body.contains("var_os(CTRL_BREAK_TARGET)")
                     || body.contains("var_os(TWO_PROCESSES_ROLE)")
                 {
+                    continue;
+                }
+                if NOT_A_PAGE_READ.iter().any(|(exempt, _)| *exempt == name) {
+                    exempt_seen.push(name.to_string());
                     continue;
                 }
                 read += 1;
@@ -1799,9 +1826,56 @@ mod tests {
             }
         }
         assert!(read >= 6, "read {read} tests reading the console code page");
+        for (exempt, _) in NOT_A_PAGE_READ {
+            assert!(
+                exempt_seen.iter().any(|seen| seen == exempt),
+                "{exempt} is exempt but reads no code page"
+            );
+        }
         assert!(
             shared.is_empty(),
             "read the console they share: {shared:#?}"
+        );
+    }
+
+    /// Every test function that starts `cmd` itself sets the directory it
+    /// runs in (`.claude/rules/module-boundaries.md`): a test that moves the
+    /// process cwd into a directory it then deletes would otherwise fail it
+    /// with "The current directory is invalid".
+    #[test]
+    fn every_test_spawn_of_cmd_runs_in_a_directory_of_its_own() {
+        use crate::test_helpers::test_sources::{
+            cached_regex, function_bodies, is_test_source_path, production_half, workspace_sources,
+        };
+        let spawns_cmd = cached_regex(r#"Command::new\(\s*"cmd(\.exe)?"\s*\)"#);
+        let mut found = 0;
+        let mut without = Vec::new();
+        for path in workspace_sources() {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let tests = if is_test_source_path(&path) {
+                text.as_str()
+            } else {
+                &text[production_half(&text).len()..]
+            };
+            for body in function_bodies(tests) {
+                if !spawns_cmd.is_match(&body)
+                    || body.contains("fn every_test_spawn_of_cmd_runs_in_a_directory_of_its_own")
+                {
+                    continue;
+                }
+                found += 1;
+                if !body.contains(".current_dir(") {
+                    let head = body.lines().next().unwrap_or_default().trim().to_string();
+                    without.push(format!("{}: {head}", path.display()));
+                }
+            }
+        }
+        assert!(found >= 4, "found {found} test spawns of cmd");
+        assert!(
+            without.is_empty(),
+            "start cmd with no directory of their own: {without:#?}"
         );
     }
 

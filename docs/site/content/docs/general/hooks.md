@@ -191,6 +191,12 @@ caller's single skip list does not have to vary by command.
   | a lone `%` (`50% done`) | as written | dropped |
   | non-ASCII text (`C:\Users\José`) | as written | as written: the file is UTF-8 and runs under code page 65001, and the console's code page is put back when the last such hook running on that console ends (in any anodizer process on it), however it exits, and when Ctrl+C, Ctrl+Break or `--timeout` stops anodizer |
 
+  To share the console's code page between anodizer processes, anodizer
+  keeps a small record per console under
+  `%LOCALAPPDATA%\anodizer\console-pages` while such a hook runs; the last
+  process to leave removes it, and a later run removes the record of a
+  console that has closed.
+
   In a hook of several lines, write every literal `%` as `%%`: a URL escape
   (`curl "https://example.com/x?q=a%%20b"`) or a percentage
   (`echo 50%% done`). `exit /b N` and `exit N` both end the hook with status

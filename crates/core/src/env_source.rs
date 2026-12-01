@@ -120,9 +120,11 @@ pub const NETWORK_ROUTE_VARS: &[&str] = &[
 
 /// The base hooks a test points at a loopback server (`ANODIZER_GITHUB_API_BASE`
 /// is read only by a build with the `test-helpers` feature; the registry
-/// bases only under `ANODIZE_TEST_HARNESS=1`). An anodizer child the determinism harness
-/// spawns is given these from the parent, so a guarded test's inner run
-/// reaches the same servers.
+/// bases only under `ANODIZE_TEST_HARNESS=1`), and the folder of the Windows
+/// console code-page records (read only by a `test-helpers` build). An
+/// anodizer child the determinism harness spawns is given these from the
+/// parent, so a guarded test's inner run reaches the same servers and the
+/// same records.
 pub const TEST_HOOK_VARS: &[&str] = &[
     "ANODIZER_GITHUB_API_BASE",
     "ANODIZE_TEST_HARNESS",
@@ -131,6 +133,7 @@ pub const TEST_HOOK_VARS: &[&str] = &[
     "ANODIZER_TEST_CRATES_IO_STATIC_BASE",
     "ANODIZER_TEST_AUR_RPC_BASE",
     "ANODIZER_TEST_SNAP_INFO_BASE",
+    crate::tool_detect::CONSOLE_PAGES_DIR_HOOK,
 ];
 
 /// Give `cmd`, spawned with a cleared environment, the [`NETWORK_ROUTE_VARS`]
