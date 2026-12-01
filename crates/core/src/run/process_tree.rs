@@ -438,9 +438,11 @@ pub fn end_children_and_restore_console() {
     crate::tool_detect::lock_batch_files_for_exit();
     terminate_all_child_trees();
     super::untimed::end_untimed_children();
-    crate::harness_signing::end_open_agents();
     crate::git::put_back_open_writebacks();
     crate::tool_detect::restore_console_code_pages();
+    // Last: a gpgconf that hangs holds this step to its limit, and the
+    // writeback files and the console must not wait behind it.
+    crate::harness_signing::end_open_agents();
 }
 
 /// Run `f` on a thread of its own that holds the spawn gate for good, as the
