@@ -1284,12 +1284,13 @@ fn every_spawn_with_its_own_env_logs_through_the_child_env_redactor() {
 
 /// Every `pub fn` of `crate::run`'s exec API; the test holds the list to the
 /// module's own source.
-const RUN_HELPERS: [&str; 6] = [
+const RUN_HELPERS: [&str; 7] = [
     "run_checked(",
     "run_checked_with_stdin(",
     "run_checked_with_stdin_timeout(",
     "run_checked_timeout(",
     "run_capture_timeout(",
+    "run_capture_timeout_leaving_daemons(",
     "run_capture(",
 ];
 

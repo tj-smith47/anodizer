@@ -172,6 +172,7 @@ pub(super) mod windows_job {
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: Dword = 0x0000_2000;
     const JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION: Dword = 0x0000_0400;
+    const JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK: Dword = 0x0000_1000;
 
     // The three structs mirror the Win32 `JOBOBJECT_*` layouts exactly so the
     // pointer handed to `SetInformationJobObject` has the right size/offsets;
@@ -274,7 +275,11 @@ pub(super) mod windows_job {
     /// window is negligible in practice — the bounded tools (snapcraft, docker,
     /// `git push`) do real work before forking — and the `taskkill` fallback
     /// covers a missing job.
-    pub fn enclose_child(child: &Child) -> Option<JobHandle> {
+    ///
+    /// With `leave_daemons` a process the child starts is not placed in the
+    /// job, so a daemon it launches (`gpgconf --launch gpg-agent`) outlives
+    /// the job's close; the child itself is still ended at the limit.
+    pub fn enclose_child(child: &Child, leave_daemons: bool) -> Option<JobHandle> {
         // SAFETY: each call uses a job handle just created plus the child's
         // own process handle; every failure is checked and unwinds via
         // `CloseHandle` so no handle leaks.
@@ -286,6 +291,9 @@ pub(super) mod windows_job {
             let mut info: JobObjectExtendedLimitInformation = std::mem::zeroed();
             info.basic_limit_information.limit_flags =
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+            if leave_daemons {
+                info.basic_limit_information.limit_flags |= JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+            }
             if SetInformationJobObject(
                 job,
                 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,

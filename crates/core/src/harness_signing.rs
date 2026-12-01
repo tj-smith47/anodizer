@@ -85,13 +85,14 @@ pub struct EphemeralSigningKeys {
 const GPGCONF_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Runs `gpgconf <action> gpg-agent` for `home` under [`GPGCONF_LIMIT`],
-/// returning why it failed.
+/// returning why it failed. The agent a `--launch` starts is left running
+/// when gpgconf returns, so the keys' drop can end it.
 fn run_gpgconf(action: &str, home: &Path, log: &crate::log::StageLogger) -> Result<(), String> {
     let mut cmd = Command::new("gpgconf");
     cmd.args([action, "gpg-agent"])
         .env("GNUPGHOME", path_for_subprocess_env(home));
     let log = log.with_child_env(&cmd);
-    match crate::run::run_capture_timeout(
+    match crate::run::run_capture_timeout_leaving_daemons(
         &mut cmd,
         &log,
         &format!("gpgconf {action} gpg-agent"),
@@ -119,8 +120,11 @@ impl Drop for EphemeralSigningKeys {
     /// outlives the deleted home, and on Windows it holds the handles it
     /// inherited from the run that started it.
     ///
-    /// The kill is held to a short limit and its failure only logged, so a
-    /// gpgconf that hangs or is missing cannot hold up or fail the run.
+    /// The kill is held to [`GPGCONF_LIMIT`] and its failure only logged, so
+    /// a gpgconf that hangs or is missing cannot fail the run. A gpgconf that
+    /// hangs holds the drop for about 15 s: the 10 s limit, then up to the
+    /// 5 s the run helpers keep reading the pipes of a killed tool whose
+    /// pipes another process still holds.
     fn drop(&mut self) {
         if !self.gnupg_home.is_dir() {
             return;
@@ -539,6 +543,81 @@ mod tests {
     #[test]
     fn parse_fingerprint_skips_short_fpr_field() {
         assert!(parse_fingerprint("fpr:::::::::ABCD:\n").is_none());
+    }
+
+    /// The agent of `home` gives its pid without being started for the
+    /// question. `gpg-connect-agent` exits 0 when no agent runs, so only the
+    /// pid line tells.
+    fn agent_answers(home: &Path) -> bool {
+        crate::tool_detect::command("gpg-connect-agent")
+            .args(["--no-autostart", "GETINFO pid", "/bye"])
+            .env("GNUPGHOME", path_for_subprocess_env(home))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .any(|l| l.starts_with("D "))
+            })
+    }
+
+    /// The agent `gpgconf --launch` starts outlives the bounded launch, and
+    /// the kill the keys' drop runs ends it. Needs a real gpg on PATH.
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn the_launched_agent_outlives_the_launch_and_the_keys_drop_ends_it() {
+        if !matches!(
+            crate::tool_detect::runs("gpgconf"),
+            crate::tool_detect::ToolProbe::Available
+        ) {
+            eprintln!("skipping: no gpgconf on PATH");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("gnupg");
+        std::fs::create_dir(&home).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // exec-writer-ok: a GNUPGHOME directory gpg refuses unless private
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let quiet = crate::log::StageLogger::new("test", crate::log::Verbosity::Quiet);
+        let started = std::time::Instant::now();
+        run_gpgconf("--launch", &home, &quiet).expect("gpgconf --launch");
+        let took = started.elapsed();
+        let alive = agent_answers(&home);
+        drop(EphemeralSigningKeys {
+            cosign_key_contents: String::new(),
+            cosign_password: String::new(),
+            gnupg_home: home.clone(),
+            gpg_fingerprint: String::new(),
+            gpg_key_path: tmp.path().join("unused.asc"),
+            apk_key_path: None,
+            _tmpdir: tempfile::tempdir().unwrap(),
+            log: quiet,
+        });
+        // The agent ends after it answers the kill, so it may still answer
+        // for a moment.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let gone = loop {
+            if !agent_answers(&home) {
+                break true;
+            }
+            if std::time::Instant::now() > deadline {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        eprintln!("launch took {took:?}, alive after launch {alive}, gone after drop {gone}");
+        assert!(alive, "the agent did not outlive the launch");
+        assert!(gone, "the drop left the agent running");
+        // An agent holding gpgconf's pipes would keep the launch waiting 3 s,
+        // the time the run helpers give a finished tool's pipes to close.
+        assert!(
+            took < std::time::Duration::from_secs(3),
+            "the launch waited {took:?}"
+        );
     }
 }
 

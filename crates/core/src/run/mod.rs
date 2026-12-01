@@ -63,8 +63,8 @@ mod untimed;
 mod tests;
 
 pub use exec::{
-    run_capture, run_capture_timeout, run_checked, run_checked_timeout, run_checked_with_stdin,
-    run_checked_with_stdin_timeout,
+    run_capture, run_capture_timeout, run_capture_timeout_leaving_daemons, run_checked,
+    run_checked_timeout, run_checked_with_stdin, run_checked_with_stdin_timeout,
 };
 pub use fixed_limit::fixed_limit;
 #[cfg(any(test, feature = "test-helpers"))]

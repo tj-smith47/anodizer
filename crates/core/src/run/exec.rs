@@ -279,6 +279,7 @@ fn capture_inner(
     log: &StageLogger,
     label: &str,
     timeout: Option<Duration>,
+    leave_daemons: bool,
 ) -> Result<Output> {
     let verbose = log.is_verbose();
     // With no stdin payload, detach the child's stdin on every path: an
@@ -319,9 +320,11 @@ fn capture_inner(
     // spawn; a grandchild forked in the microseconds before assignment escapes
     // the job, but the bounded tools do real work before forking. `None` (job
     // creation/assignment failed) falls back to the `taskkill` reap.
+    #[cfg(not(windows))]
+    let _ = leave_daemons;
     #[cfg(windows)]
     let job = if timeout.is_some() {
-        windows_job::enclose_child(&child)
+        windows_job::enclose_child(&child, leave_daemons)
     } else {
         None
     };
@@ -578,7 +581,7 @@ fn run_inner(
     label: &str,
     timeout: Option<Duration>,
 ) -> Result<Output> {
-    let output = capture_inner(cmd, stdin, log, label, timeout)?;
+    let output = capture_inner(cmd, stdin, log, label, timeout, false)?;
     if log.is_verbose() {
         // The tee already printed both streams live; suppress check_output's
         // own re-emit so nothing prints twice, while keeping the bail! embed.
@@ -605,7 +608,22 @@ pub fn run_capture_timeout(
     label: &str,
     timeout: Duration,
 ) -> Result<Output> {
-    capture_impl(cmd, log, label, Some(timeout))
+    capture_impl(cmd, log, label, Some(timeout), false)
+}
+
+/// [`run_capture_timeout`] for a tool whose job is to start a daemon that
+/// outlives it (`gpgconf --launch gpg-agent`). The tool is ended at `timeout`
+/// as there; a process it starts is left running when it returns. On Windows
+/// such a process is kept out of the tool's kill-on-close Job Object; on Unix
+/// a daemon leaves the tool's process group by itself (`setsid`), so nothing
+/// differs.
+pub fn run_capture_timeout_leaving_daemons(
+    cmd: &mut Command,
+    log: &StageLogger,
+    label: &str,
+    timeout: Duration,
+) -> Result<Output> {
+    capture_impl(cmd, log, label, Some(timeout), true)
 }
 
 /// Capture `cmd`'s raw [`Output`] (both streams buffered) WITHOUT treating a
@@ -619,7 +637,7 @@ pub fn run_capture_timeout(
 /// Verbose streaming, secret redaction, and heartbeat behavior are identical to
 /// every other `run_*` entry point, since all share `capture_inner`.
 pub fn run_capture(cmd: &mut Command, log: &StageLogger, label: &str) -> Result<Output> {
-    capture_impl(cmd, log, label, None)
+    capture_impl(cmd, log, label, None, false)
 }
 
 /// [`run_capture_timeout`] with `stdin` written to the child, for
@@ -634,7 +652,7 @@ pub(super) fn capture_with_stdin_timeout(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    capture_inner(cmd, Some(stdin), log, label, Some(timeout))
+    capture_inner(cmd, Some(stdin), log, label, Some(timeout), false)
 }
 
 /// Shared body of [`run_capture`] / [`run_capture_timeout`]: the piped-stdio
@@ -645,9 +663,10 @@ fn capture_impl(
     log: &StageLogger,
     label: &str,
     timeout: Option<Duration>,
+    leave_daemons: bool,
 ) -> Result<Output> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    capture_inner(cmd, None, log, label, timeout)
+    capture_inner(cmd, None, log, label, timeout, leave_daemons)
 }
 
 /// One output reader running on its own thread: the bytes it has captured so
