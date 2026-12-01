@@ -846,7 +846,7 @@ crates:
       - required: true
         provider: s3
         bucket: anodizer-releases
-        endpoint: "{{ Env.MINIO_ENDPOINT }}"
+        endpoint: "{{ Env.S3_ENDPOINT }}"
         region: us-east-1
         s3_force_path_style: true
         disable_ssl: true
@@ -1175,7 +1175,7 @@ uploads:
     # Per-version prefix; the artifact name is appended to this target
     # (custom_artifact_name=false keeps the default append behaviour). The
     # base endpoint is the api-server ClusterIP Service, reached in-cluster from
-    # the release runner (same as MinIO) — plain http is fine because the traffic
+    # the release runner (as the blob store is) — plain http is fine because the traffic
     # never leaves the pod network and is never exposed via Traefik/Cloudflare.
     # Supplied via the UPLOAD_JARVISPRO_TARGET secret so the internal host:port
     # stays out of the committed config and is redacted from CI logs.
@@ -1205,44 +1205,6 @@ uploads:
     # Mirroring is pointless for throwaway snapshot builds.
     skip: "{{ .IsSnapshot }}"
     # Only mirror real tagged releases (defence-in-depth alongside `skip`).
-    if: "{{ not .IsSnapshot }}"
-
-# Generic custom publisher — pushes the release archives + checksums to the
-# user's MinIO bucket via the MinIO client (`mc`). Authentication is the `mc`
-# alias config in ~/.mc/config.json (HOME is on the user-command env
-# whitelist, so `mc` reads its own config); no secret is spliced into argv or
-# the env. Each entry runs the cmd once per matching artifact with
-# ArtifactPath / ArtifactName / Tag bound as template vars.
-publishers:
-  - name: minio-mirror
-    # Self-provision the `jarvispro` mc alias from the S3 credentials the
-    # blobs stage already consumes (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY,
-    # injected into the in-cluster runner alongside the blob publisher), then
-    # copy. `mc alias set` is used instead of an MC_HOST_<alias> URL so secret
-    # keys with URL-reserved characters are handled correctly. The endpoint is
-    # the in-cluster RustFS Service, which speaks the S3 API (same one the blobs publisher targets).
-    cmd: sh
-    args:
-      - -ec
-      - |
-        mc alias set jarvispro "http://rustfs.jarvispro.svc.cluster.local:9003" \
-          "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" >/dev/null
-        mc cp --quiet "{{ .ArtifactPath }}" \
-          "jarvispro/anodizer-releases/{{ .Tag }}/{{ .ArtifactName }}"
-    # Only the CLI archives (build id=anodizer).
-    ids: [anodizer]
-    # Restrict to archive + checksum kinds; archives match the default
-    # curated set, checksums are opted in via `checksum: true` below.
-    artifact_types: [archive, checksum]
-    checksum: true
-    signature: false
-    meta: false
-    # Keep mc's config (the alias written above) in a writable per-run dir.
-    env:
-      - "MC_CONFIG_DIR={{ .Env.HOME }}/.mc"
-    dir: dist
-    # Skip on snapshot builds — no point pushing throwaway artifacts.
-    skip: "{{ .IsSnapshot }}"
     if: "{{ not .IsSnapshot }}"
 
 # NPM registry publisher — ships a metapackage + per-platform packages so

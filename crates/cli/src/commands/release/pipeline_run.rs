@@ -282,11 +282,10 @@ pub(crate) fn run_post_pipeline(
     // (`--skip` / `--publishers`) exactly like the built-in publishers do at
     // the dispatch chokepoint. A custom publisher IS a publisher: under a
     // publisher-scoped run (e.g. the npm job's `--publishers npm`) it must
-    // self-deselect, otherwise an unrelated entry (the `minio-mirror` that
-    // wants AWS_* the github-hosted runner never carries) keeps firing and
-    // fails the job. A nameless entry resolves to its index label, so a
+    // self-deselect, otherwise an unrelated entry (one that needs credentials only
+    // another runner carries) keeps firing and fails the job. A nameless entry resolves to its index label, so a
     // non-empty allowlist deselects it; an empty allowlist (the main release
-    // job) deselects only what `--skip` names, so the mirror still runs there.
+    // job) deselects only what `--skip` names, so every entry still runs there.
     // Deselection is recorded in the skip memento so the run summary counts
     // it, never silent.
     // `--prepare` (and `--skip=publish`) skips every stage that writes to an
