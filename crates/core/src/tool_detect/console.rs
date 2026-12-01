@@ -423,7 +423,7 @@ impl Record {
             !matches!(std::fs::remove_file(&self.file),
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound)
         } else {
-            replace(&self.file, &state.render())
+            replace_record_file(&self.file, &state.render())
         };
         // SAFETY: this thread owns the mutex since the wait above.
         unsafe { ReleaseMutex(self.mutex) };
@@ -433,7 +433,7 @@ impl Record {
 
 /// Write `text` to a file beside `file` and rename it over `file`, so a
 /// process ended mid-write leaves the old record whole.
-fn replace(file: &Path, text: &str) -> bool {
+fn replace_record_file(file: &Path, text: &str) -> bool {
     let mut new = file.as_os_str().to_owned();
     new.push(".new");
     let new = PathBuf::from(new);
@@ -531,7 +531,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("record");
         std::fs::write(&file, "437 437\n1 2\n3 4\n5 6\n").unwrap();
-        assert!(replace(&file, "-\n7 8\n"));
+        assert!(replace_record_file(&file, "-\n7 8\n"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "-\n7 8\n");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
