@@ -405,7 +405,10 @@ pub fn run_publishers_in_crate_scopes(
 /// Check whether an artifact matches a publisher's filter criteria.
 ///
 /// An artifact matches when:
-/// - If `ids` is set, the artifact's metadata `"id"` value must be in the list.
+/// - If `ids` is set, the artifact passes the shared id filter
+///   ([`anodizer_core::artifact::matches_id_filter`]): its metadata `"id"` is
+///   in the list, a checksum or source archive always passes, and a signature
+///   follows the artifact it signs.
 /// - If `artifact_types` is set, the artifact's kind (as snake_case string)
 ///   must be in the list.
 /// - Otherwise, the artifact's kind must be in the curated default list:
@@ -415,12 +418,8 @@ pub fn run_publishers_in_crate_scopes(
 ///   `checksum` / `meta` / `signature` publisher flags.
 pub fn matches_publisher_filter(artifact: &Artifact, publisher: &PublisherConfig) -> bool {
     // Check ids filter first — orthogonal to type filtering.
-    if let Some(ref ids) = publisher.ids {
-        let artifact_id = artifact.metadata.get("id");
-        match artifact_id {
-            Some(id) if ids.iter().any(|allowed| allowed == id) => {}
-            _ => return false,
-        }
+    if !anodizer_core::artifact::matches_id_filter(artifact, publisher.ids.as_deref()) {
+        return false;
     }
 
     // Explicit artifact_types filter takes full control — if the user listed
@@ -773,6 +772,24 @@ mod tests {
         assert!(
             !matches_publisher_filter(&no_id, &publisher),
             "artifact without id should not match when ids filter is set"
+        );
+    }
+
+    #[test]
+    fn an_ids_filter_keeps_the_checksums_the_publisher_asked_for() {
+        let publisher = make_publisher(
+            "echo",
+            Some(vec!["default"]),
+            Some(vec!["archive", "checksum"]),
+        );
+        let archive = make_artifact(ArtifactKind::Archive, "dist/a.tar.gz", Some("default"));
+        let other = make_artifact(ArtifactKind::Archive, "dist/b.tar.gz", Some("extra"));
+        let checksum = make_artifact(ArtifactKind::Checksum, "dist/checksums.txt", None);
+        assert!(matches_publisher_filter(&archive, &publisher));
+        assert!(!matches_publisher_filter(&other, &publisher));
+        assert!(
+            matches_publisher_filter(&checksum, &publisher),
+            "a checksum carries no id, as for uploads and the release"
         );
     }
 

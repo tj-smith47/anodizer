@@ -44,7 +44,7 @@ publishers:
   - name: my-publisher              # required; logging identifier
     cmd: ./scripts/publish.sh       # required; command to execute
     args: []                        # optional; arguments (templates supported)
-    ids: []                         # optional; only run on artifacts with these IDs
+    ids: []                         # optional; only artifacts with these ids (an archive's is its archive entry's `id`, `default` when unset); checksums always pass
     artifact_types: []              # optional; binary | archive | checksum | package
     env: []                         # optional; KEY=value entries, rendered in order
     dir: ""                         # optional; working directory for cmd (template)
