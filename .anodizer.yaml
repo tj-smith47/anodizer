@@ -1167,9 +1167,9 @@ gemfury:
 # config-side cascade at exactly those vars so there is one source of truth.
 uploads:
   - name: jarvispro
-    # Only the CLI archives (build id=anodizer); the `extra`-id archives and
-    # other builds are excluded.
-    ids: [anodizer]
+    # An archive carries its archive entry's id (`default` when the entry
+    # sets none), so this takes the CLI archives and leaves out the `extra` ones.
+    ids: [default]
     # Archives (tar.gz / zip) plus their .sha256 checksum sidecars.
     exts: [tar.gz, zip, sha256]
     # Per-version prefix; the artifact name is appended to this target
