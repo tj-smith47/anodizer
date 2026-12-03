@@ -7313,3 +7313,183 @@ fn the_determinism_task_runs_its_copied_binary_on_every_host() {
         "a jq -r answer keeps a CRLF on Windows:\n{task}"
     );
 }
+
+/// The `run:` script of the resolve-release-target action, run in `repo`
+/// against a stand-in `gh` that answers from the files under `gh_dir`:
+/// `run-<id>.sha` (the run's head commit), `run-<id>.dist` (how many dist
+/// artifacts it holds, none when absent) and `list` (the Release runs,
+/// newest first, one `<id> <sha>` per line). Returns the exit code, the
+/// `dist_run_id` output and everything printed.
+fn resolve_release_target(
+    repo: &Path,
+    gh_dir: &Path,
+    tag: &str,
+    dist_run_id: &str,
+) -> (i32, String, String) {
+    let yq = required_tool("yq");
+    let action = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.github/actions/resolve-release-target/action.yml");
+    let script = Command::new(yq)
+        .args([".runs.steps[0].run"])
+        .arg(&action)
+        .output()
+        .expect("yq reads the action");
+    assert!(script.status.success(), "yq could not read the action");
+    let script_path = gh_dir.join("resolve.sh");
+    std::fs::write(&script_path, &script.stdout).unwrap();
+    anodizer_core::test_helpers::fake_tool::write_executable_script(
+        &gh_dir.join("gh"),
+        "#!/usr/bin/env bash\n\
+         d=\"$(dirname \"$0\")\"\n\
+         case \"$1 $2\" in\n\
+         'run view') cat \"$d/run-$3.sha\" 2>/dev/null ;;\n\
+         'run list') cat \"$d/list\" 2>/dev/null ;;\n\
+         api\\ *) id=\"${2#*/runs/}\"; id=\"${id%%/*}\"; cat \"$d/run-$id.dist\" 2>/dev/null || echo 0 ;;\n\
+         *) echo \"unexpected gh $*\" >&2; exit 1 ;;\n\
+         esac\n",
+    );
+    let output_file = gh_dir.join("github_output");
+    std::fs::write(&output_file, "").unwrap();
+    let path = format!(
+        "{}:{}",
+        gh_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = Command::new("bash")
+        .arg(&script_path)
+        .current_dir(repo)
+        .env("PATH", path)
+        .env("INPUT_TAG", tag)
+        .env("SKIP_DET", "true")
+        .env("DIST_RUN_ID_INPUT", dist_run_id)
+        .env("ANODIZER_VERSION", "")
+        .env("AUTOTAG_SHA", "")
+        .env("AUTOTAG_TAGGED", "")
+        .env("GITHUB_REPOSITORY", "owner/name")
+        .env("GITHUB_OUTPUT", &output_file)
+        .output()
+        .expect("bash runs the resolve script");
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let resolved = std::fs::read_to_string(&output_file)
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix("dist_run_id=").map(str::to_string))
+        .unwrap_or_default();
+    (out.status.code().unwrap_or(-1), resolved, printed)
+}
+
+/// v0.31.0 could not be re-published from its own preserved dist: the run
+/// that built it started on the commit before the bump commit the tag names,
+/// and the resolver took only a run at the tag's commit, where the only
+/// Release runs are the bump commit's own (which builds nothing) and the
+/// re-publish dispatches.
+#[test]
+fn a_tag_is_republished_from_the_run_that_cut_it_and_no_other() {
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| -> String {
+        let out = anodizer_core::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = Command::new("git");
+                cmd.args(args)
+                    .current_dir(repo.path())
+                    .env("GIT_AUTHOR_NAME", "t")
+                    .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                    .env("GIT_COMMITTER_NAME", "t")
+                    .env("GIT_COMMITTER_EMAIL", "t@example.com");
+                cmd
+            },
+            "git",
+        );
+        assert!(out.status.success(), "git {args:?} failed");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "master"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "fix: first"]);
+    let first = git(&["rev-parse", "HEAD"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "fix: second"]);
+    let built = git(&["rev-parse", "HEAD"]);
+    git(&["tag", "v0.1.5"]);
+    git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "chore(release): bump workspace → 0.2.0",
+    ]);
+    let bump = git(&["rev-parse", "HEAD"]);
+    git(&["tag", "v0.2.0"]);
+
+    let gh = tempfile::tempdir().unwrap();
+    let put = |name: &str, text: &str| std::fs::write(gh.path().join(name), text).unwrap();
+    // 10 cut v0.2.0 and holds its dist; 20 is the bump commit's own run and
+    // 30 a re-publish dispatch, both at the tag's commit with no dist; 11 is
+    // an unrelated commit's run; 12 started where 10 did and holds nothing;
+    // 13 holds a dist built one commit before v0.1.5.
+    put("run-10.sha", &built);
+    put("run-10.dist", "4\n");
+    put("run-20.sha", &bump);
+    put("run-30.sha", &bump);
+    put("run-11.sha", "0000000000000000000000000000000000000000\n");
+    put("run-11.dist", "4\n");
+    put("run-12.sha", &built);
+    put("run-13.sha", &first);
+    put("run-13.dist", "4\n");
+    put(
+        "list",
+        &format!("30 {bump}\n20 {bump}\n10 {built}\n13 {first}\n"),
+    );
+
+    let (code, id, out) = resolve_release_target(repo.path(), gh.path(), "v0.2.0", "10");
+    assert_eq!(
+        (code, id.as_str()),
+        (0, "10"),
+        "the run that cut the tag: {out}"
+    );
+
+    let (code, id, out) = resolve_release_target(repo.path(), gh.path(), "v0.2.0", "");
+    assert_eq!(
+        (code, id.as_str()),
+        (0, "10"),
+        "with no run named, the newest run that built the tag and holds a dist: {out}"
+    );
+
+    let (code, _, out) = resolve_release_target(repo.path(), gh.path(), "v0.2.0", "11");
+    assert_eq!(code, 1, "a run of another commit is refused: {out}");
+    assert!(out.contains("dist-run-id 11 built sha"), "{out}");
+
+    let (code, _, out) = resolve_release_target(repo.path(), gh.path(), "v0.2.0", "12");
+    assert_eq!(code, 1, "a run holding no dist is refused: {out}");
+    assert!(
+        out.contains("dist-run-id 12 holds no dist-* artifact"),
+        "{out}"
+    );
+
+    // A tag on an ordinary commit takes only a run at that commit: the parent
+    // is read for the tool's own bump commit alone.
+    let (code, _, out) = resolve_release_target(repo.path(), gh.path(), "v0.1.5", "13");
+    assert_eq!(
+        code, 1,
+        "the parent of an ordinary commit built another tree: {out}"
+    );
+    assert!(out.contains("dist-run-id 13 built sha"), "{out}");
+
+    let (code, id, out) = resolve_release_target(repo.path(), gh.path(), "v0.1.5", "");
+    assert_eq!(
+        (code, id.as_str()),
+        (0, "10"),
+        "run 10 started at v0.1.5's own commit, and 13 one commit before it: {out}"
+    );
+
+    // With only the runs that build nothing listed, nothing is reused.
+    put("list", &format!("30 {bump}\n20 {bump}\n"));
+    let (code, _, out) = resolve_release_target(repo.path(), gh.path(), "v0.2.0", "");
+    assert_eq!(code, 1, "no listed run kept a dist of v0.2.0: {out}");
+    assert!(
+        out.contains("no prior Release run holding a dist-* artifact"),
+        "{out}"
+    );
+}

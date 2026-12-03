@@ -243,8 +243,11 @@ skipped via its `if: ... should_run_determinism == 'true'` guard, and the
 (`determinism-check.result == 'success' || determinism-check.result == 'skipped'`).
 
 `dist_run_id` names the Release run whose preserved `dist-*` artifacts to
-reuse. Leave it empty to auto-resolve to the latest Release run for the
-target commit.
+reuse. Leave it empty to auto-resolve to the newest Release run that built
+the tag and still holds its `dist-*` artifacts. A run built the tag when it
+started at the tag's commit, or at that commit's parent when the tag names
+the `chore(release): bump` commit the run itself pushed. A named run that
+built another commit, or holds no dist, is refused.
 
 ```bash
 # Re-publish v0.9.0 from a prior run's proven dist, naming the run explicitly:
@@ -253,7 +256,7 @@ gh workflow run release.yml \
   -f skip_determinism=true \
   -f dist_run_id=18273645
 
-# Or let dist_run_id auto-resolve to the latest Release run for the tag:
+# Or let dist_run_id auto-resolve to the run that built the tag:
 gh workflow run release.yml \
   -f tag=v0.9.0 \
   -f skip_determinism=true
