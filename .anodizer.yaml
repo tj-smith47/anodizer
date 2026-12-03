@@ -1132,6 +1132,11 @@ artifactories:
 # CloudSmith publisher
 cloudsmiths:
   - required: true
+    # Disabled: the jarvispro org holds 3.7 GB against a 500 MB plan limit,
+    # so every upload 403s ("You do not have permission to perform this
+    # action"). v0.30.0 is the last version there. Config retained so more
+    # storage, or `keep_versions` after a prune, only needs this flag removed.
+    skip: true
     organization: jarvispro
     repository: anodizer
     formats: [deb, rpm, alpine]
@@ -1153,8 +1158,7 @@ gemfury:
     required: true
     # Disabled: the tj-smith47 Fury account is over its free-tier quota, so
     # every push 403s ("account access denied"). Config retained so a plan
-    # upgrade only needs this flag flipped back to false. CloudSmith already
-    # provides an equivalent apt/yum/apk source in the meantime.
+    # upgrade only needs this flag flipped back to false.
     skip: true
     formats: [apk, deb, rpm]
 
