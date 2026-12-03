@@ -1375,6 +1375,7 @@ mod summary_tests {
         );
         ctx.verify_release = Some(anodizer_core::VerifyReleaseSummary {
             issues: vec!["install smoke-test failed for crate 'app' (app.deb)".to_string()],
+            warnings: Vec::new(),
         });
         emit_summary(&mut ctx);
 

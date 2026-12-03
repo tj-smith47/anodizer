@@ -207,6 +207,23 @@ fn custom_os_package_publisher_selected(ctx: &Context) -> bool {
     })
 }
 
+/// The stage's closing line for a run that found no issue: a clean pass, or a
+/// pass that says how many landings it could not confirm.
+fn passed_line(landing_warnings: usize) -> String {
+    if landing_warnings == 0 {
+        "all post-publish checks passed".to_string()
+    } else {
+        format!(
+            "post-publish checks passed ({})",
+            anodizer_core::text::count_noun(
+                landing_warnings,
+                "landing warning",
+                "landing warnings"
+            )
+        )
+    }
+}
+
 impl Stage for VerifyReleaseStage {
     fn name(&self) -> &str {
         STAGE_NAME
@@ -340,6 +357,7 @@ impl Stage for VerifyReleaseStage {
         let mut issues = run_state.issues;
 
         let mut landing_probed = 0usize;
+        let mut warnings: Vec<String> = Vec::new();
         if cfg.landing_checks_enabled() {
             let policy = ctx.retry_policy();
             // The run's own retry budget, which caps the sweep's propagation
@@ -408,24 +426,29 @@ impl Stage for VerifyReleaseStage {
                 snap_channel_map: &snap_probe,
                 docker_manifest: &docker_probe,
             };
-            landing_probed = landing::run_landing_checks(ctx, &log, &probes, &mut issues);
+            landing_probed =
+                landing::run_landing_checks(ctx, &log, &probes, &mut issues, &mut warnings);
         }
 
         // Distinguish "everything verified" from "nothing was in scope to
         // verify": stamping a passing verdict when no check actually ran
         // would fabricate passing evidence for a run that proved nothing.
         let any_check_ran = totals.any_inspected() || landing_probed > 0;
-        if !any_check_ran && issues.is_empty() {
+        if !any_check_ran && issues.is_empty() && warnings.is_empty() {
             log.verbose("no check ran against the selected publishers — no verdict recorded");
             return Ok(());
         }
 
         if issues.is_empty() {
-            // Record the clean verdict on the context so the end-of-pipeline
-            // summary renders a passing verify-release row (a separate axis
-            // from the publisher rows).
-            ctx.verify_release = Some(anodizer_core::VerifyReleaseSummary { issues: Vec::new() });
-            log.status("all post-publish checks passed");
+            // Record the passing verdict on the context so the end-of-pipeline
+            // summary renders a verify-release row (a separate axis from the
+            // publisher rows). The landing warnings ride with it, so a pass
+            // that left a target unconfirmed never reads as a clean one.
+            log.status(&passed_line(warnings.len()));
+            ctx.verify_release = Some(anodizer_core::VerifyReleaseSummary {
+                issues: Vec::new(),
+                warnings,
+            });
             return Ok(());
         }
 
@@ -438,6 +461,7 @@ impl Stage for VerifyReleaseStage {
         // this records the SEPARATE post-publish verification failure.
         ctx.verify_release = Some(anodizer_core::VerifyReleaseSummary {
             issues: issues.clone(),
+            warnings,
         });
         anyhow::bail!(
             "verify-release: post-publish verification found {}; {}:\n  - {}",

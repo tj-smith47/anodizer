@@ -139,7 +139,7 @@ fn npm_probe_retries_until_the_registry_serves_the_version() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(
         capture.warn_count(),
@@ -166,7 +166,7 @@ fn npm_probe_reports_the_absence_once_the_window_closes() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let npm = |_: &str, _: &str, _: &str| Ok(false);
     let probes = LandingProbes {
@@ -175,7 +175,7 @@ fn npm_probe_reports_the_absence_once_the_window_closes() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(issues.len(), 1);
     assert!(
         issues[0].contains("demo@1.0.0") && issues[0].contains("is not visible"),
@@ -203,7 +203,7 @@ fn npm_probe_error_then_success_is_not_an_issue() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
 }
 
@@ -227,7 +227,7 @@ fn cargo_probe_retries_a_propagating_sparse_index() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
 }
 
@@ -241,7 +241,7 @@ fn cargo_probe_reports_the_absence_once_the_window_closes() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let cargo = |_: &str, _: &str| Ok(false);
     let probes = LandingProbes {
@@ -250,7 +250,7 @@ fn cargo_probe_reports_the_absence_once_the_window_closes() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(issues.len(), 1);
     assert!(
         issues[0].contains("app-core@1.0.0") && issues[0].contains("not visible"),
@@ -278,7 +278,7 @@ fn cargo_probe_error_then_success_is_not_an_issue() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
 }
 
@@ -302,7 +302,7 @@ fn blob_probe_retries_an_object_the_bucket_has_not_served_yet() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
 }
 
@@ -316,7 +316,7 @@ fn blob_probe_reports_the_absence_once_the_window_closes() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let blob = |_: &BlobTargetSnapshot| Ok(false);
     let probes = LandingProbes {
@@ -325,7 +325,7 @@ fn blob_probe_reports_the_absence_once_the_window_closes() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(issues.len(), 1);
     assert!(issues[0].contains("missing from the bucket"), "{issues:?}");
 }
@@ -350,7 +350,7 @@ fn blob_probe_error_then_success_is_not_an_issue() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
 }
 
@@ -374,7 +374,7 @@ fn snapcraft_probe_retries_a_channel_map_that_has_not_caught_up() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
 }
 
@@ -388,7 +388,7 @@ fn snapcraft_probe_reports_the_absence_once_the_window_closes() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let snap = |_: &str, _: &str, _: Option<&str>| Ok(false);
     let probes = LandingProbes {
@@ -397,7 +397,7 @@ fn snapcraft_probe_reports_the_absence_once_the_window_closes() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(issues.len(), 1);
     assert!(
         issues[0].contains("not in the store's channel map"),
@@ -425,7 +425,7 @@ fn snapcraft_probe_error_then_success_is_not_an_issue() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
 }
 
@@ -479,12 +479,284 @@ fn test_logger(ctx: &Context) -> StageLogger {
     ctx.logger("verify-release")
 }
 
+/// The same context under `verify_release.not_visible: fail`, where a
+/// required publisher's unconfirmed landing is an issue.
+fn failing_on_not_visible(mut ctx: Context) -> Context {
+    ctx.config.verify_release.not_visible = Some(anodizer_core::config::NotVisibleConfig::Fail);
+    ctx
+}
+
+/// The six probe kinds, in the order `LandingProbes` declares them.
+const PROBE_KINDS: [&str; 6] = ["cargo", "npm", "pypi", "blob", "snapcraft", "docker"];
+
+/// What one run over a single target of `publisher` filed.
+struct Filed {
+    issues: Vec<String>,
+    warnings: Vec<String>,
+    warn_lines: Vec<String>,
+}
+
+/// Run the landing checks over one published target of `publisher` whose
+/// probe answers `visible` (`None`: the registry could not be asked).
+fn file_one_target(publisher: &str, visible: Option<bool>, fail: bool, required: bool) -> Filed {
+    let answer = move || -> anyhow::Result<bool> {
+        visible.ok_or_else(|| anyhow::anyhow!("503 Service Unavailable"))
+    };
+    let (ctx, capture) = if publisher == "docker" {
+        ctx_with_pushed_images(&[("ghcr.io/owner/app:1.0.0", None, true)])
+    } else {
+        let extra = match publisher {
+            "cargo" => cargo_extra(&[("app", "1.0.0")]),
+            "npm" => npm_extra(&[("app", "1.0.0")]),
+            "pypi" => pypi_extra(&["app-1.0.0-py3-none-any.whl"]),
+            "blob" => blob_extra(&["v1/app.tar.gz"]),
+            "snapcraft" => snapcraft_extra(&[("app", "1.0.0", Some("stable"), false)]),
+            other => panic!("no landing probe for {other}"),
+        };
+        let mut result = result_with(publisher, PublisherOutcome::Succeeded, extra);
+        result.required = required;
+        ctx_capturing(PublishReport {
+            results: vec![result],
+            ..Default::default()
+        })
+    };
+    let ctx = if fail {
+        failing_on_not_visible(ctx)
+    } else {
+        ctx
+    };
+    let probes = LandingProbes {
+        propagation: PropagationRetry::IMMEDIATE,
+        cargo_index: &|_, _| answer(),
+        npm_registry: &|_, _, _| answer(),
+        pypi_index: &|_, _| answer(),
+        blob_head: &|_| answer(),
+        snap_channel_map: &|_, _, _| answer(),
+        docker_manifest: &|_| answer().map(|seen| seen.then(|| "sha256:aa".to_string())),
+    };
+    let mut issues = Vec::new();
+    let mut warnings = Vec::new();
+    run_landing_checks(
+        &ctx,
+        &test_logger(&ctx),
+        &probes,
+        &mut issues,
+        &mut warnings,
+    );
+    Filed {
+        issues,
+        warnings,
+        warn_lines: capture.warn_messages(),
+    }
+}
+
+#[test]
+fn an_unconfirmed_landing_of_a_succeeded_publisher_is_a_warning_by_default() {
+    for publisher in PROBE_KINDS {
+        for visible in [Some(false), None] {
+            let filed = file_one_target(publisher, visible, false, true);
+            let case = format!("{publisher}, probe answered {visible:?}");
+            assert!(filed.issues.is_empty(), "{case}: {:?}", filed.issues);
+            assert_eq!(filed.warnings.len(), 1, "{case}: {:?}", filed.warnings);
+            let finding = &filed.warnings[0];
+            assert!(finding.starts_with(&format!("{publisher}: ")), "{case}");
+            let why = if publisher == "docker" && visible.is_none() {
+                "unverifiable docker landing not gating the release"
+            } else {
+                NOT_VISIBLE_WARNS
+            };
+            assert_eq!(
+                filed.warn_lines,
+                vec![format!("{why} — {finding}")],
+                "{case}: one warning line carrying the finding"
+            );
+        }
+    }
+}
+
+#[test]
+fn not_visible_fail_makes_an_unconfirmed_landing_of_a_required_publisher_an_issue() {
+    for publisher in PROBE_KINDS {
+        for visible in [Some(false), None] {
+            let filed = file_one_target(publisher, visible, true, true);
+            let case = format!("{publisher}, probe answered {visible:?}");
+            // A docker registry that could not be asked stays a warning: the
+            // probe holds no credential helper's token.
+            if publisher == "docker" && visible.is_none() {
+                assert!(filed.issues.is_empty(), "{case}: {:?}", filed.issues);
+                assert_eq!(filed.warnings.len(), 1, "{case}");
+                continue;
+            }
+            assert_eq!(filed.issues.len(), 1, "{case}: {:?}", filed.issues);
+            assert!(
+                filed.issues[0].starts_with(&format!("{publisher}: ")),
+                "{case}"
+            );
+            assert!(filed.warnings.is_empty(), "{case}: {:?}", filed.warnings);
+            assert!(
+                filed.warn_lines.is_empty(),
+                "{case}: {:?}",
+                filed.warn_lines
+            );
+        }
+    }
+}
+
+#[test]
+fn not_visible_fail_leaves_an_optional_publishers_unconfirmed_landing_a_warning() {
+    // Docker files no report row, so it has no `required` flag to turn off.
+    for publisher in PROBE_KINDS.into_iter().filter(|p| *p != "docker") {
+        for visible in [Some(false), None] {
+            for fail in [true, false] {
+                let filed = file_one_target(publisher, visible, fail, false);
+                let case = format!("{publisher}, probe answered {visible:?}, fail {fail}");
+                assert!(filed.issues.is_empty(), "{case}: {:?}", filed.issues);
+                assert_eq!(filed.warnings.len(), 1, "{case}");
+                assert_eq!(
+                    filed.warn_lines,
+                    vec![format!(
+                        "optional publisher not gating the release (required: false) — {}",
+                        filed.warnings[0]
+                    )],
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_npm_warning_keeps_the_staging_hint() {
+    let filed = file_one_target("npm", Some(false), false, true);
+    assert_eq!(
+        filed.warn_lines,
+        vec![
+            "not failing the release (verify_release.not_visible: warn) — npm: app@1.0.0 \
+             reported published but is not visible on registry.npmjs.org (npm may still be \
+             staging it; a re-run converges once `npm view app@1.0.0` shows it)"
+                .to_string()
+        ]
+    );
+}
+
+#[test]
+fn the_landing_warning_quoted_in_the_verify_release_docs_is_what_the_check_prints() {
+    let page =
+        anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/verify-release.md");
+    let quoted: Vec<&str> = page
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("Warning "))
+        .collect();
+    // The first is the asset warning, held by
+    // `the_findings_quoted_in_the_verify_release_docs_are_what_the_gate_produces`.
+    assert_eq!(quoted.len(), 2, "the warnings the page quotes");
+
+    let (ctx, capture) = ctx_capturing(PublishReport {
+        results: vec![result_with(
+            "npm",
+            PublisherOutcome::Succeeded,
+            npm_extra(&[("myapp", "1.0.0")]),
+        )],
+        ..Default::default()
+    });
+    let probes = LandingProbes {
+        propagation: PropagationRetry::IMMEDIATE,
+        npm_registry: &|_, _, _| Ok(false),
+        ..panicking_probes()
+    };
+    let mut warnings = Vec::new();
+    run_landing_checks(
+        &ctx,
+        &test_logger(&ctx),
+        &probes,
+        &mut Vec::new(),
+        &mut warnings,
+    );
+    assert_eq!(quoted[1..], capture.warn_messages());
+
+    let closing: Vec<&str> = page
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("• "))
+        .filter(|line| line.starts_with("post-publish checks passed"))
+        .collect();
+    assert_eq!(closing, vec![crate::passed_line(warnings.len())]);
+}
+
+#[test]
+fn a_failed_required_publisher_and_a_digest_mismatch_fail_the_gate_under_either_setting() {
+    for fail in [false, true] {
+        let setting = |ctx: Context| {
+            if fail {
+                failing_on_not_visible(ctx)
+            } else {
+                ctx
+            }
+        };
+
+        let ctx = setting(ctx_with_report(PublishReport {
+            results: vec![result_with(
+                "cargo",
+                PublisherOutcome::Failed("registry 500".into()),
+                cargo_extra(&[("app", "1.0.0")]),
+            )],
+            ..Default::default()
+        }));
+        let (mut issues, mut warnings) = (Vec::new(), Vec::new());
+        run_landing_checks(
+            &ctx,
+            &test_logger(&ctx),
+            &panicking_probes(),
+            &mut issues,
+            &mut warnings,
+        );
+        assert_eq!(
+            issues,
+            vec!["cargo: publish attempt failed this run — registry 500".to_string()],
+            "fail {fail}"
+        );
+        assert!(warnings.is_empty(), "fail {fail}: {warnings:?}");
+
+        let (ctx, _capture) =
+            ctx_with_pushed_images(&[("ghcr.io/owner/app:1.0.0", Some("sha256:aa"), true)]);
+        let ctx = setting(ctx);
+        let probes = LandingProbes {
+            propagation: PropagationRetry::IMMEDIATE,
+            docker_manifest: &|_| Ok(Some("sha256:bb".to_string())),
+            ..panicking_probes()
+        };
+        let (mut issues, mut warnings) = (Vec::new(), Vec::new());
+        run_landing_checks(
+            &ctx,
+            &test_logger(&ctx),
+            &probes,
+            &mut issues,
+            &mut warnings,
+        );
+        assert_eq!(
+            issues,
+            vec![
+                "docker: ghcr.io/owner/app:1.0.0 was pushed as sha256:aa but ghcr.io serves \
+                 sha256:bb"
+                    .to_string()
+            ],
+            "fail {fail}"
+        );
+        assert!(warnings.is_empty(), "fail {fail}: {warnings:?}");
+    }
+}
+
 #[test]
 fn no_publish_report_probes_nothing() {
     let ctx = Context::new(Config::default(), ContextOptions::default());
     let log = test_logger(&ctx);
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+    let probed = run_landing_checks(
+        &ctx,
+        &log,
+        &panicking_probes(),
+        &mut issues,
+        &mut Vec::new(),
+    );
     assert_eq!(probed, 0);
     assert!(issues.is_empty());
 }
@@ -507,7 +779,13 @@ fn skipped_and_rolled_back_publishers_are_never_probed_or_flagged() {
     let ctx = ctx_with_report(report);
     let log = test_logger(&ctx);
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+    let probed = run_landing_checks(
+        &ctx,
+        &log,
+        &panicking_probes(),
+        &mut issues,
+        &mut Vec::new(),
+    );
     assert_eq!(probed, 0);
     assert!(issues.is_empty());
 }
@@ -528,7 +806,13 @@ fn attempted_and_failed_publisher_is_reported_as_a_landing_issue() {
     let ctx = ctx_with_report(report);
     let log = test_logger(&ctx);
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+    let probed = run_landing_checks(
+        &ctx,
+        &log,
+        &panicking_probes(),
+        &mut issues,
+        &mut Vec::new(),
+    );
     assert_eq!(probed, 0);
     assert_eq!(issues.len(), 1);
     assert!(issues[0].contains("cargo"));
@@ -548,7 +832,13 @@ fn failed_snapcraft_publish_is_reported_as_a_landing_issue() {
     let ctx = ctx_with_report(report);
     let log = test_logger(&ctx);
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+    let probed = run_landing_checks(
+        &ctx,
+        &log,
+        &panicking_probes(),
+        &mut issues,
+        &mut Vec::new(),
+    );
     assert_eq!(probed, 0);
     assert_eq!(issues.len(), 1);
     assert!(issues[0].contains("snapcraft"));
@@ -580,7 +870,13 @@ fn optional_publisher_failure_warns_but_never_fails_the_gate() {
     let ctx = ctx_with_report(report);
     let log = test_logger(&ctx);
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+    let probed = run_landing_checks(
+        &ctx,
+        &log,
+        &panicking_probes(),
+        &mut issues,
+        &mut Vec::new(),
+    );
     assert_eq!(probed, 0);
     assert!(
         issues.is_empty(),
@@ -603,7 +899,13 @@ fn required_publisher_failure_still_fails_the_gate() {
     let ctx = ctx_with_report(report);
     let log = test_logger(&ctx);
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+    run_landing_checks(
+        &ctx,
+        &log,
+        &panicking_probes(),
+        &mut issues,
+        &mut Vec::new(),
+    );
     assert_eq!(issues.len(), 1, "required failure must remain fatal");
     assert!(issues[0].contains("cargo"));
 }
@@ -634,7 +936,7 @@ fn optional_publisher_unverifiable_landing_warns_but_never_fails_the_gate() {
         docker_manifest: &|i| panic!("docker probe must not fire for {i}"),
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(
         issues.is_empty(),
         "an optional publisher's unverifiable landing must not fail the gate: {issues:?}"
@@ -660,7 +962,13 @@ fn attempted_and_failed_homebrew_publisher_is_reported_as_a_landing_issue() {
     let ctx = ctx_with_report(report);
     let log = test_logger(&ctx);
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+    let probed = run_landing_checks(
+        &ctx,
+        &log,
+        &panicking_probes(),
+        &mut issues,
+        &mut Vec::new(),
+    );
     assert_eq!(
         probed, 0,
         "homebrew has no landing probe, only the issue report"
@@ -683,7 +991,13 @@ fn config_skipped_snapcraft_is_not_a_landing_issue() {
     let ctx = ctx_with_report(report);
     let log = test_logger(&ctx);
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+    let probed = run_landing_checks(
+        &ctx,
+        &log,
+        &panicking_probes(),
+        &mut issues,
+        &mut Vec::new(),
+    );
     assert_eq!(probed, 0);
     assert!(issues.is_empty());
 }
@@ -710,7 +1024,7 @@ fn cargo_visible_versions_produce_no_issues() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues);
+    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(probed, 1, "one publisher probed");
     assert_eq!(calls.get(), 2, "every published crate probed");
     assert!(issues.is_empty(), "{issues:?}");
@@ -726,7 +1040,7 @@ fn cargo_missing_version_is_an_issue_naming_the_crate() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let cargo = |name: &str, _: &str| -> anyhow::Result<bool> { Ok(name != "app-core") };
     let probes = LandingProbes {
@@ -734,7 +1048,7 @@ fn cargo_missing_version_is_an_issue_naming_the_crate() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(issues.len(), 1);
     assert!(
         issues[0].contains("app-core@1.0.0") && issues[0].contains("not visible"),
@@ -752,7 +1066,7 @@ fn cargo_probe_error_is_an_issue_not_a_silent_pass() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let cargo = |_: &str, _: &str| -> anyhow::Result<bool> { anyhow::bail!("index unreachable") };
     let probes = LandingProbes {
@@ -760,7 +1074,7 @@ fn cargo_probe_error_is_an_issue_not_a_silent_pass() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(issues.len(), 1);
     assert!(
         issues[0].contains("could not probe") && issues[0].contains("index unreachable"),
@@ -787,7 +1101,13 @@ fn cargo_custom_registry_targets_are_skipped_not_probed() {
     let mut issues = Vec::new();
     // Panicking cargo probe proves the custom-registry target never
     // reaches the crates.io index probe.
-    let probed = run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+    let probed = run_landing_checks(
+        &ctx,
+        &log,
+        &panicking_probes(),
+        &mut issues,
+        &mut Vec::new(),
+    );
     assert_eq!(probed, 0, "no crates.io-scoped target => nothing probed");
     assert!(issues.is_empty());
 }
@@ -802,7 +1122,7 @@ fn npm_invisible_version_is_an_issue() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let npm = |_: &str, _: &str, _: &str| Ok(false);
     let probes = LandingProbes {
@@ -810,7 +1130,7 @@ fn npm_invisible_version_is_an_issue() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues);
+    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(probed, 1);
     assert_eq!(issues.len(), 1);
     assert!(
@@ -835,7 +1155,7 @@ fn npm_indeterminate_probe_is_a_distinct_issue_not_not_visible() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let npm = |_: &str, _: &str, _: &str| Err(anyhow::anyhow!("502 Bad Gateway: registry down"));
     let probes = LandingProbes {
@@ -843,7 +1163,7 @@ fn npm_indeterminate_probe_is_a_distinct_issue_not_not_visible() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues);
+    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(probed, 1);
     assert_eq!(issues.len(), 1);
     assert!(
@@ -877,7 +1197,7 @@ fn npm_visible_version_passes_with_recorded_coordinates() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(seen.get(), "probe must receive the recorded coordinates");
     assert!(issues.is_empty(), "{issues:?}");
 }
@@ -892,7 +1212,7 @@ fn blob_missing_and_unverifiable_objects_are_distinct_issues() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let blob = |t: &BlobTargetSnapshot| -> anyhow::Result<bool> {
         match t.key.as_str() {
@@ -906,7 +1226,7 @@ fn blob_missing_and_unverifiable_objects_are_distinct_issues() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues);
+    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(probed, 1);
     assert_eq!(issues.len(), 2);
     assert!(
@@ -965,7 +1285,7 @@ fn snapcraft_visible_version_passes_with_recorded_coordinates() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues);
+    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(probed, 1);
     assert!(seen.get(), "probe must receive the recorded coordinates");
     assert!(issues.is_empty(), "{issues:?}");
@@ -981,7 +1301,7 @@ fn snapcraft_held_and_absent_version_reports_the_review_hold() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let snap = |_: &str, _: &str, _: Option<&str>| Ok(false);
     let probes = LandingProbes {
@@ -989,7 +1309,7 @@ fn snapcraft_held_and_absent_version_reports_the_review_hold() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(issues.len(), 1);
     assert!(
         issues[0].contains("demo 1.2.3")
@@ -1009,7 +1329,7 @@ fn snapcraft_absent_version_without_hold_reads_as_not_in_channel_map() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let snap = |_: &str, _: &str, _: Option<&str>| Ok(false);
     let probes = LandingProbes {
@@ -1017,7 +1337,7 @@ fn snapcraft_absent_version_without_hold_reads_as_not_in_channel_map() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(issues.len(), 1);
     assert!(
         issues[0].contains("not in the store's channel map for channel 'stable'")
@@ -1036,7 +1356,7 @@ fn snapcraft_probe_error_is_an_issue_not_a_silent_pass() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let snap = |_: &str, _: &str, _: Option<&str>| anyhow::bail!("store unreachable");
     let probes = LandingProbes {
@@ -1044,7 +1364,7 @@ fn snapcraft_probe_error_is_an_issue_not_a_silent_pass() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(issues.len(), 1);
     assert!(
         issues[0].contains("could not probe") && issues[0].contains("store unreachable"),
@@ -1074,7 +1394,13 @@ fn snapcraft_versionless_snapshot_is_skipped_not_probed() {
     let ctx = ctx_with_report(report);
     let log = test_logger(&ctx);
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+    let probed = run_landing_checks(
+        &ctx,
+        &log,
+        &panicking_probes(),
+        &mut issues,
+        &mut Vec::new(),
+    );
     assert_eq!(probed, 0, "no version recorded => nothing probed");
     assert!(issues.is_empty());
 }
@@ -1092,7 +1418,13 @@ fn unrelated_succeeded_publishers_are_ignored() {
     let ctx = ctx_with_report(report);
     let log = test_logger(&ctx);
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+    let probed = run_landing_checks(
+        &ctx,
+        &log,
+        &panicking_probes(),
+        &mut issues,
+        &mut Vec::new(),
+    );
     assert_eq!(probed, 0);
     assert!(issues.is_empty());
 }
@@ -1171,7 +1503,7 @@ fn a_sweep_over_many_targets_closes_within_one_window() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let window = Duration::from_millis(120);
     let propagation = PropagationRetry {
@@ -1192,7 +1524,7 @@ fn a_sweep_over_many_targets_closes_within_one_window() {
     };
     let mut issues = Vec::new();
     let started = Instant::now();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     let spent = started.elapsed();
     assert_eq!(issues.len(), packages.len(), "{issues:?}");
     assert!(
@@ -1250,7 +1582,7 @@ fn the_ladder_stops_at_the_sweep_deadline() {
 fn a_non_retriable_probe_failure_breaks_without_re_asking() {
     /// Drive every probe of one run with a 403 and assert the ladder
     /// asked exactly once. `finding` reads the recorded finding back out
-    /// of the run: a gating publisher records an issue, docker's
+    /// of the run: a required publisher under `not_visible: fail` records an issue, docker's
     /// unverifiable landing a warning.
     fn assert_one_ask(publisher: &str, ctx: &Context, finding: impl Fn(&[String]) -> Vec<String>) {
         let log = test_logger(ctx);
@@ -1272,7 +1604,7 @@ fn a_non_retriable_probe_failure_breaks_without_re_asking() {
             docker_manifest: &|_| deny().map(|_| None),
         };
         let mut issues = Vec::new();
-        run_landing_checks(ctx, &log, &probes, &mut issues);
+        run_landing_checks(ctx, &log, &probes, &mut issues, &mut Vec::new());
         assert_eq!(
             asks.get(),
             1,
@@ -1300,9 +1632,11 @@ fn a_non_retriable_probe_failure_breaks_without_re_asking() {
             results: vec![result_with(publisher, PublisherOutcome::Succeeded, extra)],
             ..Default::default()
         };
-        assert_one_ask(publisher, &ctx_with_report(report), |issues| {
-            issues.to_vec()
-        });
+        assert_one_ask(
+            publisher,
+            &failing_on_not_visible(ctx_with_report(report)),
+            |issues| issues.to_vec(),
+        );
     }
     // Docker files no publish report, so its one target comes from the
     // artifacts instead, and an unverifiable landing is a warning.
@@ -1355,7 +1689,7 @@ fn pypi_listed_files_pass_with_recorded_coordinates() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues);
+    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(probed, 1);
     assert_eq!(
         *seen.borrow(),
@@ -1396,7 +1730,7 @@ fn the_npm_result_line_is_singular_for_one_package_and_names_every_registry() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(
         statuses(&capture)
             .iter()
@@ -1420,7 +1754,7 @@ fn the_npm_result_line_is_singular_for_one_package_and_names_every_registry() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(
         statuses(&capture).iter().any(|m| m
             == "npm: 2/2 published packages visible on npm.pkg.github.com, \
@@ -1451,7 +1785,7 @@ fn the_blob_result_line_is_singular_for_one_object_and_names_every_bucket() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(
         statuses(&capture)
             .iter()
@@ -1475,7 +1809,7 @@ fn the_blob_result_line_is_singular_for_one_object_and_names_every_bucket() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(
         statuses(&capture)
             .iter()
@@ -1564,7 +1898,7 @@ fn an_unverifiable_image_does_not_silence_the_verified_ones() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
     assert!(
         statuses(&capture).iter().any(|m| m
@@ -1602,7 +1936,7 @@ fn a_waited_docker_run_with_an_unverifiable_image_prints_one_trailing_clause() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
     assert!(
         statuses(&capture).iter().any(|m| m
@@ -1635,7 +1969,7 @@ fn the_pypi_result_line_is_singular_for_one_file_and_names_every_index() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(
         statuses(&capture)
             .iter()
@@ -1659,7 +1993,7 @@ fn the_pypi_result_line_is_singular_for_one_file_and_names_every_index() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(
         statuses(&capture)
             .iter()
@@ -1679,7 +2013,7 @@ fn pypi_unlisted_file_is_an_issue_naming_the_filename() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let pypi = |_: &str, filename: &str| Ok(filename.ends_with(".tar.gz"));
     let probes = LandingProbes {
@@ -1687,7 +2021,7 @@ fn pypi_unlisted_file_is_an_issue_naming_the_filename() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(issues.len(), 1);
     assert!(
         issues[0].contains("app-1.0.0-py3-none-win_amd64.whl")
@@ -1709,7 +2043,7 @@ fn pypi_indeterminate_probe_is_a_distinct_issue_not_unlisted() {
         )],
         ..Default::default()
     };
-    let ctx = ctx_with_report(report);
+    let ctx = failing_on_not_visible(ctx_with_report(report));
     let log = test_logger(&ctx);
     let pypi = |_: &str, _: &str| anyhow::bail!("502 Bad Gateway: index down");
     let probes = LandingProbes {
@@ -1718,7 +2052,7 @@ fn pypi_indeterminate_probe_is_a_distinct_issue_not_unlisted() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(issues.len(), 1);
     assert!(
         issues[0].contains("could not confirm app-1.0.0.tar.gz")
@@ -1747,7 +2081,7 @@ fn pypi_probe_retries_a_propagating_index() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
 }
 
@@ -1771,7 +2105,7 @@ fn pypi_probe_error_then_success_is_not_an_issue() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
 }
 
@@ -1797,7 +2131,13 @@ fn the_propagation_ladder_is_silent_at_default_and_speaks_under_verbose() {
         npm_registry: &npm,
         ..panicking_probes()
     };
-    run_landing_checks(&ctx, &test_logger(&ctx), &probes, &mut Vec::new());
+    run_landing_checks(
+        &ctx,
+        &test_logger(&ctx),
+        &probes,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
     assert_eq!(
         quiet.warn_count(),
         0,
@@ -1822,7 +2162,13 @@ fn the_propagation_ladder_is_silent_at_default_and_speaks_under_verbose() {
         npm_registry: &npm,
         ..panicking_probes()
     };
-    run_landing_checks(&verbose, &test_logger(&verbose), &probes, &mut Vec::new());
+    run_landing_checks(
+        &verbose,
+        &test_logger(&verbose),
+        &probes,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
     assert!(
         capture
             .warn_messages()
@@ -1855,7 +2201,7 @@ fn docker_probe_retries_until_the_registry_serves_the_tag() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues);
+    let probed = run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(probed, 1);
     assert_eq!(
@@ -1876,6 +2222,7 @@ fn docker_probe_retries_until_the_registry_serves_the_tag() {
 #[test]
 fn docker_probe_reports_the_absence_once_the_window_closes() {
     let (ctx, _capture) = ctx_with_pushed_images(&[("ghcr.io/owner/app:1.0.0", None, true)]);
+    let ctx = failing_on_not_visible(ctx);
     let log = test_logger(&ctx);
     let docker = |_: &str| Ok(None);
     let probes = LandingProbes {
@@ -1884,7 +2231,7 @@ fn docker_probe_reports_the_absence_once_the_window_closes() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(
         issues,
         vec![
@@ -1911,7 +2258,7 @@ fn docker_probe_reports_an_unreachable_registry_as_unverifiable() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(
         issues.is_empty(),
         "an unanswerable registry is not a gate: {issues:?}"
@@ -1948,7 +2295,13 @@ fn a_deselected_docker_publisher_is_not_probed() {
         }
         let log = test_logger(&ctx);
         let mut issues = Vec::new();
-        let probed = run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+        let probed = run_landing_checks(
+            &ctx,
+            &log,
+            &panicking_probes(),
+            &mut issues,
+            &mut Vec::new(),
+        );
         assert_eq!(probed, 0, "a deselected publisher is not probed");
         assert!(issues.is_empty(), "{issues:?}");
     }
@@ -1973,7 +2326,7 @@ fn a_tag_serving_a_different_digest_stops_after_one_re_ask() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(asks.get(), 2, "one ask, one re-ask, then the fixed answer");
     assert_eq!(
         issues,
@@ -2001,7 +2354,7 @@ fn the_docker_result_line_names_every_registry_it_probed() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
     let lines = statuses(&capture);
     assert!(
@@ -2031,7 +2384,7 @@ fn a_docker_probe_error_then_success_is_not_an_issue() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(capture.warn_count(), 0, "{:?}", capture.warn_messages());
 }
@@ -2050,7 +2403,7 @@ fn a_tag_serving_a_different_digest_is_reported_as_a_mismatch() {
         ..panicking_probes()
     };
     let mut issues = Vec::new();
-    run_landing_checks(&ctx, &log, &probes, &mut issues);
+    run_landing_checks(&ctx, &log, &probes, &mut issues, &mut Vec::new());
     assert_eq!(
         issues,
         vec![
@@ -2069,7 +2422,13 @@ fn an_image_that_was_never_pushed_is_not_probed() {
     let (ctx, _capture) = ctx_with_pushed_images(&[("ghcr.io/owner/app:1.0.0", None, false)]);
     let log = test_logger(&ctx);
     let mut issues = Vec::new();
-    let probed = run_landing_checks(&ctx, &log, &panicking_probes(), &mut issues);
+    let probed = run_landing_checks(
+        &ctx,
+        &log,
+        &panicking_probes(),
+        &mut issues,
+        &mut Vec::new(),
+    );
     assert_eq!(probed, 0);
     assert!(issues.is_empty(), "{issues:?}");
 }

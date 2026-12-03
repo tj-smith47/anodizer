@@ -76,6 +76,25 @@ pub struct VerifyReleaseConfig {
     /// whenever `retry.max_elapsed` leaves less than that; an absence is
     /// reported when the window closes.
     pub assert_landing: bool,
+    /// What the landing checks do with a published target they could not
+    /// confirm. It covers both a target that is not visible when the
+    /// propagation window closed and a target whose registry could not be
+    /// asked at all. `warn` (the default) prints one warning per target,
+    /// counts it in the run summary and lets the release pass, because a
+    /// registry can keep an accepted version unlisted for longer than the
+    /// window (npm has held one for about 25 minutes). `fail` reports it as
+    /// an issue that fails the run when the publisher is required; an
+    /// optional publisher's stays a warning. A docker tag served at a digest
+    /// other than the one pushed, and a required publisher that failed, fail
+    /// the run under either value.
+    ///
+    /// ```yaml
+    /// verify_release:
+    ///   enabled: true
+    ///   not_visible: fail   # default: warn
+    /// ```
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_visible: Option<NotVisibleConfig>,
     /// Per-package install smoke-test images. When unset, smoke-testing is
     /// off. When present, each package type that produced an artifact is
     /// installed in its (configured or default) container and `<bin>
@@ -95,6 +114,7 @@ impl Default for VerifyReleaseConfig {
             enabled: false,
             assert_assets: true,
             assert_landing: true,
+            not_visible: None,
             install_smoke: None,
             glibc_ceiling: None,
         }
@@ -118,6 +138,33 @@ impl VerifyReleaseConfig {
     /// whole gate is enabled AND `assert_landing` is set.
     pub fn landing_checks_enabled(&self) -> bool {
         self.enabled && self.assert_landing
+    }
+
+    /// Whether a published target the landing checks could not confirm fails
+    /// the run: only under `not_visible: fail`.
+    pub fn not_visible_fails(&self) -> bool {
+        self.not_visible == Some(NotVisibleConfig::Fail)
+    }
+}
+
+/// What the landing checks do with a published target they could not
+/// confirm. See [`VerifyReleaseConfig::not_visible`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum NotVisibleConfig {
+    /// Print a warning, count it in the run summary and let the release pass.
+    #[default]
+    Warn,
+    /// Report an issue that fails the run when the publisher is required.
+    Fail,
+}
+
+impl std::fmt::Display for NotVisibleConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotVisibleConfig::Warn => f.write_str("warn"),
+            NotVisibleConfig::Fail => f.write_str("fail"),
+        }
     }
 }
 
@@ -198,6 +245,24 @@ mod tests {
         let c: VerifyReleaseConfig = serde_yaml_ng::from_str(yaml).unwrap();
         assert!(!c.landing_checks_enabled(), "landing checks opted out");
         assert!(c.assert_assets_enabled(), "asset check unaffected");
+    }
+
+    #[test]
+    fn not_visible_defaults_to_warn_and_fail_is_opt_in() {
+        let c: VerifyReleaseConfig = serde_yaml_ng::from_str("enabled: true\n").unwrap();
+        assert_eq!(c.not_visible, None);
+        assert!(!c.not_visible_fails(), "the default lets the release pass");
+        let c: VerifyReleaseConfig =
+            serde_yaml_ng::from_str("enabled: true\nnot_visible: warn\n").unwrap();
+        assert!(!c.not_visible_fails());
+        let c: VerifyReleaseConfig =
+            serde_yaml_ng::from_str("enabled: true\nnot_visible: fail\n").unwrap();
+        assert!(c.not_visible_fails());
+        assert_eq!(NotVisibleConfig::Fail.to_string(), "fail");
+        assert_eq!(NotVisibleConfig::default().to_string(), "warn");
+        let bad: Result<VerifyReleaseConfig, _> =
+            serde_yaml_ng::from_str("enabled: true\nnot_visible: ignore\n");
+        assert!(bad.is_err(), "only warn and fail are accepted");
     }
 
     #[test]

@@ -12026,6 +12026,21 @@
       },
       "additionalProperties": false
     },
+    "NotVisibleConfig": {
+      "description": "What the landing checks do with a published target they could not confirm. See [`VerifyReleaseConfig::not_visible`].",
+      "oneOf": [
+        {
+          "description": "Print a warning, count it in the run summary and let the release pass.",
+          "type": "string",
+          "const": "warn"
+        },
+        {
+          "description": "Report an issue that fails the run when the publisher is required.",
+          "type": "string",
+          "const": "fail"
+        }
+      ]
+    },
     "NotarizeConfig": {
       "description": "Top-level notarization configuration supporting both cross-platform (`rcodesign`) and native macOS (`codesign` + `xcrun notarytool`) modes.",
       "type": "object",
@@ -17167,6 +17182,17 @@
           "anyOf": [
             {
               "$ref": "#/definitions/InstallSmokeConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "not_visible": {
+          "description": "What the landing checks do with a published target they could not confirm. It covers both a target that is not visible when the propagation window closed and a target whose registry could not be asked at all. `warn` (the default) prints one warning per target, counts it in the run summary and lets the release pass, because a registry can keep an accepted version unlisted for longer than the window (npm has held one for about 25 minutes). `fail` reports it as an issue that fails the run when the publisher is required; an optional publisher's stays a warning. A docker tag served at a digest other than the one pushed, and a required publisher that failed, fail the run under either value.\n\n```yaml\nverify_release:\n  enabled: true\n  not_visible: fail   # default: warn\n```",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NotVisibleConfig"
             },
             {
               "type": "null"

@@ -55,6 +55,7 @@ fn install_verify_gate_delegates_to_the_real_asset_gate() {
         assert_assets: true,
         glibc_ceiling: None,
         install_smoke: None,
+        not_visible: None,
     };
 
     assert!(

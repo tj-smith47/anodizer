@@ -1688,6 +1688,7 @@ before_publish:
                 // the pipeline-end summary records it.
                 ctx.verify_release = Some(anodizer_core::VerifyReleaseSummary {
                     issues: vec!["install smoke-test failed for crate 'myapp'".to_string()],
+                    warnings: Vec::new(),
                 });
                 anyhow::bail!("post-publish verification found issues")
             }

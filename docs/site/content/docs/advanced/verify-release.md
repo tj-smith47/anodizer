@@ -47,6 +47,7 @@ verify_release:
   enabled: true            # default false — the whole gate is opt-in
   assert_assets: true      # default true — diff produced vs. uploaded assets + size/digest
   assert_landing: true     # default true — probe cargo/npm/pypi/blob/snapcraft/docker landings
+  not_visible: warn        # default warn — a landing that could not be confirmed warns; `fail` fails the run
   install_smoke:           # absent => smoke-test off
     deb: { image: "debian:12" }      # default debian:stable-slim
     rpm: { image: "fedora:40" }      # default fedora:latest
@@ -209,7 +210,7 @@ needed a propagation wait, and how many could not be reached at all:
 
 A registry that has accepted a publish does not always serve it on the next
 request. Every probe above therefore keeps asking — backing off from 5 seconds
-to a 30-second cap — before it reports an absence. npm has been observed to
+to a 30-second cap — before it reports the target as not visible. npm has been observed to
 take ten minutes to serve a package after `npm publish` returned.
 
 The window belongs to the **whole sweep**: it opens once,
@@ -241,8 +242,10 @@ even when the manifest it rehydrated carries the markers of the leg that did
 push.
 
 Having no publish report, docker has no `required:` flag either, so its
-findings are routed by what they prove. An absent tag and a digest mismatch are
-definitive and fail the gate. A registry that could not be consulted is a
+findings are routed by what they prove. A tag served at a digest other than the
+one pushed is definitive and fails the gate. A tag the registry does not serve
+when the window closes follows [`not_visible`](#a-landing-that-could-not-be-confirmed),
+like every other publisher's. A registry that could not be consulted is a
 recorded warning that never fails the release: the probe reads only the plain
 `auths` entries in `config.json` and never runs a `credsStore` / `credHelpers`
 helper binary, so a repository whose credential lives in a helper answers 401 to
@@ -269,21 +272,65 @@ crates:
         skip_push: false      # `true` builds the list locally and is not probed
 ```
 
-A publisher that was skipped, deselected, or failed is not probed — it published
-nothing this run. A probe that **cannot run** (index unreachable, store build
-failure) is reported as an issue once the window closes; it does not pass silently:
-an unverifiable landing is a finding.
+A publisher that was skipped or deselected is not probed: it published nothing
+this run.
+
+### A landing that could not be confirmed
+
+A probe can end without confirming its target in two ways: the target is still
+not visible when the window closes, or the registry could not be asked at all
+(index unreachable, store build failure). The publisher itself succeeded, and a
+registry can keep an accepted version unlisted for longer than the window. npm
+has held one package of a release about 25 minutes while the others took one to
+four.
+
+By default each such target is a warning. The run prints one line per target,
+counts it on the stage's closing line, and passes:
+
+```
+     Warning not failing the release (verify_release.not_visible: warn) — npm: myapp@1.0.0 reported published but is not visible on registry.npmjs.org (npm may still be staging it; a re-run converges once `npm view myapp@1.0.0` shows it)
+     • post-publish checks passed (1 landing warning)
+```
+
+The run summary's `verify-release` row reads `passed (1 landing warning)` and
+lists each warning under it, and `summary.json` carries them in
+`verify_release.warnings`. A release with nothing to report still prints
+`all post-publish checks passed` and no warning.
+
+Set `not_visible: fail` to fail the run on these findings:
+
+```yaml
+verify_release:
+  enabled: true
+  assert_landing: true
+  not_visible: fail     # default: warn
+```
+
+| `not_visible` | Required publisher, landing not confirmed | Optional publisher (`required: false`), landing not confirmed |
+|---|---|---|
+| `warn` (default) | warning, the run passes | warning, the run passes |
+| `fail` | issue, the run fails | warning, the run passes |
+
+Under `fail` the issues are listed in the error that ends the run:
 
 ```
 - cargo: myapp@1.0.0 reported published but is not visible on the crates.io index
 - pypi: myapp-1.0.0-py3-none-win_amd64.whl reported uploaded but is not listed on pypi.org
 - blob: s3://my-bucket/v1.0.0/myapp.tar.gz reported uploaded but is missing from the bucket
 - snapcraft: myapp 1.0.0 was HELD for Snap Store manual review and is not live in the store — consumers get nothing until review approves (https://dashboard.snapcraft.io/snaps/myapp/)
-- docker: ghcr.io/owner/myapp:1.0.0 reported pushed but is not in ghcr.io
+- docker: ghcr.io/owner/myapp:1.0.0 reported pushed but is not visible on ghcr.io
+```
+
+Two findings fail the run under either value. A required publisher that
+**failed** this run shipped nothing, so it is an issue with no probe (an
+optional publisher's failure is a warning). A docker tag served at a digest
+other than the one pushed names content this release did not build:
+
+```
 - docker: ghcr.io/owner/myapp:latest was pushed as sha256:9f2c… but ghcr.io serves sha256:04ab…
 ```
 
-A docker landing the probe could not confirm is recorded as a warning instead:
+A docker registry the probe could not ask is a warning under either value:
 
 ```
 ! unverifiable docker landing not gating the release — docker: could not confirm ghcr.io/owner/myapp:1.0.0 on ghcr.io: registry returned 401 Unauthorized

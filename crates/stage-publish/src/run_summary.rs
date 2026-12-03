@@ -134,7 +134,10 @@ pub struct RetryScopeStat {
 /// `passed` is the headline boolean (`issue_count == 0`); `issues` carries the
 /// human-readable defect strings so the summary reader sees the same detail the
 /// gate logged before it bailed. Each issue string already names the offending
-/// `crate '<name>'`, so attribution survives the workspace fan-out.
+/// `crate '<name>'`, so attribution survives the workspace fan-out. `warnings`
+/// carries the landings the gate could not confirm and did not fail on, so a
+/// reader that needs every published target confirmed checks that it is empty
+/// as well as `passed`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyReleaseRecord {
@@ -145,6 +148,11 @@ pub struct VerifyReleaseRecord {
     /// One message per detected defect; empty on a clean pass.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<String>,
+    /// One message per landing the gate could not confirm (not visible when
+    /// the propagation window closed, or a registry that could not be asked)
+    /// and did not fail on; empty on a clean pass.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -292,6 +300,7 @@ impl RunSummary {
             passed: v.issues.is_empty(),
             issue_count: v.issues.len() as u32,
             issues: v.issues.clone(),
+            warnings: v.warnings.clone(),
         });
 
         Self {
@@ -840,19 +849,29 @@ pub fn status_table_rows(
     // NOT mean a publish failed. The explicit "the release IS published"
     // wording stops an operator misreading the row as a publish failure.
     if let Some(vr) = summary.verify_release.as_ref() {
-        let value = if vr.passed {
-            "passed".to_string()
-        } else {
-            format!(
-                "FAILED ({}) — the release IS published; investigate",
-                count_noun(vr.issue_count as usize, "issue", "issues")
-            )
+        let landing_warnings = count_noun(vr.warnings.len(), "landing warning", "landing warnings");
+        let value = match (vr.passed, vr.warnings.is_empty()) {
+            (true, true) => "passed".to_string(),
+            (true, false) => format!("passed ({landing_warnings})"),
+            (false, clean) => format!(
+                "FAILED ({}{}) — the release IS published; investigate",
+                count_noun(vr.issue_count as usize, "issue", "issues"),
+                if clean {
+                    String::new()
+                } else {
+                    format!(", {landing_warnings}")
+                }
+            ),
         };
         rows.push(("verify-release".to_string(), value));
-        // Fold each defect into its own sub-row so the operator sees the
-        // specifics inline rather than having to open summary.json.
+        // Fold each defect and each warning into its own sub-row so the
+        // operator sees the specifics inline rather than having to open
+        // summary.json.
         for issue in &vr.issues {
             rows.push((String::new(), format!("- {issue}")));
+        }
+        for warning in &vr.warnings {
+            rows.push((String::new(), format!("- warning: {warning}")));
         }
     }
     // Only report the retry-backoff row when the run actually backed off:
@@ -1052,6 +1071,7 @@ mod tests {
                 "install smoke-test failed for crate 'app' (app.deb)".to_string(),
                 "produced artifact missing for crate 'app': app.rpm".to_string(),
             ],
+            warnings: vec!["npm: app@1.0.0 reported published but is not visible".to_string()],
         });
         let text = serde_json::to_string(&s).expect("serialize");
         let back: RunSummary = serde_json::from_str(&text).expect("deserialize");
@@ -1099,6 +1119,7 @@ mod tests {
             passed: false,
             issue_count: 1,
             issues: vec!["install smoke-test failed for crate 'app'".to_string()],
+            warnings: vec![],
         });
         let rows = status_table_rows(&s, PublishDisposition::Ran);
         let verdict = rows
@@ -1125,6 +1146,7 @@ mod tests {
             passed: true,
             issue_count: 0,
             issues: vec![],
+            warnings: vec![],
         });
         let rows = status_table_rows(&s, PublishDisposition::Ran);
         let verdict = rows
@@ -1132,6 +1154,72 @@ mod tests {
             .find(|(k, _)| k == "verify-release")
             .expect("a verify-release row must be present");
         assert_eq!(verdict.1, "passed");
+    }
+
+    #[test]
+    fn status_table_counts_and_lists_the_landing_warnings_of_a_passing_run() {
+        let npm = "npm: app@1.0.0 reported published but is not visible on registry.npmjs.org";
+        let cargo = "cargo: could not probe the crates.io index for app@1.0.0: 503";
+        for (warnings, headline) in [
+            (vec![npm], "passed (1 landing warning)"),
+            (vec![npm, cargo], "passed (2 landing warnings)"),
+        ] {
+            let mut s = populated_summary();
+            s.verify_release = Some(VerifyReleaseRecord {
+                passed: true,
+                issue_count: 0,
+                issues: vec![],
+                warnings: warnings.iter().map(|w| w.to_string()).collect(),
+            });
+            let rows = status_table_rows(&s, PublishDisposition::Ran);
+            let at = rows
+                .iter()
+                .position(|(k, _)| k == "verify-release")
+                .expect("a verify-release row must be present");
+            assert_eq!(rows[at].1, headline);
+            let listed: Vec<&str> = rows[at + 1..at + 1 + warnings.len()]
+                .iter()
+                .map(|(_, v)| v.as_str())
+                .collect();
+            let expected: Vec<String> =
+                warnings.iter().map(|w| format!("- warning: {w}")).collect();
+            assert_eq!(listed, expected);
+        }
+        let page =
+            anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/verify-release.md");
+        assert_eq!(
+            page.matches("`passed (1 landing warning)`").count(),
+            1,
+            "the verify-release page quotes the row of a pass with one landing warning"
+        );
+    }
+
+    #[test]
+    fn status_table_names_the_landing_warnings_of_a_failed_run_beside_its_issues() {
+        let mut s = populated_summary();
+        s.verify_release = Some(VerifyReleaseRecord {
+            passed: false,
+            issue_count: 1,
+            issues: vec!["cargo: publish attempt failed this run — registry 500".to_string()],
+            warnings: vec!["npm: app@1.0.0 reported published but is not visible".to_string()],
+        });
+        let rows = status_table_rows(&s, PublishDisposition::Ran);
+        let at = rows
+            .iter()
+            .position(|(k, _)| k == "verify-release")
+            .expect("a verify-release row must be present");
+        assert_eq!(
+            rows[at].1,
+            "FAILED (1 issue, 1 landing warning) — the release IS published; investigate"
+        );
+        assert_eq!(
+            rows[at + 1].1,
+            "- cargo: publish attempt failed this run — registry 500"
+        );
+        assert_eq!(
+            rows[at + 2].1,
+            "- warning: npm: app@1.0.0 reported published but is not visible"
+        );
     }
 
     #[test]

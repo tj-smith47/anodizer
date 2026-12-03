@@ -775,6 +775,7 @@ fn asset_ctx(addr: SocketAddr, crates: Vec<CrateConfig>) -> Context {
         assert_assets: true,
         glibc_ceiling: None,
         install_smoke: None,
+        not_visible: None,
     };
     ctx
 }
@@ -1267,6 +1268,7 @@ fn libc_ctx(ceiling: &str) -> Context {
         assert_assets: false,
         glibc_ceiling: Some(ceiling.to_string()),
         install_smoke: None,
+        not_visible: None,
     };
     ctx
 }
@@ -1454,6 +1456,7 @@ fn libc_check_off_does_not_inspect_debs() {
         assert_assets: false,
         glibc_ceiling: None,
         install_smoke: None,
+        not_visible: None,
     };
     register_package(&mut ctx, tmp.path(), "app_amd64.deb", &deb);
 
@@ -2117,6 +2120,7 @@ fn live_v080_real_release_fails_missing_signature_assets() {
         assert_assets: true,
         glibc_ceiling: None,
         install_smoke: None,
+        not_visible: None,
     };
     ctx.config.signs = vec![checksum_gpg_sign()];
     ctx.config.sboms = real_sboms_config();
@@ -2949,10 +2953,11 @@ fn stage_retries() -> u32 {
 }
 
 #[test]
-fn npm_landing_missing_version_bails_naming_the_package() {
+fn npm_landing_missing_version_bails_naming_the_package_under_not_visible_fail() {
     let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(Vec::new());
     let mut ctx = landing_ctx();
+    ctx.config.verify_release.not_visible = Some(anodizer_core::config::NotVisibleConfig::Fail);
     ctx.set_publish_report(npm_report(&format!("http://{addr}")));
     let err = VerifyReleaseStage
         .run(&mut ctx)
@@ -2963,6 +2968,65 @@ fn npm_landing_missing_version_bails_naming_the_package() {
         "{msg}"
     );
     assert!(msg.contains(PUBLISHED_NOTE), "{msg}");
+    let verdict = ctx.verify_release.as_ref().expect("the gate ran");
+    assert_eq!(verdict.issues.len(), 1);
+    assert!(verdict.warnings.is_empty());
+}
+
+#[test]
+fn npm_landing_missing_version_passes_with_a_counted_warning_by_default() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
+    let (addr, _log) = spawn_scripted_responder(Vec::new());
+    let mut ctx = landing_ctx();
+    let capture = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    ctx.set_publish_report(npm_report(&format!("http://{addr}")));
+    VerifyReleaseStage
+        .run(&mut ctx)
+        .expect("a version the registry does not show yet does not fail the release");
+
+    let finding = format!(
+        "npm: app@1.0.0 reported published but is not visible on {addr} (npm may still be \
+         staging it; a re-run converges once `npm view app@1.0.0` shows it)"
+    );
+    assert_eq!(
+        capture.warn_messages(),
+        vec![format!(
+            "not failing the release (verify_release.not_visible: warn) — {finding}"
+        )]
+    );
+    let statuses: Vec<String> = capture
+        .all_messages()
+        .into_iter()
+        .filter(|(level, _)| *level == anodizer_core::log::LogLevel::Status)
+        .map(|(_, message)| message)
+        .collect();
+    assert_eq!(
+        statuses.last().map(String::as_str),
+        Some("post-publish checks passed (1 landing warning)")
+    );
+    assert!(
+        !statuses
+            .iter()
+            .any(|s| s == "all post-publish checks passed"),
+        "a pass with a landing warning is not a clean pass: {statuses:?}"
+    );
+    let verdict = ctx.verify_release.as_ref().expect("the gate ran");
+    assert!(verdict.issues.is_empty());
+    assert_eq!(verdict.warnings, vec![finding]);
+}
+
+#[test]
+fn the_passing_line_counts_the_landing_warnings() {
+    assert_eq!(passed_line(0), "all post-publish checks passed");
+    assert_eq!(
+        passed_line(1),
+        "post-publish checks passed (1 landing warning)"
+    );
+    assert_eq!(
+        passed_line(3),
+        "post-publish checks passed (3 landing warnings)"
+    );
 }
 
 // run_asset_gate — the pre-submitter gate installed into `ctx.verify_gate`
@@ -4416,12 +4480,14 @@ fn the_findings_quoted_in_the_verify_release_docs_are_what_the_gate_produces() {
     let bail = format!("{err:#}");
     let first_line = bail.lines().next().expect("the bail has a first line");
 
+    // The page's second Warning line is the landing warning, held by
+    // `the_landing_warning_quoted_in_the_verify_release_docs_is_what_the_check_prints`.
+    assert_eq!(warnings.len(), 2, "the warnings the page quotes");
     assert_eq!(
-        warnings,
+        warnings[..1],
         capture.warn_messages(),
-        "the page's Warning lines"
+        "the page's asset Warning line"
     );
-    assert_eq!(warnings.len(), 1, "the warnings the page quotes");
     assert_eq!(errors.len(), 2, "the errors the page quotes");
     for line in &errors {
         assert_eq!(line, first_line);

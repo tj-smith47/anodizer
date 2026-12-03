@@ -28,33 +28,38 @@
 //!   artifacts themselves (`ArtifactRegistry::pushed_images`), which is what
 //!   also carries them through a `--publish-only` rehydration. Having no
 //!   report row, it has no `required` flag either, so its findings are
-//!   routed by what they prove: an absence and a digest mismatch are
-//!   definitive and fail the gate, while a registry that could not be
-//!   consulted is a recorded warning — the probe reads only the plain
-//!   credentials docker stored, so a repository behind a credential helper
-//!   answers 401 to a push that succeeded.
+//!   routed by what they prove: a digest mismatch is definitive and fails
+//!   the gate, an absence follows `verify_release.not_visible`, and a
+//!   registry that could not be consulted is always a recorded warning — the
+//!   probe reads only the plain credentials docker stored, so a repository
+//!   behind a credential helper answers 401 to a push that succeeded.
 //!
 //! Only publishers whose recorded outcome is `Succeeded` are PROBED: a
 //! skipped / deselected / rolled-back publisher published nothing this run, so
 //! there is nothing to verify (and probing it would report defects the
-//! publish never claimed to avoid). A probe that cannot run — network
-//! failure, store build failure — is itself reported as an issue: this
-//! stage's whole job is verification, and an unverifiable landing is a
-//! finding, not a pass.
+//! publish never claimed to avoid).
+//!
+//! A probe that ends without confirming its target — the target is not
+//! visible when the propagation window closes, or the registry could not be
+//! asked — is by default a recorded WARNING: one `warn` line per target, a
+//! count on the stage's result line and in the run summary, and a passing
+//! run. The publisher succeeded, and a registry can keep an accepted version
+//! unlisted for longer than the window (npm held one about 25 minutes while
+//! its siblings took one to four), so failing here would fail releases whose
+//! every artifact is published. `verify_release.not_visible: fail` turns the
+//! same finding into a gate-failing issue for a REQUIRED publisher; an
+//! advisory (`required: false`) publisher's stays a warning.
 //!
 //! A publisher that was ATTEMPTED and reported `Failed` is a different case:
 //! the run tried to ship it and did not. That is a landing defect on its own
-//! merits — recorded without a network probe. How a landing finding (a failed
-//! publish attempt, or a probe that could not confirm the upload succeeded) is
-//! reported follows the publisher's `required` flag: a REQUIRED publisher's
-//! landing finding is a gate-failing issue; an advisory (`required: false`)
-//! publisher's is a loud, recorded WARNING that never fails the release.
-//! Non-silent — the failure still shows in this log line and in the publish
-//! report's own `Failed` row that the run summary renders — while honouring
-//! the operator's explicit tolerance. This stops an optional publisher from
-//! stranding the required ones: in the release workflow a failed
-//! verify-release skips the downstream OIDC leg, so a fatal optional landing
-//! finding would block crates.io / npm / PyPI.
+//! merits — recorded without a network probe, and routed by the publisher's
+//! `required` flag whatever `not_visible` says: a REQUIRED publisher's failure
+//! is a gate-failing issue; an advisory publisher's is a recorded warning that
+//! never fails the release. The failure still shows in this log line and in
+//! the publish report's own `Failed` row that the run summary renders. This
+//! stops an optional publisher from stranding the required ones: in the
+//! release workflow a failed verify-release skips the downstream OIDC leg, so
+//! a fatal optional landing finding would block crates.io / npm / PyPI.
 //!
 //! This `required`-routing governs PUBLISHER landing findings only. The
 //! artifact-quality / integrity gates the operator opts into elsewhere in
@@ -335,19 +340,37 @@ pub struct LandingProbes<'a> {
     pub docker_manifest: &'a DockerManifestProbe<'a>,
 }
 
+/// What a warning line says before the finding when a required publisher's
+/// landing could not be confirmed and `verify_release.not_visible` is `warn`.
+pub(crate) const NOT_VISIBLE_WARNS: &str =
+    "not failing the release (verify_release.not_visible: warn)";
+
+/// What a warning line says before an optional publisher's landing finding.
+const OPTIONAL_WARNS: &str = "optional publisher not gating the release (required: false)";
+
+/// Print one landing warning (`<why> — <finding>`) and record the finding for
+/// the stage's result line and the run summary.
+fn warn_landing(log: &StageLogger, warnings: &mut Vec<String>, why: &str, finding: String) {
+    log.warn(&format!("{why} — {finding}"));
+    warnings.push(finding);
+}
+
 /// Run every applicable landing check against the run's publish report.
 ///
-/// Returns the number of publishers actually probed, so the caller can tell
-/// "everything verified" apart from "nothing was in scope to verify" when
-/// deciding whether to stamp a verdict.
+/// A finding that fails the gate goes to `issues`; one that does not goes to
+/// `warnings`, already printed. Returns the number of publishers actually
+/// probed, so the caller can tell "everything verified" apart from "nothing
+/// was in scope to verify" when deciding whether to stamp a verdict.
 pub(crate) fn run_landing_checks(
     ctx: &Context,
     log: &StageLogger,
     probes: &LandingProbes<'_>,
     issues: &mut Vec<String>,
+    warnings: &mut Vec<String>,
 ) -> usize {
+    let not_visible_fails = ctx.config.verify_release.not_visible_fails();
     let mut probed_publishers = 0usize;
-    if check_docker_landing(ctx, log, probes, issues) {
+    if check_docker_landing(ctx, log, probes, issues, warnings) {
         probed_publishers += 1;
     }
     let Some(report) = ctx.publish_report() else {
@@ -355,15 +378,8 @@ pub(crate) fn run_landing_checks(
         return probed_publishers;
     };
     for result in &report.results {
-        // A publisher's landing findings are routed by its `required` flag: a
-        // required publisher's finding fails the gate; an advisory
-        // (`required: false`) publisher's is a loud, recorded warning that
-        // never fails the release — so an optional publisher can neither
-        // silently pass nor, by failing, block the required ones (a fatal
-        // verify-release skips the downstream OIDC leg, stranding crates.io /
-        // npm / PyPI). Operator-enabled artifact-quality gates elsewhere in
-        // this stage stay fatal regardless; see the module doc.
         let mut findings: Vec<String> = Vec::new();
+        let failed = matches!(result.outcome, PublisherOutcome::Failed(_));
         let probed = if let PublisherOutcome::Succeeded = result.outcome {
             match result.name.as_str() {
                 "cargo" => check_cargo_landing(result, log, probes, &mut findings),
@@ -394,13 +410,19 @@ pub(crate) fn run_landing_checks(
             ));
             false
         };
-        if result.required {
-            issues.extend(findings);
-        } else {
-            for finding in findings {
-                log.warn(&format!(
-                    "optional publisher not gating the release (required: false) — {finding}"
-                ));
+        // A failed publish shipped nothing, so a required publisher's failure
+        // always fails the gate. A publisher that succeeded and whose landing
+        // could not be confirmed has most likely shipped and is still being
+        // listed, so it fails the gate only when the config asks for that. An
+        // optional publisher's finding never fails it: a failed verify-release
+        // skips the downstream OIDC leg, stranding crates.io / npm / PyPI.
+        for finding in findings {
+            if !result.required {
+                warn_landing(log, warnings, OPTIONAL_WARNS, finding);
+            } else if failed || not_visible_fails {
+                issues.push(finding);
+            } else {
+                warn_landing(log, warnings, NOT_VISIBLE_WARNS, finding);
             }
         }
         if probed {
@@ -440,7 +462,7 @@ fn check_cargo_landing(
     result: &PublisherResult,
     log: &StageLogger,
     probes: &LandingProbes<'_>,
-    issues: &mut Vec<String>,
+    findings: &mut Vec<String>,
 ) -> bool {
     let targets = cargo_targets(result);
     if targets.is_empty() {
@@ -473,12 +495,12 @@ fn check_cargo_landing(
         waited += usize::from(outcome.waited);
         match outcome.landed {
             Landed::Yes => visible.push(format!("{}@{}", t.name, t.version)),
-            Landed::No => issues.push(format!(
+            Landed::No => findings.push(format!(
                 "cargo: {}@{} reported published but is not visible on the \
                  crates.io index",
                 t.name, t.version
             )),
-            Landed::Unknown(e) => issues.push(format!(
+            Landed::Unknown(e) => findings.push(format!(
                 "cargo: could not probe the crates.io index for {}@{}: {e:#}",
                 t.name, t.version
             )),
@@ -517,7 +539,7 @@ fn check_npm_landing(
     result: &PublisherResult,
     log: &StageLogger,
     probes: &LandingProbes<'_>,
-    issues: &mut Vec<String>,
+    findings: &mut Vec<String>,
 ) -> bool {
     let targets = npm_targets(result);
     if targets.is_empty() {
@@ -533,7 +555,7 @@ fn check_npm_landing(
         let registry = match t.registry_url(ctx.template_vars()) {
             Ok(registry) => registry,
             Err(e) => {
-                issues.push(format!(
+                findings.push(format!(
                     "npm: could not confirm {}@{} on {host}: {e:#}",
                     t.package, t.version
                 ));
@@ -549,16 +571,15 @@ fn check_npm_landing(
             // npm holds an accepted version in a staged state while it scans
             // it, for minutes and sometimes hours; `npm view` answers 404 the
             // whole time, so the operator is told what to look for.
-            Landed::No => issues.push(format!(
+            Landed::No => findings.push(format!(
                 "npm: {}@{} reported published but is not visible on {} (npm may still be \
                  staging it; a re-run converges once `npm view {}@{}` shows it)",
                 t.package, t.version, host, t.package, t.version
             )),
             // Indeterminate: the registry could not be consulted. An npm
-            // version is immutable once published, so a transient outage must
-            // fail closed as "unverifiable", never as "not visible" — the
-            // latter would fail an already published one-way-door release.
-            Landed::Unknown(e) => issues.push(format!(
+            // version is immutable once published, so a transient outage reads
+            // as "could not confirm", never as "not visible".
+            Landed::Unknown(e) => findings.push(format!(
                 "npm: could not confirm {}@{} on {host}: {e:#}",
                 t.package, t.version
             )),
@@ -612,7 +633,7 @@ fn check_pypi_landing(
     result: &PublisherResult,
     log: &StageLogger,
     probes: &LandingProbes<'_>,
-    issues: &mut Vec<String>,
+    findings: &mut Vec<String>,
 ) -> bool {
     let targets = pypi_targets(result);
     if targets.is_empty() {
@@ -627,7 +648,7 @@ fn check_pypi_landing(
         let repository = match t.repository_url(ctx.template_vars()) {
             Ok(repository) => repository,
             Err(e) => {
-                issues.push(format!(
+                findings.push(format!(
                     "pypi: could not confirm {} on {index}: {e:#}",
                     t.filename
                 ));
@@ -640,7 +661,7 @@ fn check_pypi_landing(
         waited += usize::from(outcome.waited);
         match outcome.landed {
             Landed::Yes => visible += 1,
-            Landed::No => issues.push(format!(
+            Landed::No => findings.push(format!(
                 "pypi: {} reported uploaded but is not listed on {index}",
                 t.filename
             )),
@@ -648,7 +669,7 @@ fn check_pypi_landing(
             // re-uploaded, so an index that could not be consulted must read
             // as unverifiable rather than as an absence: the latter would fail
             // a release whose files are live and cannot be re-published.
-            Landed::Unknown(e) => issues.push(format!(
+            Landed::Unknown(e) => findings.push(format!(
                 "pypi: could not confirm {} on {index}: {e:#}",
                 t.filename
             )),
@@ -700,7 +721,7 @@ fn check_blob_landing(
     result: &PublisherResult,
     log: &StageLogger,
     probes: &LandingProbes<'_>,
-    issues: &mut Vec<String>,
+    findings: &mut Vec<String>,
 ) -> bool {
     let targets = blob_targets(result);
     if targets.is_empty() {
@@ -723,10 +744,10 @@ fn check_blob_landing(
                 // not-a-credential: provider://bucket/key or a public download URL
                 log.verbose(&format!("{url} present"));
             }
-            Landed::No => issues.push(format!(
+            Landed::No => findings.push(format!(
                 "blob: {url} reported uploaded but is missing from the bucket"
             )),
-            Landed::Unknown(e) => issues.push(format!("blob: could not verify {url}: {e:#}")),
+            Landed::Unknown(e) => findings.push(format!("blob: could not verify {url}: {e:#}")),
         }
     }
     if present == targets.len() {
@@ -774,15 +795,15 @@ fn snapcraft_targets(result: &PublisherResult) -> &[SnapcraftTargetSnapshot] {
 ///
 /// A `snapcraft upload` OK proves acceptance, not delivery: a manual-review
 /// hold parks the revision outside every channel until a human approves it,
-/// and a decline arrives only by email — so an absent version is reported as
-/// an issue either way, with the hold context in the wording when the run
-/// recorded one. A held snap that review has since approved probes visible
+/// and a decline arrives only by email — so an absent version is reported
+/// either way, with the hold context in the wording when the run recorded
+/// one. A held snap that review has since approved probes visible
 /// and passes cleanly.
 fn check_snapcraft_landing(
     result: &PublisherResult,
     log: &StageLogger,
     probes: &LandingProbes<'_>,
-    issues: &mut Vec<String>,
+    findings: &mut Vec<String>,
 ) -> bool {
     let targets = snapcraft_targets(result);
     if targets.is_empty() {
@@ -828,20 +849,20 @@ fn check_snapcraft_landing(
         waited += usize::from(outcome.waited);
         match outcome.landed {
             Landed::Yes => visible.push(coords),
-            Landed::No if t.held_for_review => issues.push(format!(
+            Landed::No if t.held_for_review => findings.push(format!(
                 "snapcraft: {coords} was HELD for Snap Store manual review and is not live in \
                  the store — consumers get nothing until review approves \
                  (https://dashboard.snapcraft.io/snaps/{}/)",
                 t.package_name
             )),
-            Landed::No => issues.push(format!(
+            Landed::No => findings.push(format!(
                 "snapcraft: {coords} reported uploaded but is not in the store's channel map{}",
                 t.channel
                     .as_deref()
                     .map(|c| format!(" for channel '{c}'"))
                     .unwrap_or_default()
             )),
-            Landed::Unknown(e) => issues.push(format!(
+            Landed::Unknown(e) => findings.push(format!(
                 "snapcraft: could not probe the Snap Store for {coords}: {e:#}"
             )),
         }

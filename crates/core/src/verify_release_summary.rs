@@ -15,11 +15,16 @@
 /// [`Context`](crate::context::Context) slot: the stage stamps `Some` whenever
 /// it executed its checks, and leaves the slot `None` on the disabled /
 /// skipped / dry-run / snapshot early-returns, where no published release
-/// exists to verify. `issues` is empty on a clean pass and carries one
+/// exists to verify. `issues` is empty on a pass and carries one
 /// human-readable string per defect otherwise; each string already names the
 /// offending `crate '<name>'` so attribution survives the workspace fan-out.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `warnings` carries the landing findings that did not fail the gate, so a
+/// pass with any of them is told apart from a clean one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VerifyReleaseSummary {
-    /// One message per detected defect; empty on a clean pass.
+    /// One message per detected defect; empty on a pass.
     pub issues: Vec<String>,
+    /// One message per landing the gate could not confirm and did not fail
+    /// on; empty on a clean pass.
+    pub warnings: Vec<String>,
 }

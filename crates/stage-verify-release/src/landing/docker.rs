@@ -4,7 +4,9 @@
 use anodizer_core::context::Context;
 use anodizer_core::log::StageLogger;
 
-use super::{Landed, LandingProbes, probe_with_propagation, result_tail};
+use super::{
+    Landed, LandingProbes, NOT_VISIBLE_WARNS, probe_with_propagation, result_tail, warn_landing,
+};
 
 /// How many asks a digest mismatch gets before the ladder ends. One re-ask
 /// covers a registry still catching up on an overwrite; the shared
@@ -23,12 +25,16 @@ const MISMATCH_ASKS: usize = 2;
 /// A reference whose push recorded a digest is held to it: a registry serving
 /// the tag at DIFFERENT content means the tag this release named now resolves
 /// to an image the release did not build, which a plain presence question
-/// would pass.
+/// would pass. That mismatch always goes to `issues`. A tag the registry does
+/// not serve goes to `issues` under `verify_release.not_visible: fail` and to
+/// `warnings` otherwise, and a registry that could not be asked always goes
+/// to `warnings`.
 pub(super) fn check_docker_landing(
     ctx: &Context,
     log: &StageLogger,
     probes: &LandingProbes<'_>,
     issues: &mut Vec<String>,
+    warnings: &mut Vec<String>,
 ) -> bool {
     // Every other axis is gated by its own publisher's selection. Docker's
     // targets come from artifacts that carry their pushed marker across a
@@ -106,29 +112,38 @@ pub(super) fn check_docker_landing(
                 want.unwrap_or_default(),
                 got.as_deref().unwrap_or_default()
             )),
-            Landed::No => issues.push(format!(
-                "docker: {} reported pushed but is not visible on {registry}",
-                image.reference
-            )),
+            Landed::No => {
+                let finding = format!(
+                    "docker: {} reported pushed but is not visible on {registry}",
+                    image.reference
+                );
+                if ctx.config.verify_release.not_visible_fails() {
+                    issues.push(finding);
+                } else {
+                    warn_landing(log, warnings, NOT_VISIBLE_WARNS, finding);
+                }
+            }
             // A registry that could not be consulted is not an absence: the
             // probe reads only the plain credentials docker stored, so a
             // private repository behind a credential helper answers 401 to a
-            // push that succeeded. Reported the way an optional
-            // publisher's landing finding is — loud, recorded, and never a
-            // reason to fail a release whose one-way-door publishers have
-            // already run.
+            // push that succeeded. It never fails a release whose
+            // one-way-door publishers have already run.
             Landed::Unknown(e) => {
                 unverifiable += 1;
-                log.warn(&format!(
-                    "unverifiable docker landing not gating the release — docker: could not \
-                     confirm {} on {registry}: {e:#}",
-                    image.reference
-                ));
+                warn_landing(
+                    log,
+                    warnings,
+                    "unverifiable docker landing not gating the release",
+                    format!(
+                        "docker: could not confirm {} on {registry}: {e:#}",
+                        image.reference
+                    ),
+                );
             }
         }
     }
-    // An image the probe could not reach is a warning, not a finding, so the
-    // run passes — and the images that DID verify must still be reported.
+    // An image the probe could not reach is a warning, so the run passes, and
+    // the images that DID verify must still be reported.
     if visible.len() + unverifiable == pushed.len() {
         let tail = result_tail(
             waited,
