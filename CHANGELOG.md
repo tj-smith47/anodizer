@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-12-03
+
+### Bug Fixes
+
+* af9c0dc91dc0 the rpm install check no longer fails on Fedora's rpm 6, which refuses a signed package whose key is not imported ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.31.0] - 2026-12-02
 
 ### Features
@@ -1467,7 +1473,8 @@ Changes since `v0.5.0`. Will be cut as the next release.
   retry behavior callout updated to flag stateful
   `--publish-only` / `--rollback-only` / `tag rollback`.
 
-[Unreleased]: https://github.com/tj-smith47/anodizer/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/tj-smith47/anodizer/compare/v0.31.1...HEAD
+[0.31.1]: https://github.com/tj-smith47/anodizer/compare/v0.31.0...v0.31.1
 [0.31.0]: https://github.com/tj-smith47/anodizer/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/tj-smith47/anodizer/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/tj-smith47/anodizer/compare/v0.28.1...v0.29.0
