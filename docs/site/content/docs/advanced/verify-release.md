@@ -311,7 +311,7 @@ docker run --rm --platform linux/arm64 \
 ```
 
 Per-package install commands: `.deb` → `dpkg -i` (with an `apt-get -f` dependency
-fixup), `.rpm` → `rpm -i --nodeps`, `.apk` → `apk add --allow-untrusted`. Each
+fixup), `.rpm` → `rpm -i --nodeps --nosignature`, `.apk` → `apk add --allow-untrusted`. Each
 image defaults to a sane base (`debian:stable-slim`, `fedora:latest`,
 `alpine:latest`); override only the ones you care about.
 

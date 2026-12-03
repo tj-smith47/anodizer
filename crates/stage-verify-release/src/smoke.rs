@@ -20,7 +20,7 @@ use std::process::Command;
 pub enum PackageType {
     /// Debian/Ubuntu `.deb` (installed via `dpkg -i`).
     Deb,
-    /// RPM `.rpm` (installed via `rpm -i`).
+    /// RPM `.rpm` (installed via `rpm -i --nosignature`).
     Rpm,
     /// Alpine `.apk` (installed via `apk add --allow-untrusted`).
     Apk,
@@ -53,7 +53,11 @@ impl PackageType {
             // `dpkg -i` then `apt-get -f` to pull any missing deps that the
             // bare `.deb` install left unsatisfied.
             Self::Deb => format!("dpkg -i {path} || (apt-get update && apt-get -y -f install)"),
-            Self::Rpm => format!("rpm -i --nodeps {path}"),
+            // The container holds no key to check the package signature
+            // against, and rpm 6 (Fedora 43) refuses a signed package whose
+            // key is not imported. The digests are still checked; apk's
+            // `--allow-untrusted` is the same choice.
+            Self::Rpm => format!("rpm -i --nodeps --nosignature {path}"),
             Self::Apk => format!("apk add --allow-untrusted {path}"),
         }
     }
@@ -777,7 +781,7 @@ mod tests {
         });
         let script = argv.last().unwrap();
         assert!(
-            script.starts_with("rpm -i --nodeps '/pkg/myapp.rpm'"),
+            script.starts_with("rpm -i --nodeps --nosignature '/pkg/myapp.rpm'"),
             "{script}"
         );
         assert!(script.contains("'myapp' --version"));
@@ -922,7 +926,7 @@ mod tests {
         assert!(
             rpm.last()
                 .unwrap()
-                .starts_with("rpm -i --nodeps '/myapp.rpm'"),
+                .starts_with("rpm -i --nodeps --nosignature '/myapp.rpm'"),
             "{:?}",
             rpm.last()
         );
@@ -1369,7 +1373,7 @@ mod tests {
         );
         assert_eq!(
             PackageType::Rpm.install_cmd("/pkg/a.rpm"),
-            "rpm -i --nodeps '/pkg/a.rpm'"
+            "rpm -i --nodeps --nosignature '/pkg/a.rpm'"
         );
         assert_eq!(
             PackageType::Apk.install_cmd("/pkg/a.apk"),
