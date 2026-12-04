@@ -467,14 +467,18 @@ impl Download {
     /// a body of any size is read while it moves at the policy's
     /// `min_rate`, and a slower one ends; a `Content-Length` the answer
     /// declares does not extend it. The check runs after each read, and one
-    /// read waits at most the client's request limit.
+    /// read waits at most the client's request limit: a read that waits that
+    /// long fails with `TimedOut` too.
     pub fn read_to(mut self, sink: &mut dyn Write, cap: u64) -> std::io::Result<u64> {
         let limit = cap.saturating_add(1);
         let mut buf = vec![0u8; 64 * 1024];
         let mut received = 0u64;
         while received < limit {
             let want = usize::try_from(limit - received).map_or(buf.len(), |n| n.min(buf.len()));
-            let n = self.response.read(&mut buf[..want])?;
+            let n = self
+                .response
+                .read(&mut buf[..want])
+                .map_err(|e| stalled_error(e, self.request_limit, received))?;
             if n == 0 {
                 break;
             }
@@ -494,6 +498,28 @@ impl Download {
         self.read_to(&mut body, u64::MAX)?;
         Ok(body)
     }
+}
+
+/// A read that waited out the client's request limit, as a
+/// [`std::io::ErrorKind::TimedOut`] error; any other read error as it is.
+///
+/// reqwest reports that wait as "error decoding response body" of kind
+/// `Other`, which names neither the stall nor the limit.
+fn stalled_error(e: std::io::Error, request_limit: Duration, received: u64) -> std::io::Error {
+    let timed_out = e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<reqwest::Error>())
+        .is_some_and(reqwest::Error::is_timeout);
+    if !timed_out {
+        return e;
+    }
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!(
+            "download stalled: no data for {request_limit:?} after {}",
+            crate::text::count_noun(received, "byte", "bytes"),
+        ),
+    )
 }
 
 /// The error of a download that fell below `policy`'s rate.

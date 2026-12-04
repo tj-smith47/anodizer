@@ -465,11 +465,16 @@ fn a_download_whose_body_stalls_ends_at_the_request_limit() {
         .build()
         .unwrap();
     let started = Instant::now();
-    client
+    let err = client
         .download(client.get(&url))
         .unwrap()
         .bytes()
         .expect_err("a body that stops moving ends");
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+    assert_eq!(
+        err.to_string(),
+        format!("download stalled: no data for {SLOW_BODY_READ_LIMIT:?} after 10 bytes")
+    );
     assert!(
         started.elapsed() < STALLED_BODY_ENDS_WITHIN,
         "{:?}",
