@@ -1,10 +1,11 @@
 //! Whether the package managers accept a package the stage signed again:
-//! `apk` on Alpine, `rpm` 6 on Fedora, `rpm` 4 on an EL 9 image, and `gpg`
+//! `apk` on Alpine, `rpm` 6 on Fedora, `rpm` 4 on an EL 9 image, and `sqv`
 //! and `dpkg` on Debian, each in a container that holds only the test's own
 //! public keys.
 //!
-//! Every test here is ignored in a plain run, since it needs a docker
-//! daemon and pulls images; `task test:package-acceptance` runs them.
+//! Every container test here is ignored in a plain run, since it needs a
+//! docker daemon and its images; `task test:package-acceptance` pulls the
+//! images and runs them.
 #![cfg(unix)]
 
 use std::path::Path;
@@ -19,12 +20,24 @@ use super::tests::{
     signing_config, srpm_fixture,
 };
 
-const ALPINE: &str = "alpine:3.22";
-/// A Fedora release whose `rpm` is version 6.
-const FEDORA: &str = "fedora:43";
-/// An EL 9 image, whose `rpm` is version 4.
-const EL9: &str = "almalinux:9";
-const DEBIAN: &str = "debian:trixie-slim";
+/// The images the containers run, one `name=image` per line.
+/// `task test:package-acceptance:pull` reads the same file and pulls each
+/// image, with retries, before these tests start a container.
+const IMAGES: &str = include_str!("acceptance-images.txt");
+
+/// The names [`IMAGES`] lists: Alpine, a Fedora release whose `rpm` is
+/// version 6, an EL 9 image whose `rpm` is version 4, and Debian.
+const IMAGE_NAMES: [&str; 4] = ["alpine", "fedora", "el9", "debian"];
+
+/// The image [`IMAGES`] lists under `name`.
+fn image(name: &str) -> &'static str {
+    IMAGES
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find(|(listed, _)| *listed == name)
+        .map(|(_, image)| image.trim())
+        .unwrap_or_else(|| panic!("acceptance-images.txt lists no image named {name}"))
+}
 
 /// The name every package fixture carries.
 const PACKAGE: &str = "fixture";
@@ -172,8 +185,69 @@ impl Drop for Container {
     }
 }
 
+/// Whether the docker daemon behind `program` answers `docker info`. An
+/// installed client with a stopped daemon answers `--version` and nothing
+/// else, so the client alone says nothing about whether a container starts.
+fn daemon_answers(program: &Path) -> bool {
+    Command::new(program)
+        .arg("info")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// Whether the tests can run here: the signers, and a docker daemon that
+/// answers. Without either the test prints why it skipped and passes, and
+/// fails where `CI` is set.
 fn needs() -> bool {
-    tools_present(&["docker", "gpg", "openssl"])
+    if !tools_present(&["gpg", "openssl"]) {
+        return false;
+    }
+    if daemon_answers(Path::new("docker")) {
+        return true;
+    }
+    assert!(
+        !anodizer_core::env_source::runs_under_ci(),
+        "a docker daemon that answers `docker info` is required under CI"
+    );
+    eprintln!("skipped: no docker daemon answers `docker info`");
+    false
+}
+
+/// The skip decision asks the daemon, so a host with the docker client and
+/// no running daemon skips where it used to fail at `docker run`.
+#[test]
+fn the_docker_probe_asks_the_daemon_and_not_only_the_client() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, info_exit, answers) in [("stopped", 1, false), ("running", 0, true)] {
+        let client = dir.path().join(name);
+        anodizer_core::test_helpers::fake_tool::write_executable_script(
+            &client,
+            &format!("#!/bin/sh\n[ \"$1\" = info ] && exit {info_exit}\nexit 0\n"),
+        );
+        assert_eq!(daemon_answers(&client), answers, "{name}");
+    }
+    assert!(!daemon_answers(&dir.path().join("absent")));
+}
+
+/// Every image is listed once, as `repository:tag` with a tag that names a
+/// release, so the pull step and the tests read the same four images.
+#[test]
+fn every_acceptance_image_is_listed_once_under_a_release_tag() {
+    let listed: Vec<(&str, &str)> = IMAGES
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .collect();
+    assert_eq!(
+        listed.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+        IMAGE_NAMES
+    );
+    assert_eq!(IMAGES.lines().count(), IMAGE_NAMES.len(), "{IMAGES}");
+    for name in IMAGE_NAMES {
+        let (_, tag) = image(name)
+            .split_once(':')
+            .unwrap_or_else(|| panic!("{name} names no tag"));
+        assert!(!tag.is_empty() && tag != "latest", "{name}: {tag}");
+    }
 }
 
 /// `rpm` of major version `major` in `image` reports a good signature by
@@ -218,13 +292,13 @@ fn rpm_accepts_the_packages(image: &'static str, major: u32, files: &[&str]) {
 #[test]
 #[ignore = "needs docker; run through `task test:package-acceptance`"]
 fn rpm_6_accepts_a_binary_rpm_and_a_v4_and_v6_source_rpm_signed_again() {
-    rpm_accepts_the_packages(FEDORA, 6, &["app.rpm", "v4.src.rpm", "v6.src.rpm"]);
+    rpm_accepts_the_packages(image("fedora"), 6, &["app.rpm", "v4.src.rpm", "v6.src.rpm"]);
 }
 
 #[test]
 #[ignore = "needs docker; run through `task test:package-acceptance`"]
 fn rpm_4_accepts_a_binary_rpm_and_a_v4_source_rpm_signed_again() {
-    rpm_accepts_the_packages(EL9, 4, &["app.rpm", "v4.src.rpm"]);
+    rpm_accepts_the_packages(image("el9"), 4, &["app.rpm", "v4.src.rpm"]);
 }
 
 #[test]
@@ -234,7 +308,7 @@ fn apk_verifies_and_installs_an_apk_signed_again_once_its_key_is_trusted() {
         return;
     }
     let staged = Staged::new();
-    let c = Container::start(ALPINE, staged.dir.path());
+    let c = Container::start(image("alpine"), staged.dir.path());
     c.accepts("apk --version");
     let untrusted = c.refuses("apk verify /in/rsa/app.apk");
     assert!(untrusted.contains("UNTRUSTED"), "{untrusted}");
@@ -248,33 +322,42 @@ fn apk_verifies_and_installs_an_apk_signed_again_once_its_key_is_trusted() {
     c.accepts(&format!("apk info -e {PACKAGE}"));
 }
 
+/// Split the `ar` archive `$1` into its members in the current directory,
+/// with the perl a Debian image ships: the image holds no `ar`, and
+/// installing one would put a package mirror between the check and its
+/// result.
+const AR_EXTRACT: &str = r#"perl -e 'open F,"<",$ARGV[0] or die;binmode F;read F,$m,8;while(read(F,$h,60)==60){($n,$s)=(unpack("A16 A12 A6 A6 A8 A10 a2",$h))[0,5];$n=~s{/$}{};read F,$d,$s;open O,">",$n or die;binmode O;print O $d;close O;read F,$p,1 if $s%2}'"#;
+
 #[test]
 #[ignore = "needs docker; run through `task test:package-acceptance`"]
-fn gpg_verifies_the_signature_member_of_a_deb_signed_again_and_dpkg_installs_it() {
+fn debian_verifies_the_signature_member_of_a_deb_signed_again_and_dpkg_installs_it() {
     if !needs() {
         return;
     }
     let staged = Staged::new();
-    let c = Container::start(DEBIAN, staged.dir.path());
-    c.accepts(
-        "apt-get update -qq && \
-         apt-get install -y -qq --no-install-recommends gnupg binutils >/dev/null && \
-         gpg --version | head -n 1",
-    );
+    let c = Container::start(image("debian"), staged.dir.path());
+    // `sqv` is the OpenPGP verifier the image ships, the one apt checks
+    // its archives with; nothing is installed, so the check needs no
+    // network.
+    c.accepts("sqv --version");
     // The signature is over the three members in this order, concatenated.
-    let verify = "cat debian-binary control.tar.* data.tar.* | \
-                  gpg --batch --verify _gpgorigin -";
-    for (label, key) in &staged.keys {
+    let verify = |keyring: &str| {
+        format!(
+            "cat debian-binary control.tar.* data.tar.* > message && \
+             sqv --keyring /in/{keyring}/public.asc _gpgorigin message"
+        )
+    };
+    for (at, (label, key)) in staged.keys.iter().enumerate() {
         let members = c.accepts(&format!(
-            "mkdir -p /w/{label} && cd /w/{label} && ar x /in/{label}/app.deb && ls -A"
+            "mkdir -p /w/{label} && cd /w/{label} && {AR_EXTRACT} /in/{label}/app.deb && ls -A"
         ));
         assert!(members.contains("_gpgorigin"), "{members}");
-        let unknown = c.refuses(&format!("cd /w/{label} && {verify}"));
-        assert!(!unknown.contains("Good signature"), "{unknown}");
-        c.accepts(&format!("gpg --batch --import /in/{label}/public.asc"));
-        let verdict = c.accepts(&format!("cd /w/{label} && {verify}"));
+        let (other, _) = &staged.keys[(at + 1) % staged.keys.len()];
+        c.refuses(&format!("cd /w/{label} && {}", verify(other)));
+        // sqv prints the fingerprint of each key whose signature is good.
+        let verdict = c.accepts(&format!("cd /w/{label} && {}", verify(label)));
         assert!(
-            verdict.contains("Good signature from") && verdict.contains(&key.key_id),
+            verdict.to_uppercase().contains(&key.key_id),
             "no good signature by {} on {label}/app.deb:\n{verdict}",
             key.key_id
         );

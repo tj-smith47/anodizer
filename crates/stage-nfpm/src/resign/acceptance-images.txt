@@ -1,0 +1,4 @@
+alpine=alpine:3.22
+fedora=fedora:43
+el9=almalinux:9
+debian=debian:trixie-slim

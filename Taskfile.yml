@@ -255,13 +255,46 @@ tasks:
         fi
         cargo test -p anodizer-stage-publish --lib rendered_casks_pass_brew_style_opt_in -- --nocapture
 
+  test:package-acceptance:pull:
+    # A pull that fails once (a registry rate limit, a dropped connection)
+    # would fail the CI job, and a failed CI run keeps the Release workflow
+    # from starting for that commit, so each image gets three tries. The
+    # list is the file the tests read their image names from. Without a
+    # docker daemon nothing is pulled; the tests decide whether that is a
+    # skip or, where CI is set, a failure.
+    desc: "Pull the images of test:package-acceptance, three tries each."
+    cmds:
+      - |
+        if ! docker info >/dev/null 2>&1; then
+          echo "no docker daemon answers; nothing pulled"
+          exit 0
+        fi
+        while IFS='=' read -r name image; do
+          [ -n "$image" ] || continue
+          pulled=""
+          for try in 1 2 3; do
+            if docker pull --quiet "$image"; then
+              pulled=yes
+              break
+            fi
+            echo "pull of $image ($name) failed, try $try of 3"
+            [ "$try" = 3 ] || sleep 15
+          done
+          if [ -z "$pulled" ]; then
+            echo "FAIL: $image could not be pulled in three tries"
+            exit 1
+          fi
+        done < crates/stage-nfpm/src/resign/acceptance-images.txt
+
   test:package-acceptance:
     # The tests are ignored in `task test`: they need a docker daemon and
-    # pull four images. Without docker each prints why it skipped and passes,
-    # and fails where CI is set. One thread keeps each container's output
-    # lines together.
+    # four images. Without a daemon that answers `docker info` each prints
+    # why it skipped and passes, and fails where CI is set. No container
+    # reads the network: each check uses what its image ships. One thread
+    # keeps each container's output lines together.
     desc: "Install re-signed deb, rpm, apk and source rpm packages with apk, rpm 6, rpm 4 and dpkg in containers (needs docker)."
     cmds:
+      - task: test:package-acceptance:pull
       - cargo test -p anodizer-stage-nfpm --lib resign::container_tests -- --ignored --nocapture --test-threads=1
 
   test:os:

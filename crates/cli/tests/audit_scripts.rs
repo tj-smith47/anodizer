@@ -7405,6 +7405,65 @@ fn the_determinism_task_runs_its_copied_binary_on_every_host() {
     );
 }
 
+/// A pull that fails once would fail the CI run, and a failed CI run starts
+/// no release for its commit. The pull task reads the image list the
+/// container tests read, tries each image three times with a pause between,
+/// and runs as a CI step of its own before the tests and as the first
+/// command of the test task.
+#[test]
+fn the_package_acceptance_job_pulls_the_listed_images_before_the_container_checks() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let list = "crates/stage-nfpm/src/resign/acceptance-images.txt";
+    let images = std::fs::read_to_string(repo.join(list)).expect("the image list");
+    assert_eq!(images.lines().count(), 4, "{images}");
+    let tests =
+        std::fs::read_to_string(repo.join("crates/stage-nfpm/src/resign/container_tests.rs"))
+            .expect("container_tests.rs");
+    assert!(
+        tests.contains("include_str!(\"acceptance-images.txt\")"),
+        "the container tests read their images from the list"
+    );
+    for image in images
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|l| l.1)
+    {
+        assert!(
+            !tests.contains(&format!("\"{image}\"")),
+            "{image} is named in the tests beside the list"
+        );
+    }
+
+    let taskfile = std::fs::read_to_string(repo.join("Taskfile.yml")).expect("Taskfile.yml");
+    let pull = taskfile_block(&taskfile, "test:package-acceptance:pull");
+    for needle in [
+        format!("done < {list}"),
+        "for try in 1 2 3; do".to_string(),
+        "docker pull --quiet \"$image\"".to_string(),
+        "|| sleep 15".to_string(),
+        "exit 1".to_string(),
+    ] {
+        assert!(pull.contains(&needle), "no `{needle}` in:\n{pull}");
+    }
+    let run = taskfile_block(&taskfile, "test:package-acceptance");
+    let first = run
+        .find("- task: test:package-acceptance:pull")
+        .expect("the pull");
+    assert!(
+        first < run.find("- cargo test").expect("the tests"),
+        "{run}"
+    );
+
+    let ci = std::fs::read_to_string(repo.join(".github/workflows/ci.yml")).expect("ci.yml");
+    let pull_step = ci
+        .find("run: task test:package-acceptance:pull")
+        .expect("the pull step");
+    let test_step = ci
+        .find("run: task test:package-acceptance\n")
+        .expect("the test step");
+    assert!(pull_step < test_step);
+}
+
 /// The `run:` script of the resolve-release-target action, run in `repo`
 /// against a stand-in `gh` that answers from the files under `gh_dir`:
 /// `run-<id>.sha` (the run's head commit), `run-<id>.dist` (how many dist

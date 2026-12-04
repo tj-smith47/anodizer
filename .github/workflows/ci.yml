@@ -310,6 +310,9 @@ jobs:
           task: "true"
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Pull the container images, three tries each
+        run: task test:package-acceptance:pull
+
       - name: Install re-signed packages with apk, rpm and dpkg
         run: task test:package-acceptance
 
