@@ -840,6 +840,7 @@ pub fn run_merge(
     let dist = dist_override.unwrap_or(&config.dist);
 
     load_split_contexts_into(ctx, dist, log)?;
+    crate::commands::helpers::refuse_packages_awaiting_package_sign(ctx, dist, log)?;
 
     let p = pipeline::build_merge_pipeline();
     let result = p.run(ctx, log);

@@ -633,6 +633,12 @@ pub fn load_artifacts_from_manifest(
             )
         })?;
 
+    // A `--dist` flag arrives absolute while a rewritten manifest names its
+    // paths from the project root, so the dist is compared in that form too.
+    let project =
+        std::path::absolute(ctx.project_dir()).unwrap_or_else(|_| ctx.project_dir().to_path_buf());
+    let dist_in_project = dist.strip_prefix(&project).unwrap_or(dist);
+
     for a in artifacts {
         // Re-anchor `./dist/<rel>` / `dist/<rel>` paths onto the caller-
         // supplied `dist` root. Stored paths reflect the harness worktree's
@@ -650,7 +656,9 @@ pub fn load_artifacts_from_manifest(
         // place, or a second run over the same dist would look for
         // `./dist/<crate>/<crate>/<file>`.
         let path_str = a.path.to_string_lossy();
-        let rewritten = if let Some(rel) = anodizer_core::dist::under_dist(&a.path, dist) {
+        let rewritten = if let Some(rel) = anodizer_core::dist::under_dist(&a.path, dist)
+            .or_else(|| anodizer_core::dist::under_dist(&a.path, dist_in_project))
+        {
             dist.join(rel)
         } else if let Some(rel) = path_str
             .strip_prefix("./dist/")

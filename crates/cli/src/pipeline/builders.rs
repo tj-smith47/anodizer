@@ -204,6 +204,10 @@ pub fn build_split_pipeline() -> Pipeline {
 /// `anodizer release --publish-only` path uses
 /// [`build_publish_only_pipeline`] instead, which DOES prepend
 /// SignStage for the determinism-preserved-dist re-sign pass.
+///
+/// It holds no `package-sign` stage either, so every caller runs
+/// `commands::helpers::refuse_packages_awaiting_package_sign` first, which
+/// stops a preserved dist whose packages still await that stage.
 pub fn build_publish_pipeline() -> Pipeline {
     use anodizer_stage_blob::BlobStage;
     use anodizer_stage_checksum::ChecksumStage;
@@ -726,22 +730,102 @@ mod tests {
         );
     }
 
-    /// Only the publish-only pipeline signs packages again: every other
-    /// pipeline packs them with the runner's own keys.
+    /// A pipeline that uploads a dist another run built either signs its
+    /// packages again (`package-sign`) or is run only behind
+    /// `refuse_packages_awaiting_package_sign`, which stops a preserved dist
+    /// whose packages a publish-only run has not signed. The release
+    /// pipeline packs its own packages with the runner's keys and the
+    /// announce pipeline uploads nothing.
     #[test]
-    fn only_the_publish_only_pipeline_runs_package_sign() {
+    fn every_pipeline_that_uploads_an_existing_dist_signs_its_packages_or_is_refused_first() {
+        use anodizer_core::test_helpers::test_sources::{production_corpus, without_comments};
+
         type NamedBuilder = (fn() -> Pipeline, &'static str);
-        let others: [NamedBuilder; 3] = [
+        let builders: [NamedBuilder; 6] = [
             (build_release_pipeline, "build_release_pipeline"),
+            (build_split_pipeline, "build_split_pipeline"),
             (build_publish_pipeline, "build_publish_pipeline"),
+            (build_publish_only_pipeline, "build_publish_only_pipeline"),
+            (build_announce_pipeline, "build_announce_pipeline"),
             (build_merge_pipeline, "build_merge_pipeline"),
         ];
-        for (build, name) in others {
-            assert!(
-                !build().stage_names().contains(&"package-sign"),
-                "{name} runs package-sign"
-            );
+        let mut signing = Vec::new();
+        let mut refused_first = Vec::new();
+        for (build, name) in builders {
+            let pipeline = build();
+            let stages = pipeline.stage_names();
+            if !stages.contains(&"publish") || stages.contains(&"build") {
+                continue;
+            }
+            if stages.contains(&"package-sign") {
+                signing.push(name);
+            } else {
+                refused_first.push(name);
+            }
         }
+        assert_eq!(signing, ["build_publish_only_pipeline"]);
+        assert_eq!(
+            refused_first,
+            ["build_publish_pipeline", "build_merge_pipeline"]
+        );
+
+        let builder_count = production_corpus()
+            .iter()
+            .filter(|source| source.path.ends_with("cli/src/pipeline/builders.rs"))
+            .flat_map(|source| &source.bodies)
+            .filter(|body| {
+                let header = body.lines().next().unwrap_or_default();
+                header.contains("fn build_") && header.contains("-> Pipeline")
+            })
+            .count();
+        assert_eq!(
+            builder_count,
+            builders.len(),
+            "a new pipeline builder is added to this test's list"
+        );
+
+        let refusal = "refuse_packages_awaiting_package_sign(";
+        let mut callers: Vec<String> = Vec::new();
+        for source in production_corpus() {
+            let file = source.path.to_string_lossy().replace('\\', "/");
+            let tail = file.rsplit("crates/").next().unwrap_or(&file).to_string();
+            if tail.ends_with("cli/src/pipeline/builders.rs") {
+                continue;
+            }
+            for body in &source.bodies {
+                let header = body.lines().next().unwrap_or_default();
+                let rest = without_comments(&body[header.len()..]);
+                let builds: usize = refused_first
+                    .iter()
+                    .map(|name| rest.matches(&format!("{name}(")).count())
+                    .sum();
+                if builds == 0 {
+                    continue;
+                }
+                let after = &header[header.find("fn ").map(|i| i + 3).unwrap_or(0)..];
+                let function = after
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next()
+                    .unwrap_or_default();
+                assert_eq!(
+                    rest.matches(refusal).count(),
+                    builds,
+                    "{tail}::{function} runs a pipeline that uploads an existing dist without \
+                     package-sign, so each run of it comes after {refusal}…)"
+                );
+                callers.push(format!("{tail}::{function} x{builds}"));
+            }
+        }
+        callers.sort();
+        assert_eq!(
+            callers,
+            [
+                "cli/src/commands/continue_cmd.rs::run x1",
+                "cli/src/commands/publish_cmd.rs::run x2",
+                "cli/src/commands/release/split.rs::run_merge x1",
+            ],
+            "the bodies that upload an existing dist without package-sign"
+        );
     }
 
     /// `package-sign` is no `--skip` word, so `--skip=sign` cannot drop the

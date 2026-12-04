@@ -67,18 +67,20 @@ pub(crate) fn run(opts: PublishOpts) -> Result<()> {
 
         let dist = opts.dist.as_deref().unwrap_or(&config.dist).to_path_buf();
         super::release::load_split_contexts_into(&mut ctx, &dist, &log)?;
+        helpers::refuse_packages_awaiting_package_sign(&mut ctx, &dist, &log)?;
 
         let p = pipeline::build_publish_pipeline();
         return p.run(&mut ctx, &log);
     }
 
-    let (_config, mut ctx, _dist) = helpers::init_publish_stage_ctx(
+    let (_config, mut ctx, dist) = helpers::init_publish_stage_ctx(
         opts.config_override.as_deref(),
         ctx_opts,
         opts.dist.as_deref(),
         false,
         &log,
     )?;
+    helpers::refuse_packages_awaiting_package_sign(&mut ctx, &dist, &log)?;
 
     let p = pipeline::build_publish_pipeline();
     p.run(&mut ctx, &log)

@@ -84,7 +84,7 @@ pub fn run(opts: ContinueOpts) -> Result<()> {
     // continue` (no `--merge`) path: a prior release stalled mid-publish
     // (e.g. expired token, transient 5xx) and the user wants to resume
     // without rebuilding.
-    let (_config, mut ctx, _dist) = helpers::init_publish_stage_ctx(
+    let (_config, mut ctx, dist) = helpers::init_publish_stage_ctx(
         opts.config_override.as_deref(),
         ctx_opts,
         opts.dist.as_deref(),
@@ -92,6 +92,7 @@ pub fn run(opts: ContinueOpts) -> Result<()> {
         &log,
     )?;
     ctx.populate_metadata_var()?;
+    helpers::refuse_packages_awaiting_package_sign(&mut ctx, &dist, &log)?;
 
     let p = pipeline::build_publish_pipeline();
     p.run(&mut ctx, &log)
