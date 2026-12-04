@@ -328,7 +328,7 @@ pub(super) fn load_preserved_context(path: &Path) -> Result<PreservedDistContext
 }
 
 /// Filename suffixes whose bytes the publish-only path will replace
-/// via `strip_ephemeral_signatures` + the head `SignStage` re-sign.
+/// via `strip_ephemeral_signatures` + the pipeline's `SignStage`.
 /// hash-verifying them across shards is meaningless: cosign's ECDSA
 /// nonce makes per-shard signatures of identical content diverge by
 /// design, and the bytes are discarded before the production keys
@@ -349,22 +349,31 @@ pub(super) fn is_ephemeral_signature_path(path: &str) -> bool {
 }
 
 /// Cross-check that every artifact recorded in the preserved
-/// `context.json` matches the on-disk bytes under `dist_root`. Holds
-/// the determinism-check → publish-only safety invariant: the bytes
-/// shipped MUST be the bytes the harness verified. Closes the
-/// silent-corruption window between `upload-artifact` /
-/// `download-artifact` in the CI fan-out.
+/// `context.json` matches the on-disk bytes under `dist_root`: the bytes
+/// shipped are the bytes the determinism check compared, whatever happened
+/// to the tree between the two jobs.
 ///
-/// Skips ephemeral signature/certificate paths (`.sig`, `.asc`,
-/// `.pem`): they vary per shard (cosign ECDSA nonce) and are stripped
-/// then re-signed by [`strip_ephemeral_signatures`] before publish,
-/// so verifying them would fail the multi-shard fan-out on signatures
-/// whose mismatch is an architectural feature.
+/// Not compared byte for byte:
+///
+/// | File | Why | Checked instead |
+/// |---|---|---|
+/// | `.sig`, `.asc`, `.pem` | every signer run writes other bytes, and the publish run removes them and signs again | nothing |
+/// | a run record under `run-<id>/` | each publish run rewrites it | nothing |
+/// | a package `embedded-signatures.json` lists | an earlier publish run over this dist replaced or removed the signature inside it | the digest of the package without its signature equals the recorded one, and the recorded preserved digest is one `context.json` holds |
+/// | a path of `regenerated`, once `embedded-signatures.json` lists a package | the earlier run wrote it from the packages' new digests, and this run writes it again | nothing |
+///
+/// `regenerated` holds the dist-relative paths of the files the stages of
+/// this run write again (the checksum files, the attestation outputs). On
+/// a dist no publish run has written to, they are compared like any file.
 pub(super) fn hash_verify_preserved_dist(
     ctx: &PreservedDistContext,
     dist_root: &Path,
+    regenerated: &std::collections::BTreeSet<String>,
 ) -> Result<()> {
     use std::collections::BTreeMap;
+
+    let record = anodizer_stage_nfpm::EmbeddedSignatureRecord::read(dist_root)?
+        .filter(|record| !record.packages.is_empty());
 
     // Group recorded hashes by relative path. The merged context carries
     // one entry per (shard, path) pair, so a cross-shard duplicate like
@@ -413,32 +422,94 @@ pub(super) fn hash_verify_preserved_dist(
                 }
             })
             .collect();
-        let matches_any = expected_normalized.iter().any(|e| e == &actual);
-
-        if !matches_any {
-            // Distinct expected values, deduped + sorted for a stable
-            // error message that shows the operator every shard's
-            // recorded view of this path.
-            let mut distinct: Vec<&String> = expected_normalized.iter().collect();
-            distinct.sort();
-            distinct.dedup();
-            let expected_list = distinct
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            anyhow::bail!(
-                "publish-only hash-verify: bytes on disk diverge from every shard's recorded \
-                 determinism state for {} (recorded across {}: [{}], on disk: {}). \
-                 The dist tree was modified between determinism check and publish, OR no \
-                 shard's preserved bytes survived `download-artifact merge-multiple` — \
-                 refusing to ship.",
-                anodizer_core::path_util::display_path(&path),
-                anodizer_core::text::count_noun(expected_normalized.len(), "shard", "shards"),
-                expected_list,
-                actual,
-            );
+        if expected_normalized.iter().any(|e| e == &actual) {
+            continue;
         }
+        if let Some(record) = &record {
+            if let Some(recorded) = record.package(path_str) {
+                verify_rewritten_package(recorded, &path, &expected_normalized)?;
+                continue;
+            }
+            if regenerated.contains(*path_str) {
+                continue;
+            }
+        }
+
+        // Distinct expected values, deduped + sorted for a stable
+        // error message that shows the operator every shard's
+        // recorded view of this path.
+        let mut distinct: Vec<&String> = expected_normalized.iter().collect();
+        distinct.sort();
+        distinct.dedup();
+        let expected_list = distinct
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        anyhow::bail!(
+            "publish-only hash-verify: bytes on disk diverge from every shard's recorded \
+             determinism state for {} (recorded across {}: [{}], on disk: {}). \
+             The dist tree was modified between determinism check and publish, OR no \
+             shard's preserved bytes survived `download-artifact merge-multiple` — \
+             refusing to ship.",
+            anodizer_core::path_util::display_path(&path),
+            anodizer_core::text::count_noun(expected_normalized.len(), "shard", "shards"),
+            expected_list,
+            actual,
+        );
+    }
+    Ok(())
+}
+
+/// Check a package an earlier publish run over this dist wrote again: the
+/// digest it had when preserved is one `context.json` recorded, and the
+/// package without its embedded signature still has the digest the earlier
+/// run recorded, so only the signature differs from the preserved bytes.
+fn verify_rewritten_package(
+    recorded: &anodizer_stage_nfpm::RecordedPackage,
+    path: &Path,
+    preserved_hashes: &[String],
+) -> Result<()> {
+    use anodizer_core::dist::EMBEDDED_SIGNATURES_JSON;
+    use anodizer_core::package_signature::{PackageFormat, unsigned_sha256};
+
+    let shown = anodizer_core::path_util::display_path(path);
+    if !preserved_hashes.contains(&recorded.preserved_sha256) {
+        anyhow::bail!(
+            "publish-only hash-verify: {EMBEDDED_SIGNATURES_JSON} records {shown} as preserved \
+             with {}, which no context manifest holds (recorded: [{}]) — refusing to ship.",
+            recorded.preserved_sha256,
+            preserved_hashes.join(", "),
+        );
+    }
+    // A source rpm is named `src.rpm` by its artifact and is an rpm inside.
+    let format = PackageFormat::from_packager(&recorded.format)
+        .or_else(|| {
+            recorded
+                .format
+                .ends_with("rpm")
+                .then_some(PackageFormat::Rpm)
+        })
+        .with_context(|| {
+            format!(
+                "publish-only hash-verify: {EMBEDDED_SIGNATURES_JSON} names {shown} with the \
+                 format '{}', which holds no embedded signature",
+                recorded.format
+            )
+        })?;
+    let bytes =
+        std::fs::read(path).with_context(|| format!("publish-only hash-verify: read {shown}"))?;
+    let unsigned = unsigned_sha256(format, &bytes)
+        .with_context(|| format!("publish-only hash-verify: read the package {shown}"))?;
+    let unsigned = format!("sha256:{unsigned}");
+    if unsigned != recorded.unsigned_sha256 {
+        anyhow::bail!(
+            "publish-only hash-verify: {shown} was signed again by an earlier publish run, and \
+             its content apart from the embedded signature is no longer the preserved \
+             package's (without its signature: {unsigned}, recorded: {}). The dist tree was \
+             modified after that run — refusing to ship.",
+            recorded.unsigned_sha256,
+        );
     }
     Ok(())
 }

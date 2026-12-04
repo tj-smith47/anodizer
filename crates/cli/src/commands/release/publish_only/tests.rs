@@ -364,7 +364,8 @@ fn hash_verify_preserved_dist_accepts_matching_bytes() {
         }],
         ..PreservedDistContext::default()
     };
-    hash_verify_preserved_dist(&ctx, tmp.path()).expect("matching bytes must verify clean");
+    hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default())
+        .expect("matching bytes must verify clean");
 }
 
 #[test]
@@ -383,7 +384,7 @@ fn hash_verify_preserved_dist_rejects_mismatched_bytes() {
         }],
         ..PreservedDistContext::default()
     };
-    let err = hash_verify_preserved_dist(&ctx, tmp.path()).unwrap_err();
+    let err = hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default()).unwrap_err();
     let msg = format!("{err:#}");
     assert!(
         msg.contains("diverge"),
@@ -421,7 +422,7 @@ fn hash_verify_preserved_dist_skips_ephemeral_signatures() {
         }],
         ..PreservedDistContext::default()
     };
-    hash_verify_preserved_dist(&ctx, tmp.path())
+    hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default())
         .expect("ephemeral .sig paths must skip hash-verify");
 }
 
@@ -450,7 +451,7 @@ fn hash_verify_preserved_dist_skips_pem_and_asc() {
         ],
         ..PreservedDistContext::default()
     };
-    hash_verify_preserved_dist(&ctx, tmp.path())
+    hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default())
         .expect("ephemeral .pem / .asc paths must skip hash-verify");
 }
 
@@ -495,7 +496,7 @@ fn hash_verify_preserved_dist_accepts_when_any_shard_matches_disk() {
         ],
         ..PreservedDistContext::default()
     };
-    hash_verify_preserved_dist(&ctx, tmp.path())
+    hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default())
         .expect("cross-shard duplicate must verify when any shard's hash matches disk");
 }
 
@@ -525,7 +526,7 @@ fn hash_verify_preserved_dist_bails_when_no_shard_matches_disk() {
         ],
         ..PreservedDistContext::default()
     };
-    let err = hash_verify_preserved_dist(&ctx, tmp.path()).unwrap_err();
+    let err = hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default()).unwrap_err();
     let msg = format!("{err:#}");
     assert!(
         msg.contains("recorded across 2 shards"),
@@ -549,7 +550,7 @@ fn hash_verify_preserved_dist_rejects_missing_file() {
         }],
         ..PreservedDistContext::default()
     };
-    let err = hash_verify_preserved_dist(&ctx, tmp.path()).unwrap_err();
+    let err = hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default()).unwrap_err();
     let msg = format!("{err:#}");
     assert!(
         msg.contains("hashing preserved artifact"),
@@ -2694,4 +2695,228 @@ fn a_top_level_crate_shadows_the_workspace_member_of_the_same_name() {
         config.workspace_declaring("c").map(|w| w.name.as_str()),
         Some("ws")
     );
+}
+
+// hash_verify_preserved_dist over a dist an earlier publish run wrote to
+
+fn package_fixture(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/src/package_signature/fixtures")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn prefixed_sha256(dir: &std::path::Path, bytes: &[u8]) -> String {
+    let path = dir.join("digest-input");
+    std::fs::write(&path, bytes).unwrap();
+    let hex = anodizer_core::hashing::sha256_file(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    format!("sha256:{hex}")
+}
+
+/// A dist preserved with `signed.deb` and a checksum file, whose package an
+/// earlier publish run replaced with `on_disk` and recorded. Returns the
+/// dist, its context and the set naming the checksum file as regenerated.
+fn rewritten_dist(
+    on_disk: &[u8],
+    record: bool,
+) -> (
+    tempfile::TempDir,
+    PreservedDistContext,
+    std::collections::BTreeSet<String>,
+) {
+    use anodizer_core::package_signature::{PackageFormat, unsigned_sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let preserved = package_fixture("signed.deb");
+    let preserved_sha = prefixed_sha256(tmp.path(), &preserved);
+    std::fs::create_dir(tmp.path().join("linux")).unwrap();
+    std::fs::write(tmp.path().join("linux/app.deb"), on_disk).unwrap();
+    std::fs::write(
+        tmp.path().join("checksums.txt"),
+        b"written by the earlier run",
+    )
+    .unwrap();
+    let ctx = PreservedDistContext {
+        artifacts: vec![
+            PreservedArtifact {
+                name: "app.deb".into(),
+                path: "linux/app.deb".into(),
+                sha256: preserved_sha.clone(),
+                size: preserved.len() as u64,
+            },
+            PreservedArtifact {
+                name: "checksums.txt".into(),
+                path: "checksums.txt".into(),
+                sha256: prefixed_sha256(tmp.path(), b"written by the determinism build"),
+                size: 32,
+            },
+        ],
+        ..PreservedDistContext::default()
+    };
+    if record {
+        let unsigned = unsigned_sha256(PackageFormat::Deb, &preserved).unwrap();
+        std::fs::write(
+            tmp.path()
+                .join(anodizer_core::dist::EMBEDDED_SIGNATURES_JSON),
+            serde_json::json!({
+                "version": 1,
+                "packages": [{
+                    "path": "linux/app.deb",
+                    "format": "deb",
+                    "preserved_sha256": preserved_sha,
+                    "unsigned_sha256": format!("sha256:{unsigned}"),
+                    "action": "resigned",
+                    "key": "F4E532E63F185460",
+                }],
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let regenerated = std::collections::BTreeSet::from(["checksums.txt".to_string()]);
+    (tmp, ctx, regenerated)
+}
+
+/// A second publish run over a dist finds each package with another
+/// signature than the preserved one and the checksum file written from the
+/// new digests; the record of the first run accounts for both.
+#[test]
+fn hash_verify_accepts_a_package_an_earlier_publish_run_signed_again() {
+    let (tmp, ctx, regenerated) = rewritten_dist(&package_fixture("signed2.deb"), true);
+    hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated).unwrap();
+    // The signature taken out is the same package too.
+    std::fs::write(
+        tmp.path().join("linux/app.deb"),
+        package_fixture("unsigned.deb"),
+    )
+    .unwrap();
+    hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated).unwrap();
+}
+
+/// Without the record, a package whose signature differs is a modified dist.
+#[test]
+fn hash_verify_rejects_a_package_with_another_signature_and_no_record() {
+    let (tmp, ctx, regenerated) = rewritten_dist(&package_fixture("signed2.deb"), false);
+    // The checksum file as preserved, so the package alone differs.
+    std::fs::write(
+        tmp.path().join("checksums.txt"),
+        b"written by the determinism build",
+    )
+    .unwrap();
+    let msg = format!(
+        "{:#}",
+        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated).unwrap_err()
+    );
+    assert!(msg.contains("bytes on disk diverge"), "{msg}");
+    assert!(msg.contains("app.deb"), "{msg}");
+}
+
+/// A recorded package whose content apart from the signature changed after
+/// the earlier run is refused.
+#[test]
+fn hash_verify_rejects_a_recorded_package_altered_after_the_earlier_run() {
+    let mut altered = package_fixture("signed2.deb");
+    // A byte of the control archive, the first member after `debian-binary`.
+    altered[140] ^= 0x01;
+    let (tmp, ctx, regenerated) = rewritten_dist(&altered, true);
+    // The checksum file as preserved, so the package alone differs.
+    std::fs::write(
+        tmp.path().join("checksums.txt"),
+        b"written by the determinism build",
+    )
+    .unwrap();
+    let msg = format!(
+        "{:#}",
+        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated).unwrap_err()
+    );
+    assert!(
+        msg.contains("app.deb") && msg.contains("refusing to ship"),
+        "{msg}"
+    );
+    assert!(!msg.contains("checksums.txt"), "{msg}");
+}
+
+/// The record's preserved digest has to be one a context manifest holds: a
+/// record written for another dist accounts for nothing here.
+#[test]
+fn hash_verify_rejects_a_record_whose_preserved_digest_no_context_holds() {
+    let (tmp, mut ctx, regenerated) = rewritten_dist(&package_fixture("signed2.deb"), true);
+    ctx.artifacts[0].sha256 = format!("sha256:{HELLO_WORLD_SHA256}");
+    let msg = format!(
+        "{:#}",
+        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated).unwrap_err()
+    );
+    assert!(msg.contains("which no context manifest holds"), "{msg}");
+}
+
+/// A checksum file that differs from the preserved one passes only when
+/// this run writes it again and an earlier run recorded a package: on a
+/// dist no publish run wrote to, or under `--skip=checksum`, it is compared.
+#[test]
+fn hash_verify_compares_a_regenerated_file_unless_a_recorded_run_rewrote_it() {
+    let (tmp, ctx, _) = rewritten_dist(&package_fixture("signed2.deb"), true);
+    let msg = format!(
+        "{:#}",
+        hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default()).unwrap_err()
+    );
+    assert!(msg.contains("checksums.txt"), "{msg}");
+
+    let (tmp, ctx, regenerated) = rewritten_dist(&package_fixture("signed.deb"), false);
+    let msg = format!(
+        "{:#}",
+        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated).unwrap_err()
+    );
+    assert!(msg.contains("checksums.txt"), "{msg}");
+}
+
+/// The files this run's stages write again are the checksum files and the
+/// attestation outputs, each only while its stage runs.
+#[test]
+fn regenerated_paths_names_the_checksum_and_attestation_files_their_stages_write() {
+    use anodizer_core::artifact::{Artifact, ArtifactKind};
+    let dist = std::path::PathBuf::from("dist/app");
+    let paths = |skip: &[&str]| {
+        let mut ctx = anodizer_core::test_helpers::TestContextBuilder::new()
+            .skip_stages(skip.iter().map(|s| s.to_string()).collect())
+            .build();
+        for (kind, name, meta) in [
+            (ArtifactKind::Checksum, "checksums.txt", None),
+            (
+                ArtifactKind::Metadata,
+                "subjects.json",
+                Some("attestation_subjects"),
+            ),
+            (
+                ArtifactKind::UploadableFile,
+                "attest/app.intoto.jsonl",
+                Some("attestation_statement"),
+            ),
+            (ArtifactKind::LinuxPackage, "linux/app.deb", None),
+        ] {
+            ctx.artifacts.add(Artifact {
+                kind,
+                name: name.to_string(),
+                path: dist.join(name),
+                target: None,
+                crate_name: "app".to_string(),
+                metadata: meta
+                    .map(|k| (k.to_string(), "true".to_string()))
+                    .into_iter()
+                    .collect(),
+                size: None,
+            });
+        }
+        super::per_crate::regenerated_paths(&ctx, &dist)
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        paths(&[]),
+        ["attest/app.intoto.jsonl", "checksums.txt", "subjects.json"]
+    );
+    assert_eq!(
+        paths(&["checksum"]),
+        ["attest/app.intoto.jsonl", "subjects.json"]
+    );
+    assert_eq!(paths(&["attest"]), ["checksums.txt"]);
 }

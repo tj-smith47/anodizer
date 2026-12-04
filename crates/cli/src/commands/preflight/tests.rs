@@ -1052,7 +1052,10 @@ fn reduced_scope_membership_matches_pipeline_builders() {
 #[test]
 fn requirement_gated_stage_names_exist_in_release_pipeline() {
     let release = crate::pipeline::build_release_pipeline();
-    let names = release.stage_names();
+    let publish_only = crate::pipeline::build_publish_only_pipeline();
+    // `package-sign` runs in the publish-only pipeline alone.
+    let mut names = release.stage_names();
+    names.extend(publish_only.stage_names());
     for gated in GATED_STAGES {
         assert!(
             names.contains(&gated.stage),
@@ -1472,4 +1475,95 @@ fn reconcile_sweep_applies_to_a_tag_the_remote_does_not_hold() {
         matches!(sweep, ReconcileSweep::Stale { .. }),
         "held on the remote: {sweep:?}"
     );
+}
+
+/// A publish-only run needs the key each package `signature:` block names,
+/// since it signs the preserved packages with it. Neither a run that ships
+/// them unsigned (`--skip=sign`), nor one whose publishers upload no
+/// package, nor a release that builds its own packages asks through this
+/// row.
+#[test]
+fn a_publish_only_run_asks_for_the_package_signing_keys_in_every_config_mode() {
+    let package_crate = |name: &str, tag: &str| {
+        crate_from_yaml(&format!(
+            r#"
+name: {name}
+path: {name}
+tag_template: "{tag}"
+release: {{ github: {{ owner: o, name: r }} }}
+publish:
+  cargo: {{}}
+nfpms:
+  - id: pkgs
+    formats: [deb, apk]
+    deb: {{ signature: {{ key_file: "{{{{ .Env.PKG_GPG_KEY }}}}" }} }}
+    apk: {{ signature: {{ key_file: "{{{{ .Env.PKG_APK_KEY }}}}" }} }}
+"#
+        ))
+    };
+    type Build = fn(Vec<anodizer_core::config::CrateConfig>) -> TestContextBuilder;
+    let top_level: Build = |crates| TestContextBuilder::new().crates(crates);
+    let grouped: Build = |crates| {
+        TestContextBuilder::new().workspaces(vec![anodizer_core::config::WorkspaceConfig {
+            name: "ws".to_string(),
+            crates,
+            ..Default::default()
+        }])
+    };
+    type Mode = (&'static str, &'static [(&'static str, &'static str)], Build);
+    let modes: [Mode; 4] = [
+        ("single", &[("app", "v{{ Version }}")], top_level),
+        (
+            "lockstep",
+            &[("core", "v{{ Version }}"), ("app", "v{{ Version }}")],
+            top_level,
+        ),
+        (
+            "per-crate",
+            &[
+                ("core", "core-v{{ Version }}"),
+                ("app", "app-v{{ Version }}"),
+            ],
+            top_level,
+        ),
+        (
+            "workspaces",
+            &[("core", "v{{ Version }}"), ("app", "v{{ Version }}")],
+            grouped,
+        ),
+    ];
+    let asked = |builder: TestContextBuilder, scope: PreflightScope| -> Vec<String> {
+        let mut ctx = builder.build();
+        collect_requirements(&mut ctx, scope)
+            .iter()
+            .filter(|r| r.source == "stage:package-sign")
+            .map(|r| format!("{:?}", r.requirement))
+            .collect()
+    };
+    for (mode, crates, build) in modes {
+        let builder = || build(crates.iter().map(|(n, t)| package_crate(n, t)).collect());
+        let keys = asked(builder(), PreflightScope::PublishOnly);
+        for var in ["PKG_GPG_KEY", "PKG_APK_KEY"] {
+            assert!(
+                keys.iter().any(|k| k.contains(var)),
+                "{mode}: {var} is not asked for: {keys:?}"
+            );
+        }
+        for (why, builder, scope) in [
+            (
+                "--skip=sign",
+                builder().skip_stages(vec!["sign".to_string()]),
+                PreflightScope::PublishOnly,
+            ),
+            (
+                "--publishers cargo",
+                builder().publisher_allowlist(vec!["cargo".to_string()]),
+                PreflightScope::PublishOnly,
+            ),
+            ("a release that builds", builder(), PreflightScope::Full),
+        ] {
+            let keys = asked(builder, scope);
+            assert!(keys.is_empty(), "{mode}, {why}: {keys:?}");
+        }
+    }
 }

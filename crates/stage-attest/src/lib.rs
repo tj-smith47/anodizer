@@ -206,7 +206,7 @@ fn resolve_sha256(artifact: &Artifact, dry_run: bool) -> Result<String> {
 /// An artifact is one of attestation's OWN outputs (the subjects manifest or an
 /// emit-mode in-toto statement). Excluded from the subject set so attestation
 /// never attests itself (self-reference / recursion across re-runs).
-fn is_attestation_output(artifact: &Artifact) -> bool {
+pub fn is_attestation_output(artifact: &Artifact) -> bool {
     artifact.metadata.contains_key("attestation_subjects")
         || artifact.metadata.contains_key("attestation_statement")
 }

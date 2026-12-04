@@ -204,6 +204,7 @@ pub fn stage_header(stage: &str) -> &'static str {
         "docker-sign" => "Signing images",
         "upx" => "Compressing binaries",
         "nfpm" => "Building packages",
+        "package-sign" => "Signing packages",
         "snapcraft" => "Building snap",
         "flatpak" => "Building Flatpak",
         "msi" => "Building MSI",

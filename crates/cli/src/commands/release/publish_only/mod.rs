@@ -13,9 +13,9 @@
 //! `dist/artifacts.json` (the in-process registry shape — the manifest
 //! the post-pipeline already writes), strips any leftover
 //! `Signature` / `Certificate` artifacts the harness may have produced
-//! with ephemeral keys, then runs an extended publish pipeline that
-//! prepends `SignStage` (production-keys sign pass) ahead of the usual
-//! release / blob / publish / snapcraft-publish chain.
+//! with ephemeral keys, then runs the publish-only pipeline: the release
+//! keys' work first (`package-sign`, `checksum`, `attest`, `sign`), then
+//! the usual release / blob / publish / snapcraft-publish chain.
 //!
 //! Idempotence: the harness skips its in-loop `SignStage` when
 //! production keys are exported on the runner (`COSIGN_KEY` /

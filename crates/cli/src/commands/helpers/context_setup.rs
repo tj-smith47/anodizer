@@ -650,7 +650,7 @@ pub fn load_artifacts_from_manifest(
         // place, or a second run over the same dist would look for
         // `./dist/<crate>/<crate>/<file>`.
         let path_str = a.path.to_string_lossy();
-        let rewritten = if let Some(rel) = under_dist(&a.path, dist) {
+        let rewritten = if let Some(rel) = anodizer_core::dist::under_dist(&a.path, dist) {
             dist.join(rel)
         } else if let Some(rel) = path_str
             .strip_prefix("./dist/")
@@ -684,22 +684,6 @@ pub fn load_artifacts_from_manifest(
     }
 
     Ok(())
-}
-
-/// `path` relative to `dist`, compared component by component with any
-/// leading `./` left out of both, or `None` when `path` is not under it.
-fn under_dist<'a>(path: &'a Path, dist: &Path) -> Option<&'a Path> {
-    fn without_cur_dir(p: &Path) -> std::path::Components<'_> {
-        let mut c = p.components();
-        while c.as_path().starts_with(".") {
-            c.next();
-        }
-        c
-    }
-    without_cur_dir(path)
-        .as_path()
-        .strip_prefix(without_cur_dir(dist).as_path())
-        .ok()
 }
 
 /// The directory a version command (`bump`, `tag`, `changelog`,

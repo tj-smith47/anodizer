@@ -546,43 +546,42 @@ fn an_unsigned_package_gains_the_signature_the_config_names() {
 
 #[test]
 fn skip_sign_strips_the_embedded_signature_and_needs_no_key() {
-    for word in ["sign", "package-sign"] {
-        let mut f = Fixture::new(
-            TestContextBuilder::new()
-                .crates(vec![app_crate(&signing_config(
-                    "{{ .Env.NO_SUCH_KEY }}",
-                    "{{ .Env.NO_SUCH_KEY }}",
-                ))])
-                .skip_stages(vec![word.to_string()]),
+    let word = "sign";
+    let mut f = Fixture::new(
+        TestContextBuilder::new()
+            .crates(vec![app_crate(&signing_config(
+                "{{ .Env.NO_SUCH_KEY }}",
+                "{{ .Env.NO_SUCH_KEY }}",
+            ))])
+            .skip_stages(vec![word.to_string()]),
+    );
+    f.add_all("signed");
+    f.run().unwrap();
+    for (ext, format) in [
+        ("deb", PackageFormat::Deb),
+        ("rpm", PackageFormat::Rpm),
+        ("apk", PackageFormat::Apk),
+    ] {
+        let name = format!("app.{ext}");
+        assert_eq!(
+            f.bytes(&name),
+            fixture(&format!("unsigned.{ext}")),
+            "{name} under --skip={word}"
         );
-        f.add_all("signed");
-        f.run().unwrap();
-        for (ext, format) in [
-            ("deb", PackageFormat::Deb),
-            ("rpm", PackageFormat::Rpm),
-            ("apk", PackageFormat::Apk),
-        ] {
-            let name = format!("app.{ext}");
-            assert_eq!(
-                f.bytes(&name),
-                fixture(&format!("unsigned.{ext}")),
-                "{name} under --skip={word}"
-            );
-            assert!(
-                f.lines().contains(&format!(
-                    "stripped the embedded signature of {name} (--skip={word})"
-                )),
-                "{:?}",
-                f.lines()
-            );
-            let artifact = f.artifact(&name);
-            assert!(!artifact.metadata.contains_key("sha256"));
-            assert!(!artifact.metadata.contains_key(EMBEDDED_SIGNATURE_KEY_META));
-            assert_eq!(sig::read(format, &f.bytes(&name)).unwrap(), None);
-        }
-        assert_eq!(f.record()["packages"][0]["action"], "stripped");
-        assert!(f.record()["packages"][0].get("key").is_none());
+        assert!(
+            f.lines().contains(&format!(
+                "stripped the embedded signature of {name} (--skip={word})"
+            )),
+            "{:?}",
+            f.lines()
+        );
+        let artifact = f.artifact(&name);
+        assert!(!artifact.metadata.contains_key("sha256"));
+        assert!(!artifact.metadata.contains_key(EMBEDDED_SIGNATURE_KEY_META));
+        assert_eq!(sig::read(format, &f.bytes(&name)).unwrap(), None);
     }
+    assert_eq!(f.record()["packages"][0]["action"], "stripped");
+    assert!(f.record()["packages"][0].get("key").is_none());
 }
 
 #[test]
@@ -970,6 +969,37 @@ fn a_dry_run_writes_nothing_and_counts_the_packages() {
     assert_eq!(f.bytes("app.deb"), fixture("signed.deb"));
 }
 
+/// A run that would write a package again while the checksum stage is
+/// skipped stops before it writes anything: the checksum files would keep
+/// the digest of the bytes the dist held.
+#[test]
+fn a_run_that_skips_checksum_refuses_to_write_a_package_again() {
+    let config = signing_config("{{ .Env.NO_SUCH_KEY }}", "{{ .Env.NO_SUCH_KEY }}");
+    let mut f = Fixture::new(
+        TestContextBuilder::new()
+            .crates(vec![app_crate(&config)])
+            .skip_stages(vec!["sign".to_string(), "checksum".to_string()]),
+    );
+    f.add("signed.deb", "app.deb", "deb", "app", Some("pkgs"));
+    let error = format!("{:#}", f.run().unwrap_err());
+    assert_eq!(
+        error,
+        "package-sign: this run writes the signature inside app.deb again, so the checksum \
+         files must be rewritten; remove checksum from --skip"
+    );
+    assert_eq!(f.bytes("app.deb"), fixture("signed.deb"));
+    assert!(!EmbeddedSignatureRecord::path(f.dist.path()).exists());
+
+    let mut f = Fixture::new(
+        TestContextBuilder::new()
+            .crates(vec![app_crate(&config)])
+            .skip_stages(vec!["sign".to_string(), "checksum".to_string()]),
+    );
+    f.add("unsigned.deb", "app.deb", "deb", "app", Some("pkgs"));
+    f.run().unwrap();
+    assert_eq!(f.bytes("app.deb"), fixture("unsigned.deb"));
+}
+
 #[test]
 fn the_record_names_each_rewritten_package_and_keeps_its_preserved_digest() {
     if !tools_present(&["gpg", "openssl"]) {
@@ -1343,13 +1373,11 @@ fn the_publish_requirements_name_the_signers_and_what_each_key_reads() {
         ]
     );
 
-    for word in ["sign", "package-sign"] {
-        let ctx = TestContextBuilder::new()
-            .crates(vec![app_crate(&config)])
-            .skip_stages(vec![word.to_string()])
-            .build();
-        assert!(shown(&ctx).is_empty(), "--skip={word}");
-    }
+    let ctx = TestContextBuilder::new()
+        .crates(vec![app_crate(&config)])
+        .skip_stages(vec!["sign".to_string()])
+        .build();
+    assert!(shown(&ctx).is_empty(), "--skip=sign");
 }
 
 /// Acceptance run over real packages, outside the suite: with

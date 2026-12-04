@@ -45,14 +45,16 @@ mod record;
 #[cfg(test)]
 mod tests;
 
-use consumers::unsigned_skip_word;
+use consumers::UNSIGNED_SKIP_WORD;
 pub use consumers::{package_consumers, packages_fully_deselected, publish_env_requirements};
 pub use record::{EmbeddedSignatureRecord, RecordedPackage, SignatureAction};
 
 use gpg::GpgKey;
 use openssl::ApkKey;
 
-/// The stage's name, its `--skip` word and the prefix of its errors.
+/// The stage's name and the prefix of its errors. It is no `--skip` word:
+/// a stage named in `--skip` never runs, and this one has to run under
+/// `--skip=sign` to take the build's signature out.
 pub(crate) const STAGE: &str = "package-sign";
 
 /// The artifact metadata key holding the key a package's embedded signature
@@ -693,11 +695,7 @@ impl Run<'_> {
 
     /// The package's path as the record names it.
     fn recorded_path(&self, package: &Package) -> String {
-        let relative = package
-            .path
-            .strip_prefix(&self.dist)
-            .unwrap_or(&package.path);
-        relative.to_string_lossy().replace('\\', "/")
+        anodizer_core::dist::dist_relative(&package.path, &self.dist)
     }
 
     /// The record entry of `rewrite`, added to the record. The record is
@@ -745,6 +743,15 @@ fn key_unavailable(block: &Block, package: &Package, why: &str, carried: &str) -
     )
 }
 
+/// Why a run that skips the checksum stage cannot write `package` again:
+/// the checksum files would keep the digest of the bytes the dist held.
+fn stale_checksums(package: &str) -> String {
+    format!(
+        "package-sign: this run writes the signature inside {package} again, so the checksum \
+         files must be rewritten; remove checksum from --skip"
+    )
+}
+
 /// The part of a render error after its field name.
 fn render_cause(error: &anyhow::Error) -> String {
     let text = format!("{error:#}");
@@ -771,7 +778,8 @@ pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
         log.status(SKIPPED_NO_CONSUMER);
         return Ok(());
     }
-    let skip_word = unsigned_skip_word(ctx);
+    let unsigned = ctx.should_skip(UNSIGNED_SKIP_WORD);
+    let checksum_skipped = ctx.should_skip("checksum");
     let dry_run = ctx.is_dry_run();
     let dist = ctx.config.dist.clone();
     let wanted_time = anodizer_core::sde::reproducible_epoch_with_env(
@@ -808,7 +816,7 @@ pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
                 let signed = bytes
                     .windows(MSIX_SIGNATURE_ENTRY.len())
                     .any(|w| w == MSIX_SIGNATURE_ENTRY);
-                if skip_word.is_none() && !signed {
+                if !unsigned && !signed {
                     bail!(
                         "package-sign: {} was built without the release certificate and \
                          anodizer cannot sign an msix at publish; build it with {}.pfx_file \
@@ -822,7 +830,7 @@ pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
         };
         let existing = sig::read(format, &bytes)?;
 
-        let rewrite = if let Some(word) = skip_word {
+        let rewrite = if unsigned {
             if existing.is_none() {
                 continue;
             }
@@ -835,7 +843,7 @@ pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
                 action: SignatureAction::Stripped,
                 key: None,
                 line: format!(
-                    "stripped the embedded signature of {} (--skip={word})",
+                    "stripped the embedded signature of {} (--skip={UNSIGNED_SKIP_WORD})",
                     package.name
                 ),
             }
@@ -896,6 +904,9 @@ pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
         if dry_run {
             continue;
         }
+        if checksum_skipped {
+            bail!(stale_checksums(&package.name));
+        }
         let record = run.record_rewrite(package, format, &bytes, &rewrite)?;
         let record_path = EmbeddedSignatureRecord::path(&run.dist);
         anodizer_core::fs_atomic::atomic_write_str(&record_path, &record).with_context(|| {
@@ -916,6 +927,7 @@ pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
             // The digest recorded for the preserved bytes no longer names
             // the file; the checksum stage computes the new one.
             artifact.metadata.remove("sha256");
+            artifact.metadata.remove("Checksum");
             match &rewrite.key {
                 Some(key) => artifact
                     .metadata
@@ -929,6 +941,12 @@ pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
         log.status(&rewrite.line);
     }
 
+    if checksum_skipped && would_sign + would_strip > 0 {
+        log.warn(&format!(
+            "a real run fails here: {}",
+            stale_checksums("each package")
+        ));
+    }
     if would_sign > 0 {
         log.status(&format!(
             "(dry-run) would re-sign {}",

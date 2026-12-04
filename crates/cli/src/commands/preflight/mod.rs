@@ -146,6 +146,26 @@ const GATED_STAGES: &[GatedStage] = &[
     },
     gated_stage!("nfpm", Skip, anodizer_stage_nfpm::env_requirements),
     gated_stage!("srpm", Skip, anodizer_stage_srpm::env_requirements),
+    // The publish-only pipeline alone signs packages again, with the key
+    // each package `signature:` block names; a release that builds its
+    // packages reads the same keys through the nfpm and srpm rows. The
+    // stage is no `--skip` word, so the `Skip` gate never turns the row
+    // off: `publish_env_requirements` returns nothing under `--skip=sign`
+    // (the signatures are taken out, with no key) and when no selected
+    // publisher uploads a package, the two cases the stage itself reads.
+    GatedStage {
+        stage: "package-sign",
+        gate: StageGate::Skip,
+        requirements: |ctx, scope| {
+            if scope != PreflightScope::PublishOnly {
+                return Vec::new();
+            }
+            vec![(
+                "stage:package-sign".to_string(),
+                anodizer_stage_nfpm::publish_env_requirements(ctx),
+            )]
+        },
+    },
     gated_stage!(
         "snapcraft",
         Skip,

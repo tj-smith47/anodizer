@@ -686,9 +686,11 @@ crates:
           postinstall: packaging/nfpm/postinstall.sh
         apk:
           signature:
-            # apk-tools uses its own RSA-PSS scheme, not OpenPGP. nfpm's apk
-            # packager parses the key via Go's `pem.Decode`, so the file at
-            # this path must be a raw PEM RSA private key, not the GPG-armored
+            # An apk signature is RSA PKCS#1 v1.5 over a SHA-1 digest of the
+            # control segment (nfpm `internal/sign/rsa.go`), not OpenPGP.
+            # nfpm's apk packager parses the key via Go's `pem.Decode`, so
+            # the file at this path must be a raw PEM RSA private key, not
+            # the GPG-armored
             # `-----BEGIN PGP PRIVATE KEY BLOCK-----` deb / rpm consume.
             # Provisioned by the `apk-private-key` step in anodizer-action,
             # which writes the `APK_PRIVATE_KEY` repo secret to a temp file

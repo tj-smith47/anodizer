@@ -377,13 +377,6 @@ pub(super) fn run_one_crate_dist(
         anodizer_core::text::count_noun(preserved.artifacts.len(), "artifact", "artifacts"),
     ));
 
-    // Holds the determinism-check → publish-only safety invariant: hash
-    // every preserved artifact's bytes BEFORE the commit cross-check
-    // and any registry mutation. A mismatch here means the dist tree
-    // is no longer the bytes the harness verified — refuse to ship
-    // rather than re-sign corrupted input.
-    hash_verify_preserved_dist(&preserved, &dist)?;
-
     // Commit / version cross-checks across shards now live inside
     // `merge_preserved_contexts` — they're part of the merge contract,
     // not a separate post-processing step.
@@ -458,6 +451,12 @@ pub(super) fn run_one_crate_dist(
     // hand-edited manifest; re-signing duplicate entries would
     // produce double-emit confusion in SignStage / ReleaseStage.
     detect_duplicate_artifact_paths(ctx)?;
+
+    // Hash every preserved artifact before anything on disk changes: a
+    // mismatch means the dist is no longer the bytes the determinism check
+    // compared. It runs once the registry is loaded because the registry
+    // names the files this run's stages write again.
+    hash_verify_preserved_dist(&preserved, &dist, &regenerated_paths(ctx, &dist))?;
 
     // Strip ephemeral signatures / certificates
     // Defensive: the harness skips SignStage when production keys are
@@ -541,15 +540,11 @@ pub(super) fn run_one_crate_dist(
     // entry already points here; no `add` needed.
     crate::commands::helpers::write_metadata_json(ctx, config, log)?;
 
-    // Run the extended publish pipeline
-    // `build_publish_only_pipeline` prepends `SignStage` ahead of the
-    // usual release / blob / publish / snapcraft-publish chain — the
-    // head SignStage is the production-keys re-sign pass that overlays
-    // shippable signatures on the byte-stable preserved archives.
-    // Distinct from `build_publish_pipeline` (consumed by `anodizer
-    // publish`) which does NOT prepend SignStage; conflating them
-    // would silently introduce a new credential requirement to
-    // `anodizer publish`.
+    // `build_publish_only_pipeline` puts the release keys' work
+    // (package-sign, checksum, attest, sign) ahead of the usual release /
+    // blob / publish / snapcraft-publish chain. `build_publish_pipeline`
+    // (`anodizer publish`) has none of it; conflating them would add a
+    // credential requirement to `anodizer publish`.
     let p = pipeline::build_publish_only_pipeline();
     let result = p.run(ctx, log);
 
@@ -588,6 +583,25 @@ pub(super) fn run_one_crate_dist(
     result
 }
 
+/// The dist-relative paths (`/` separators) of the files this run's stages
+/// write again from the digests of the artifacts as they are when the
+/// stage runs: the checksum files unless `checksum` is skipped, and the
+/// attestation subjects manifest and statement unless `attest` is.
+pub(super) fn regenerated_paths(ctx: &Context, dist: &Path) -> std::collections::BTreeSet<String> {
+    use anodizer_core::artifact::ArtifactKind;
+    let checksum = !ctx.should_skip("checksum");
+    let attest = !ctx.should_skip("attest");
+    ctx.artifacts
+        .all()
+        .iter()
+        .filter(|a| {
+            (checksum && a.kind == ArtifactKind::Checksum)
+                || (attest && anodizer_stage_attest::is_attestation_output(a))
+        })
+        .map(|a| anodizer_core::dist::dist_relative(&a.path, dist))
+        .collect()
+}
+
 /// Whether `a` is a raw binary the determinism harness did not preserve.
 ///
 /// `preserve_raw_binaries` copies each raw binary to
@@ -615,16 +629,12 @@ pub(super) fn is_unpreserved_raw_binary(a: &anodizer_core::artifact::Artifact) -
 /// the ephemeral artifacts — which then get UPLOADED by `ReleaseStage`.
 /// They must be removed at the source.
 ///
-/// Symmetry note: any non-signature/certificate artifact remains
-/// untouched, including any `Checksum` entries — re-signing produces
-/// a new signature blob but the underlying archive bytes (which the
-/// checksums are computed from) are unchanged, so the checksums
-/// still match. `ChecksumStage` nonetheless runs in the publish-only
-/// pipeline right after the head `SignStage`
-/// (see `pipeline::builders::build_publish_only_pipeline`): the
-/// byte-deterministic recompute refreshes the checksum manifest over
-/// the production-signed tree and backfills the `sha256` metadata
-/// that the determinism-stripped `artifacts.json` omits.
+/// Every other artifact stays, the `Checksum` entries included:
+/// `ChecksumStage` runs in the publish-only pipeline after
+/// `PackageSignStage` (see `pipeline::builders::build_publish_only_pipeline`),
+/// writes the checksum files over the packages as the release key signed
+/// them, and gives each artifact the `sha256` metadata `artifacts.json`
+/// leaves out.
 pub(super) fn strip_ephemeral_signatures(ctx: &mut Context, log: &StageLogger) {
     use anodizer_core::artifact::ArtifactKind;
     let stale_paths: Vec<std::path::PathBuf> = ctx

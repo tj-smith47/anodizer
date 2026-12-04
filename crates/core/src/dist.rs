@@ -92,6 +92,34 @@ pub fn layout_roots(dist: &Path) -> Vec<PathBuf> {
     roots
 }
 
+/// `path` relative to `dist`, compared component by component with any
+/// leading `./` left out of both, or `None` when `path` is not under it.
+///
+/// The default dist is written `./dist` while the artifact registry stores
+/// `dist/<file>`, so a plain `strip_prefix` finds no artifact under it.
+pub fn under_dist<'a>(path: &'a Path, dist: &Path) -> Option<&'a Path> {
+    fn without_cur_dir(p: &Path) -> std::path::Components<'_> {
+        let mut c = p.components();
+        while c.as_path().starts_with(".") {
+            c.next();
+        }
+        c
+    }
+    without_cur_dir(path)
+        .as_path()
+        .strip_prefix(without_cur_dir(dist).as_path())
+        .ok()
+}
+
+/// `path` as a record of `dist` names it: relative to the dist root with
+/// `/` separators, or the path as given when it is not under the root.
+pub fn dist_relative(path: &Path, dist: &Path) -> String {
+    under_dist(path, dist)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +181,32 @@ mod tests {
                 tmp.path().join("mid"),
                 tmp.path().join("zeta"),
             ]
+        );
+    }
+
+    /// The default dist is `./dist` and the registry stores `dist/<file>`:
+    /// both name the same root.
+    #[test]
+    fn a_dist_relative_path_reads_past_a_leading_current_directory() {
+        for (path, dist) in [
+            ("dist/linux/app.deb", "./dist"),
+            ("./dist/linux/app.deb", "dist"),
+            ("./dist/linux/app.deb", "./dist"),
+            ("/abs/dist/linux/app.deb", "/abs/dist"),
+        ] {
+            assert_eq!(
+                dist_relative(Path::new(path), Path::new(dist)),
+                "linux/app.deb",
+                "{path} under {dist}"
+            );
+        }
+        assert_eq!(
+            dist_relative(Path::new("elsewhere/app.deb"), Path::new("./dist")),
+            "elsewhere/app.deb"
+        );
+        assert_eq!(
+            dist_relative(Path::new("dist/core/app.deb"), Path::new("./dist/app")),
+            "dist/core/app.deb"
         );
     }
 }

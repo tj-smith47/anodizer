@@ -235,72 +235,48 @@ pub fn build_publish_pipeline() -> Pipeline {
     p
 }
 
-/// Build the pipeline for `anodizer release --publish-only`:
-/// `[ChangelogStage, SignStage, ReleaseStage, BlobStage,
-/// PublishStage, SnapcraftPublishStage, AnnounceStage]`. The head
-/// `SignStage` is the production-keys re-sign pass — the preserved
-/// dist's archive bytes are byte-stable (the determinism check
-/// verified that) but their `.sig`/`.asc` signatures are either
-/// missing entirely (harness skips Sign when prod keys are exported
-/// on the runner) or ephemeral (harness ran without prod keys).
+/// Build the pipeline for `anodizer release --publish-only`: the integrity
+/// prefix `changelog, package-sign, checksum, attest, sign`, then the
+/// publish tail every publishing pipeline shares ([`push_publish_tail`]).
 ///
-/// **Ordering invariants**:
-/// - `ChangelogStage` runs first. It is a pure GitHub API call with
-///   no artifact dependency, and `ReleaseStage::build_release_json`
-///   reads `ctx.stage_outputs.changelogs` to populate the GitHub
-///   release body — so it MUST run before `ReleaseStage`. Placing
-///   it at the head also means a GitHub API failure aborts before
-///   any signing work is performed.
-/// - `AnnounceStage` runs last, matching `build_merge_pipeline` and
-///   `build_release_pipeline`. The stage's internal
-///   `required_publishers` gate then sees the final publish report
-///   and only fires notifications on a passing publish.
+/// A preserved dist holds the bytes the determinism check compared. What it
+/// cannot hold is anything made with the release keys: the harness signs
+/// with keys of its own, or skips signing. The prefix puts the release
+/// keys' work on those bytes, each step reading what the one before wrote:
 ///
-/// **Idempotence requirement on SignStage**: must be safe to re-run
-/// on a dist whose existing `.sig`/`.asc` files are already
-/// production signatures (gpg/cosign `--output` semantics overwrite
-/// in place; `helpers::should_sign_artifact` excludes
-/// `Signature`/`Certificate` artifact kinds from the `all`/`any`
-/// filters so re-running can't produce `*.sig.sig` chains). The
-/// publish-only entry point ALSO strips any *ephemeral* harness
-/// signature/certificate artifacts up-front in
-/// `commands/release/publish_only::strip_ephemeral_signatures` so
-/// the head SignStage only sees the underlying archives.
+/// | Stage | Does |
+/// |---|---|
+/// | `changelog` | fetches the release notes the release stage puts in the release body; first, so a failed fetch stops the run before any signing |
+/// | `package-sign` | replaces the signature inside each deb, rpm, apk and source rpm with one made by the release key, or takes it out under `--skip=sign` |
+/// | `checksum` | hashes the packages as they now are, writes the checksum files and gives every artifact the `sha256` the publishers' manifests need |
+/// | `attest` | writes the subjects manifest and the emit-mode statement from those digests |
+/// | `sign` | signs the artifacts, the final checksum files and the final statement |
 ///
-/// Cross-platform packagers (msi/nsis/dmg/pkg/appbundle/flatpak/etc.)
-/// that the harness's default stage list doesn't cover are expected
-/// to have run in the upstream harness pipeline before preserve-dist
-/// captured the tree — those stages are added to the harness's stage
-/// list in CI and their outputs end up under `dist/`. The publish-only
-/// pipeline therefore consumes the full artifact set as-is and does
-/// not re-run any artifact-producing stages.
+/// `package-sign` is no `--skip` word: the pipeline drops a stage named in
+/// `--skip` before it runs, and this one has to run under `--skip=sign` to
+/// take the build's signature out of each package.
+///
+/// The sign stage is safe to run again over a dist an earlier publish run
+/// signed: it removes a signature it is about to write, and the entry point
+/// drops the signature and certificate artifacts the dist arrived with
+/// (`commands/release/publish_only::strip_ephemeral_signatures`), so no
+/// signature is signed.
+///
+/// No artifact-producing stage runs here: the packagers ran in the build
+/// that the dist was preserved from.
 pub(crate) fn build_publish_only_pipeline() -> Pipeline {
     use anodizer_stage_attest::AttestStage;
     use anodizer_stage_changelog::ChangelogStage;
     use anodizer_stage_checksum::ChecksumStage;
+    use anodizer_stage_nfpm::PackageSignStage;
     use anodizer_stage_sign::SignStage;
 
-    // Divergent integrity prefix: unlike the from-scratch builders (which run
-    // checksum→attest→sign), publish-only PREPENDS SignStage to re-sign the
-    // preserved dist's byte-stable archives with production keys, then RE-RUNS
-    // ChecksumStage over those signed bytes, and OMITS the from-scratch
-    // EmissionValidateStage (the preserved dist is consumed as-is). The
-    // identical publish-side tail is shared via `push_publish_tail`.
     let mut p = Pipeline::new();
     p.add(Box::new(ChangelogStage));
-    p.add(Box::new(SignStage));
-    // ChecksumStage between SignStage and PublishStage hashes the
-    // production-signed bytes and backfills `sha256` onto every
-    // artifact so each publisher sees the metadata its manifest
-    // schema requires. The recompute is byte-deterministic, so this
-    // is idempotent across re-runs.
+    p.add(Box::new(PackageSignStage));
     p.add(Box::new(ChecksumStage));
-    // AttestStage re-derives the subjects manifest from the recomputed
-    // digests and re-registers the emit-mode in-toto statement (byte-stable,
-    // so its preserved upstream signature still matches) so ReleaseStage
-    // uploads both. The emit-mode statement is signed in the upstream harness
-    // run that produced the preserved dist; no re-sign happens here.
     p.add(Box::new(AttestStage));
+    p.add(Box::new(SignStage));
     push_publish_tail(&mut p);
     p
 }
@@ -644,9 +620,8 @@ mod tests {
 
     #[test]
     fn publish_only_pipeline_runs_sign_before_release() {
-        // SignStage must be at the HEAD of the publish-only pipeline
-        // so production signatures reach the preserved archives
-        // BEFORE ReleaseStage uploads them.
+        // The release keys' signatures must exist before the release
+        // stage uploads the archives they sign.
         let p = build_publish_only_pipeline();
         let names = p.stage_names();
         let sign_idx = names
@@ -724,35 +699,56 @@ mod tests {
         );
     }
 
-    /// Stage order: SignStage → ChecksumStage → PublishStage.
-    /// ChecksumStage must follow Sign so signed bytes are what get
-    /// hashed, and must precede Publish so every publisher
-    /// (winget, chocolatey, scoop, krew, …) sees per-artifact
-    /// `sha256` metadata its manifest schema requires.
+    /// The publish-only integrity prefix, in order: the packages take the
+    /// release key's signature before anything hashes them, and the sign
+    /// stage signs the checksum files and the statement written from those
+    /// hashes.
     #[test]
-    fn publish_only_pipeline_runs_checksum_before_publish_after_sign() {
-        let p = build_publish_only_pipeline();
-        let names = p.stage_names();
-        let checksum_idx = names
-            .iter()
-            .position(|n| *n == "checksum")
-            .expect("publish-only pipeline must include checksum stage");
-        let sign_idx = names
-            .iter()
-            .position(|n| *n == "sign")
-            .expect("publish-only pipeline must include sign stage");
-        let publish_idx = names
-            .iter()
-            .position(|n| *n == "publish")
-            .expect("publish-only pipeline must include publish stage");
-        assert!(
-            sign_idx < checksum_idx,
-            "checksum (idx {checksum_idx}) must follow sign (idx {sign_idx}) so production-signed bytes get hashed; got {names:?}"
+    fn publish_only_pipeline_signs_packages_then_hashes_then_attests_then_signs() {
+        let pipeline = build_publish_only_pipeline();
+        let names = pipeline.stage_names();
+        assert_eq!(
+            names[..6],
+            [
+                "changelog",
+                "package-sign",
+                "checksum",
+                "attest",
+                "sign",
+                "before-publish"
+            ],
+            "{names:?}"
         );
+        let publish_idx = idx(&names, "publish", "build_publish_only_pipeline");
         assert!(
-            checksum_idx < publish_idx,
-            "checksum (idx {checksum_idx}) must precede publish (idx {publish_idx}) so publishers see sha256 metadata; got {names:?}"
+            idx(&names, "checksum", "build_publish_only_pipeline") < publish_idx,
+            "checksum precedes publish so publishers see sha256 metadata; got {names:?}"
         );
+    }
+
+    /// Only the publish-only pipeline signs packages again: every other
+    /// pipeline packs them with the runner's own keys.
+    #[test]
+    fn only_the_publish_only_pipeline_runs_package_sign() {
+        type NamedBuilder = (fn() -> Pipeline, &'static str);
+        let others: [NamedBuilder; 3] = [
+            (build_release_pipeline, "build_release_pipeline"),
+            (build_publish_pipeline, "build_publish_pipeline"),
+            (build_merge_pipeline, "build_merge_pipeline"),
+        ];
+        for (build, name) in others {
+            assert!(
+                !build().stage_names().contains(&"package-sign"),
+                "{name} runs package-sign"
+            );
+        }
+    }
+
+    /// `package-sign` is no `--skip` word, so `--skip=sign` cannot drop the
+    /// stage that takes the build's signature out of each package.
+    #[test]
+    fn package_sign_is_no_skip_word() {
+        assert!(!anodizer_core::context::VALID_RELEASE_SKIPS.contains(&"package-sign"));
     }
 
     /// Assert the terminal-stage invariant shared by every publishing

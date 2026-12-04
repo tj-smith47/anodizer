@@ -1790,6 +1790,11 @@ struct GpgHome {
 
 impl GpgHome {
     fn new() -> Self {
+        Self::with_key("default", "default")
+    }
+
+    /// A home holding one key of `algorithm` with the capabilities `usage`.
+    fn with_key(algorithm: &'static str, usage: &'static str) -> Self {
         let home = TempDir::new().unwrap();
         let value = anodizer_core::harness_signing::path_for_subprocess_env(home.path());
         let out = anodizer_core::test_helpers::output_with_spawn_retry(
@@ -1801,8 +1806,8 @@ impl GpgHome {
                     "",
                     "--quick-gen-key",
                     "release-test@example.invalid",
-                    "default",
-                    "default",
+                    algorithm,
+                    usage,
                     "never",
                 ]);
                 cmd
@@ -1815,6 +1820,50 @@ impl GpgHome {
             String::from_utf8_lossy(&out.stderr)
         );
         Self { _dir: home, value }
+    }
+
+    /// What `gpg <args>` prints in this home.
+    fn gpg(&self, args: &[&str]) -> Vec<u8> {
+        let out = anodizer_core::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = Command::new("gpg");
+                cmd.env("GNUPGHOME", &self.value)
+                    .args(["--batch", "--no-tty", "--pinentry-mode", "loopback"])
+                    .args(["--passphrase", ""])
+                    .args(args);
+                cmd
+            },
+            "gpg",
+        );
+        assert!(
+            out.status.success(),
+            "gpg {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+
+    /// Whether gpg, holding this home's key, accepts `signature` over
+    /// `message`.
+    fn verifies(&self, message: &[u8], signature: &[u8]) -> bool {
+        let scratch = TempDir::new().unwrap();
+        let message_path = scratch.path().join("message");
+        let signature_path = scratch.path().join("signature");
+        std::fs::write(&message_path, message).unwrap();
+        std::fs::write(&signature_path, signature).unwrap();
+        anodizer_core::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = Command::new("gpg");
+                cmd.env("GNUPGHOME", &self.value)
+                    .args(["--batch", "--no-tty", "--verify"])
+                    .arg(&signature_path)
+                    .arg(&message_path);
+                cmd
+            },
+            "gpg",
+        )
+        .status
+        .success()
     }
 }
 
@@ -2244,3 +2293,655 @@ fn disagreeing_release_cases() -> Vec<(String, (&'static Mode, &'static str))> {
 case_tests!(crates_sharing_a_release_that_disagree_are_refused_before_it_is_created:
     disagreeing_release_cases => crates_sharing_a_release_that_disagree_are_refused_before_it_is_created
     { lockstep_draft, lockstep_asset, workspaces_draft, workspaces_asset });
+
+/// A config layout of the package-signing tests: a config mode and whether
+/// each crate's preserved dist sits under `dist/<crate>/`, as the CI matrix
+/// leaves it for crates on their own tags.
+struct Layout {
+    label: &'static str,
+    mode: &'static Mode,
+    crate_dists: bool,
+}
+
+/// Top-level `crates:` on their own tag families.
+static OWN_TAGS: Mode = Mode {
+    name: "own-tags",
+    crates: &[
+        ("core", "core-v{{ Version }}", "core-v1.0.0"),
+        ("app", "app-v{{ Version }}", "app-v1.0.0"),
+    ],
+};
+
+static LAYOUTS: [Layout; 4] = [
+    Layout {
+        label: "single",
+        mode: &MODES[0],
+        crate_dists: false,
+    },
+    Layout {
+        label: "lockstep",
+        mode: &MODES[1],
+        crate_dists: false,
+    },
+    Layout {
+        label: "per_crate",
+        mode: &OWN_TAGS,
+        crate_dists: true,
+    },
+    Layout {
+        label: "workspaces",
+        mode: &MODES[2],
+        crate_dists: false,
+    },
+];
+
+fn layouts() -> Vec<(String, &'static Layout)> {
+    LAYOUTS.iter().map(|l| (l.label.to_string(), l)).collect()
+}
+
+const PACKAGE_FORMATS: [&str; 3] = ["deb", "rpm", "apk"];
+
+fn package_fixture(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/src/package_signature/fixtures")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn package_format(ext: &str) -> anodizer_core::package_signature::PackageFormat {
+    anodizer_core::package_signature::PackageFormat::from_packager(ext).unwrap()
+}
+
+fn package_name(crate_name: &str, ext: &str) -> String {
+    format!("{crate_name}_1.0.0_linux_amd64.{ext}")
+}
+
+impl Layout {
+    /// Each dist root with the crates whose packages it holds.
+    fn roots(&self, dir: &Path) -> Vec<(PathBuf, Vec<&'static str>)> {
+        let names = self.mode.crates.iter().map(|(name, ..)| *name);
+        if self.crate_dists {
+            names
+                .map(|name| (dir.join("dist").join(name), vec![name]))
+                .collect()
+        } else {
+            vec![(dir.join("dist"), names.collect())]
+        }
+    }
+
+    /// Where each package is on disk, by file name.
+    fn packages(&self, dir: &Path) -> BTreeMap<String, PathBuf> {
+        let mut out = BTreeMap::new();
+        for (root, crates) in self.roots(dir) {
+            for name in crates {
+                for ext in PACKAGE_FORMATS {
+                    let file = package_name(name, ext);
+                    out.insert(file.clone(), root.join("linux").join(file));
+                }
+            }
+        }
+        out
+    }
+
+    fn publish_only(&self) -> Vec<&'static str> {
+        let mut args = vec!["release"];
+        args.extend(self.mode.scope());
+        args.extend(["--publish-only", "--skip=preflight,announce,verify-release"]);
+        args
+    }
+}
+
+/// The release keys of a package-signing run: a gpg home whose key signs
+/// the deb, the rpm and the checksum file, and an RSA key for the apk.
+struct ReleaseKeys {
+    gpg: GpgHome,
+    key_id: String,
+    files: TempDir,
+}
+
+impl ReleaseKeys {
+    fn new() -> Self {
+        let gpg = GpgHome::with_key("rsa2048", "sign");
+        let listing = String::from_utf8(gpg.gpg(&["--with-colons", "--list-secret-keys"])).unwrap();
+        let key_id = listing
+            .lines()
+            .find(|l| l.starts_with("sec:"))
+            .and_then(|l| l.split(':').nth(4))
+            .expect("the secret key's id")
+            .to_uppercase();
+        let files = TempDir::new().unwrap();
+        std::fs::write(
+            files.path().join("release.asc"),
+            gpg.gpg(&["--armor", "--export-secret-keys"]),
+        )
+        .unwrap();
+        for args in [
+            vec!["genrsa", "-out", "apk.pem", "2048"],
+            vec!["pkey", "-in", "apk.pem", "-pubout", "-out", "apk.pub"],
+        ] {
+            let out = Command::new("openssl")
+                .current_dir(files.path())
+                .args(&args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "openssl {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        Self { gpg, key_id, files }
+    }
+
+    fn gpg_key(&self) -> PathBuf {
+        self.files.path().join("release.asc")
+    }
+
+    fn apk_key(&self) -> PathBuf {
+        self.files.path().join("apk.pem")
+    }
+
+    /// Whether openssl accepts the apk's signature over its control segment
+    /// with the release key's public half.
+    fn openssl_verifies(&self, apk: &[u8]) -> bool {
+        use anodizer_core::package_signature::{EmbeddedSignature, Messages, messages, read};
+        let format = package_format("apk");
+        let Some(EmbeddedSignature::Apk { signature, .. }) = read(format, apk).unwrap() else {
+            return false;
+        };
+        let Messages::Apk(control) = messages(format, apk).unwrap() else {
+            return false;
+        };
+        std::fs::write(self.files.path().join("control"), control).unwrap();
+        std::fs::write(self.files.path().join("signature"), signature).unwrap();
+        Command::new("openssl")
+            .current_dir(self.files.path())
+            .args(["dgst", "-sha1", "-verify", "apk.pub"])
+            .args(["-signature", "signature", "control"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+}
+
+/// Whether gpg and openssl are here to make the release keys. Under `CI`
+/// their absence fails the test.
+fn signing_tools_present() -> bool {
+    let missing: Vec<&str> = ["gpg", "openssl"]
+        .into_iter()
+        .filter(|tool| {
+            // `openssl --version` is refused by some builds; `version` is not.
+            !Command::new(tool)
+                .arg(if *tool == "openssl" {
+                    "version"
+                } else {
+                    "--version"
+                })
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
+        .collect();
+    if missing.is_empty() {
+        return true;
+    }
+    assert!(
+        !anodizer_core::env_source::runs_under_ci(),
+        "{} missing from PATH on a CI runner",
+        missing.join(", ")
+    );
+    eprintln!("SKIP: {} missing from PATH", missing.join(", "));
+    false
+}
+
+/// A repository of `layout` whose crates each pack a deb, an rpm and an apk
+/// signed with the keys `PKG_GPG_KEY` and `PKG_APK_KEY` name, with its
+/// checksum file signed, and a preserved dist holding each package as a
+/// determinism build left it: signed by another key.
+fn package_repository(dir: &Path, layout: &Layout, api: SocketAddr) {
+    let mode = layout.mode;
+    repository(dir, mode, api);
+    let indent = if mode.workspace() { "    " } else { "" };
+    let release = format!("{indent}        name: widget\n");
+    let nfpms = format!(
+        "{indent}    nfpms:\n\
+         {indent}      - id: pkgs\n\
+         {indent}        formats: [deb, rpm, apk]\n\
+         {indent}        deb: {{ signature: {{ key_file: \"{{{{ .Env.PKG_GPG_KEY }}}}\" }} }}\n\
+         {indent}        rpm: {{ signature: {{ key_file: \"{{{{ .Env.PKG_GPG_KEY }}}}\" }} }}\n\
+         {indent}        apk: {{ signature: {{ key_file: \"{{{{ .Env.PKG_APK_KEY }}}}\", key_name: release }} }}\n"
+    );
+    amend_config(dir, mode, |yaml| {
+        assert!(yaml.contains(&release), "{yaml}");
+        format!(
+            "{}signs:\n  - artifacts: checksum\n",
+            yaml.replace(&release, &format!("{release}{nfpms}"))
+        )
+    });
+    let head = anodizer_core::test_helpers::output_with_spawn_retry(
+        || {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(dir).args(["rev-parse", "HEAD"]);
+            cmd
+        },
+        "git",
+    );
+    let head = String::from_utf8(head.stdout).unwrap();
+    let host = common::host_triple();
+    for (root, crates) in layout.roots(dir) {
+        std::fs::create_dir_all(root.join("linux")).unwrap();
+        let mut artifacts = Vec::new();
+        let mut entries = Vec::new();
+        for name in crates {
+            for ext in PACKAGE_FORMATS {
+                let file = package_name(name, ext);
+                let bytes = package_fixture(&format!("signed.{ext}"));
+                let path = root.join("linux").join(&file);
+                std::fs::write(&path, &bytes).unwrap();
+                artifacts.push(serde_json::json!({
+                    "kind": "linux_package",
+                    "name": file,
+                    "path": path,
+                    "target": host,
+                    "crate_name": name,
+                    "metadata": { "format": ext, "id": "pkgs" },
+                }));
+                entries.push(serde_json::json!({
+                    "name": file,
+                    "path": format!("linux/{file}"),
+                    "sha256": format!("sha256:{}", sha256_hex(&bytes)),
+                    "size": bytes.len(),
+                }));
+            }
+        }
+        std::fs::write(
+            root.join("artifacts.json"),
+            serde_json::Value::Array(artifacts).to_string(),
+        )
+        .unwrap();
+        let context = serde_json::json!({
+            "artifacts": entries,
+            "targets": [host],
+            "version": "1.0.0",
+            "commit": head.trim(),
+        });
+        std::fs::write(root.join("context.json"), context.to_string()).unwrap();
+    }
+}
+
+/// The bytes of the asset `name`, on whichever release holds it.
+fn uploaded(github: &Github, name: &str) -> Option<Vec<u8>> {
+    github
+        .contents
+        .iter()
+        .find(|((_, asset), _)| asset == name)
+        .map(|(_, (_, bytes))| bytes.clone())
+}
+
+fn package_bytes(layout: &Layout, dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    layout
+        .packages(dir)
+        .into_iter()
+        .map(|(name, path)| (name, std::fs::read(path).unwrap()))
+        .collect()
+}
+
+/// A publish-only run over a preserved dist ships each deb, rpm and apk
+/// signed by the release key, with the checksum file listing the bytes
+/// uploaded and its signature made over that file; the same run again
+/// leaves every package as it is; a package altered afterwards is refused.
+fn a_publish_only_run_ships_packages_signed_by_the_release_key_in_every_config_mode(
+    layout: &'static Layout,
+) {
+    use anodizer_core::package_signature::{EmbeddedSignature, Messages, messages, read};
+    if !signing_tools_present() {
+        return;
+    }
+    let label = layout.label;
+    let keys = ReleaseKeys::new();
+    let (gpg_key, apk_key) = (keys.gpg_key(), keys.apk_key());
+    let envs = [
+        ("GNUPGHOME", Path::new(&keys.gpg.value)),
+        ("PKG_GPG_KEY", gpg_key.as_path()),
+        ("PKG_APK_KEY", apk_key.as_path()),
+    ];
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, github) = spawn_github(Uploads::AcceptAll);
+    package_repository(dir, layout, api);
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+    let args = layout.publish_only();
+
+    let (ok, text) = run_with(dir, gh.path(), &args, Some(TOKEN), &envs);
+    assert!(ok, "{label}: the run publishes:\n{text}");
+    let signed = package_bytes(layout, dir);
+    {
+        let github = github.lock().unwrap();
+        for (name, on_disk) in &signed {
+            let ext = name.rsplit('.').next().unwrap();
+            let format = package_format(ext);
+            let sent = uploaded(&github, name)
+                .unwrap_or_else(|| panic!("{label}: {name} is uploaded:\n{text}"));
+            assert_eq!(
+                &sent, on_disk,
+                "{label}: {name} is uploaded as the dist holds it"
+            );
+            assert_ne!(
+                sent,
+                package_fixture(&format!("signed.{ext}")),
+                "{label}: {name} no longer carries the build's signature"
+            );
+            let signature = read(format, &sent)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{label}: {name} carries a signature"));
+            match (&signature, messages(format, &sent).unwrap()) {
+                (EmbeddedSignature::Apk { .. }, _) => {
+                    assert_eq!(signature.apk_key_name(), Some("release.rsa.pub"), "{label}");
+                    assert!(
+                        keys.openssl_verifies(&sent),
+                        "{label}: openssl accepts {name}"
+                    );
+                }
+                (EmbeddedSignature::Deb { armored, .. }, Messages::Deb(message)) => {
+                    assert_eq!(
+                        signature.issuer_key_ids(),
+                        std::slice::from_ref(&keys.key_id),
+                        "{label}"
+                    );
+                    assert!(
+                        keys.gpg.verifies(&message, armored),
+                        "{label}: gpg accepts {name}"
+                    );
+                }
+                _ => assert_eq!(
+                    signature.issuer_key_ids(),
+                    std::slice::from_ref(&keys.key_id),
+                    "{label}: {name}"
+                ),
+            }
+        }
+        let listed = assert_checksums_list_the_release(label, &github);
+        for name in signed.keys() {
+            assert!(
+                listed.values().flatten().any(|l| l == name),
+                "{label}: a checksum file lists {name}: {listed:?}"
+            );
+        }
+        let signatures: Vec<&String> = github
+            .attached
+            .values()
+            .flatten()
+            .filter(|n| n.ends_with("checksums.txt.sig"))
+            .collect();
+        assert!(!signatures.is_empty(), "{label}: {:?}", github.attached);
+        for signature in signatures {
+            let file = signature.trim_end_matches(".sig");
+            assert!(
+                keys.gpg.verifies(
+                    &uploaded(&github, file).unwrap(),
+                    &uploaded(&github, signature).unwrap()
+                ),
+                "{label}: {signature} is made over the uploaded {file}"
+            );
+        }
+    }
+    for (root, crates) in layout.roots(dir) {
+        let manifest: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(root.join("artifacts.json")).unwrap()).unwrap();
+        let mut packages = 0;
+        // A real preserved dist lists the checksum file the determinism
+        // build wrote, over the packages as that build signed them. The
+        // run above wrote the file again, so the context is given the
+        // digest of other bytes for it, as a real dist's would hold.
+        let context_path = root.join("context.json");
+        let mut context: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&context_path).unwrap()).unwrap();
+        let mut checksum_files = 0;
+        for artifact in manifest.iter().filter(|a| a["kind"] == "checksum") {
+            let path = dir.join(artifact["path"].as_str().unwrap());
+            let relative = path.strip_prefix(&root).unwrap().to_str().unwrap();
+            context["artifacts"].as_array_mut().unwrap().push(serde_json::json!({
+                "name": artifact["name"],
+                "path": relative,
+                "sha256": format!("sha256:{}", sha256_hex(b"the determinism build's checksums")),
+                "size": 33,
+            }));
+            checksum_files += 1;
+        }
+        assert!(checksum_files > 0, "{label}: {manifest:?}");
+        std::fs::write(&context_path, context.to_string()).unwrap();
+        for artifact in &manifest {
+            // The manifest holds no digest of any artifact (the registry
+            // leaves content hashes out of it), so the checksum file above
+            // is where the uploaded bytes are named; the manifest names the
+            // file and the key now inside it.
+            assert!(
+                dir.join(artifact["path"].as_str().unwrap()).is_file(),
+                "{label}: {artifact}"
+            );
+            assert!(
+                artifact["metadata"].get("sha256").is_none(),
+                "{label}: {artifact}"
+            );
+            if artifact["kind"] == "linux_package" {
+                packages += 1;
+                let key = if artifact["name"].as_str().unwrap().ends_with(".apk") {
+                    "release.rsa.pub"
+                } else {
+                    keys.key_id.as_str()
+                };
+                assert_eq!(
+                    artifact["metadata"]["embedded_signature_key"], key,
+                    "{label}: {artifact}"
+                );
+            }
+        }
+        assert_eq!(packages, crates.len() * PACKAGE_FORMATS.len(), "{label}");
+        let record: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.join("embedded-signatures.json"))
+                .unwrap_or_else(|e| panic!("{label}: {}: {e}", root.display())),
+        )
+        .unwrap();
+        assert_eq!(
+            record["packages"].as_array().unwrap().len(),
+            packages,
+            "{label}: {record}"
+        );
+    }
+
+    let before = github.lock().unwrap().requests.len();
+    let (ok, again) = run_with(dir, gh.path(), &args, Some(TOKEN), &envs);
+    assert!(ok, "{label}: the same run again succeeds:\n{again}");
+    assert_eq!(
+        package_bytes(layout, dir),
+        signed,
+        "{label}: a second run writes no package again"
+    );
+    for name in signed.keys() {
+        let key = if name.ends_with(".apk") {
+            "release.rsa.pub"
+        } else {
+            keys.key_id.as_str()
+        };
+        assert!(
+            printed(&again, &format!("{name} already carries key {key}")),
+            "{label}: {name}\n{again}"
+        );
+    }
+    assert!(!again.contains("with other bytes"), "{label}:\n{again}");
+    {
+        let github = github.lock().unwrap();
+        let rewritten: Vec<&String> = github.requests[before..]
+            .iter()
+            .filter(|r| {
+                r.starts_with("POST /upload/")
+                    && PACKAGE_FORMATS.iter().any(|e| r.contains(&format!(".{e}")))
+            })
+            .collect();
+        assert!(rewritten.is_empty(), "{label}: {rewritten:?}");
+    }
+
+    // A byte of the deb's control archive, the first member after
+    // `debian-binary`: the content changes, the signature member does not.
+    let (name, path) = layout
+        .packages(dir)
+        .into_iter()
+        .find(|(name, _)| name.ends_with(".deb"))
+        .unwrap();
+    let mut altered = std::fs::read(&path).unwrap();
+    altered[140] ^= 0x01;
+    std::fs::write(&path, altered).unwrap();
+    let before = github.lock().unwrap().requests.len();
+    let (ok, refused) = run_with(dir, gh.path(), &args, Some(TOKEN), &envs);
+    assert!(!ok, "{label}: an altered package is refused:\n{refused}");
+    assert!(
+        refused.contains(&name) && refused.contains("refusing to ship"),
+        "{label}:\n{refused}"
+    );
+    let github = github.lock().unwrap();
+    let writes: Vec<&String> = github.requests[before..]
+        .iter()
+        .filter(|r| !r.starts_with("GET "))
+        .collect();
+    assert!(writes.is_empty(), "{label}: {writes:?}");
+}
+
+case_tests!(a_publish_only_run_ships_packages_signed_by_the_release_key_in_every_config_mode:
+    layouts => a_publish_only_run_ships_packages_signed_by_the_release_key_in_every_config_mode
+    { single, lockstep, per_crate, workspaces });
+
+/// The runs that sign no package: without the release key the run stops
+/// before it asks the forge anything; `--skip=sign` takes each signature
+/// out and needs no key; a dry run writes nothing; a run whose publishers
+/// upload no package leaves the packages as they are.
+fn a_publish_only_run_that_signs_no_package_says_why_in_every_config_mode(
+    (case, layout): (&'static str, &'static Layout),
+) {
+    if !signing_tools_present() {
+        return;
+    }
+    let label = format!("{} {case}", layout.label);
+    let keys = ReleaseKeys::new();
+    let (gpg_key, apk_key) = (keys.gpg_key(), keys.apk_key());
+    let gnupg = ("GNUPGHOME", Path::new(&keys.gpg.value));
+    let with_keys = [
+        gnupg,
+        ("PKG_GPG_KEY", gpg_key.as_path()),
+        ("PKG_APK_KEY", apk_key.as_path()),
+    ];
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, github) = spawn_github(Uploads::AcceptAll);
+    package_repository(dir, layout, api);
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+    let preserved = package_bytes(layout, dir);
+    let mut args = layout.publish_only();
+    let count = preserved.len();
+
+    match case {
+        "no_key" => {
+            let (ok, text) = run_with(dir, gh.path(), &args, Some(TOKEN), &[gnupg]);
+            assert!(!ok, "{label}: the run stops:\n{text}");
+            let first = preserved.keys().find(|n| text.contains(n.as_str()));
+            assert!(
+                first.is_some() && text.contains("PKG_") && text.contains("--skip=sign"),
+                "{label}: the error names a package and the variable:\n{text}"
+            );
+            let requests = github.lock().unwrap().requests.clone();
+            assert!(requests.is_empty(), "{label}: {requests:?}");
+            assert_eq!(package_bytes(layout, dir), preserved, "{label}");
+        }
+        "skip_sign" => {
+            args.pop();
+            args.push("--skip=preflight,announce,verify-release,sign");
+            let (ok, text) = run_with(dir, gh.path(), &args, Some(TOKEN), &[gnupg]);
+            assert!(ok, "{label}: the run publishes:\n{text}");
+            let github = github.lock().unwrap();
+            for name in preserved.keys() {
+                let ext = name.rsplit('.').next().unwrap();
+                let sent = uploaded(&github, name)
+                    .unwrap_or_else(|| panic!("{label}: {name} is uploaded:\n{text}"));
+                assert_eq!(
+                    anodizer_core::package_signature::read(package_format(ext), &sent).unwrap(),
+                    None,
+                    "{label}: {name} is uploaded with no signature inside"
+                );
+                assert_eq!(
+                    sent,
+                    package_fixture(&format!("unsigned.{ext}")),
+                    "{label}: {name}"
+                );
+                assert!(
+                    printed(
+                        &text,
+                        &format!("stripped the embedded signature of {name} (--skip=sign)")
+                    ),
+                    "{label}: {name}\n{text}"
+                );
+            }
+            assert_checksums_list_the_release(&label, &github);
+        }
+        "dry_run" => {
+            args.push("--dry-run");
+            let manifests = |dir: &Path| -> Vec<Vec<u8>> {
+                layout
+                    .roots(dir)
+                    .iter()
+                    .map(|(root, _)| std::fs::read(root.join("artifacts.json")).unwrap())
+                    .collect()
+            };
+            let before = manifests(dir);
+            let (ok, text) = run_with(dir, gh.path(), &args, Some(TOKEN), &with_keys);
+            assert!(ok, "{label}: the dry run succeeds:\n{text}");
+            assert_eq!(package_bytes(layout, dir), preserved, "{label}");
+            assert_eq!(manifests(dir), before, "{label}");
+            let per_root = count / layout.roots(dir).len();
+            assert!(
+                printed(
+                    &text,
+                    &format!("(dry-run) would re-sign {per_root} packages")
+                ),
+                "{label}:\n{text}"
+            );
+            for (root, _) in layout.roots(dir) {
+                assert!(!root.join("embedded-signatures.json").exists(), "{label}");
+            }
+        }
+        _ => {
+            args.extend(["--publishers", "cargo"]);
+            let (ok, text) = run_with(dir, gh.path(), &args, Some(TOKEN), &[gnupg]);
+            assert!(ok, "{label}: the run succeeds:\n{text}");
+            assert!(
+                printed(
+                    &text,
+                    "skipped package-sign — no selected publisher uploads a package"
+                ),
+                "{label}:\n{text}"
+            );
+            assert_eq!(package_bytes(layout, dir), preserved, "{label}");
+            for (root, _) in layout.roots(dir) {
+                assert!(!root.join("embedded-signatures.json").exists(), "{label}");
+            }
+        }
+    }
+}
+
+fn unsigned_run_cases() -> Vec<(String, (&'static str, &'static Layout))> {
+    ["no_key", "skip_sign", "dry_run", "no_consumer"]
+        .into_iter()
+        .flat_map(|case| {
+            LAYOUTS
+                .iter()
+                .map(move |l| (case_label(&[&case, &l.label]), (case, l)))
+        })
+        .collect()
+}
+
+case_tests!(a_publish_only_run_that_signs_no_package_says_why_in_every_config_mode:
+    unsigned_run_cases => a_publish_only_run_that_signs_no_package_says_why_in_every_config_mode
+    { no_key_single, no_key_lockstep, no_key_per_crate, no_key_workspaces,
+      skip_sign_single, skip_sign_lockstep, skip_sign_per_crate, skip_sign_workspaces,
+      dry_run_single, dry_run_lockstep, dry_run_per_crate, dry_run_workspaces,
+      no_consumer_single, no_consumer_lockstep, no_consumer_per_crate, no_consumer_workspaces });

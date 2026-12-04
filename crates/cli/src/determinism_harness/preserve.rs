@@ -767,9 +767,18 @@ fn collect_preserved_entries(
         // sidecar and its in-flight `.tmp` are both excluded by the same
         // const set the writers emit — the allow-list cannot drift from
         // the basenames in `anodizer_core::dist`.
-        use anodizer_core::dist::{ARTIFACTS_JSON, CONTEXT_JSON, METADATA_JSON};
+        //
+        // `embedded-signatures.json` is a publish run's record of the
+        // packages it signed again; a dist preserved over one that a
+        // publish run wrote to must not list it as an artifact.
+        use anodizer_core::dist::{
+            ARTIFACTS_JSON, CONTEXT_JSON, EMBEDDED_SIGNATURES_JSON, METADATA_JSON,
+        };
         let base = name.as_str().strip_suffix(".tmp").unwrap_or(name.as_str());
-        if matches!(base, CONTEXT_JSON | ARTIFACTS_JSON | METADATA_JSON) {
+        if matches!(
+            base,
+            CONTEXT_JSON | ARTIFACTS_JSON | METADATA_JSON | EMBEDDED_SIGNATURES_JSON
+        ) {
             continue;
         }
         let rel = path

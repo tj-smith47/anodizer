@@ -60,19 +60,15 @@ pub fn packages_fully_deselected(ctx: &Context) -> bool {
 }
 
 /// The `--skip` word under which the run ships its packages unsigned.
-pub(super) fn unsigned_skip_word(ctx: &Context) -> Option<&'static str> {
-    ["sign", super::STAGE]
-        .into_iter()
-        .find(|word| ctx.should_skip(word))
-}
+pub(super) const UNSIGNED_SKIP_WORD: &str = "sign";
 
 /// What the stage needs on the runner, for `anodizer preflight`: the
 /// variables and key files every configured package signature reads, `gpg`
 /// when a deb, rpm or source rpm is signed, and `openssl` when an apk is.
-/// Empty when the run ships its packages unsigned (`--skip=sign`,
-/// `--skip=package-sign`) or uploads none.
+/// Empty when the run ships its packages unsigned (`--skip=sign`) or
+/// uploads none.
 pub fn publish_env_requirements(ctx: &Context) -> Vec<EnvRequirement> {
-    if unsigned_skip_word(ctx).is_some() || packages_fully_deselected(ctx) {
+    if ctx.should_skip(UNSIGNED_SKIP_WORD) || packages_fully_deselected(ctx) {
         return Vec::new();
     }
     let mut out = Vec::new();
