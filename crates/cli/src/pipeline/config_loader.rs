@@ -2100,31 +2100,29 @@ path = "shared.yaml"
 
     #[test]
     fn test_toml_includes_from_url_structured_form() {
-        // Verify the TOML [[includes]] / [includes.from_url] syntax parses correctly.
-        // A file-based include stands in for HTTP, which is not exercisable
-        // here; the TOML structure must still convert to YAML for resolve_include.
+        // The TOML [[includes]] / [includes.from_url] form reaches the URL
+        // fetch, so it parsed.
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
         let tmp = TempDir::new().unwrap();
 
-        // Use a from_file to prove the TOML structured form works (from_url would
-        // need a server; the conversion path is identical).
-        let include_path = tmp.path().join("shared.yaml");
-        fs::write(&include_path, "report_sizes: true\n").unwrap();
-
         let cfg_path = tmp.path().join("anodizer.toml");
+        // An address that refuses every connect: the fetch fails at once and
+        // no request leaves the machine.
+        let refused = anodizer_core::test_helpers::refusing_addr::refusing_addr();
         fs::write(
             &cfg_path,
-            r#"project_name = "toml-from-url-test"
+            format!(
+                r#"project_name = "toml-from-url-test"
 crates = []
 
 [[includes]]
 [includes.from_url]
-url = "https://example.com/config.yaml"
-"#,
+url = "http://{refused}/config.yaml"
+"#
+            ),
         )
         .unwrap();
 
-        // This will fail at fetch time (no server), but the TOML parsing and
-        // IncludeSpec deserialization should work; that is tested separately.
         let config_result = load_config(&cfg_path);
         // The error must come from the URL fetch; parsing succeeds
         assert!(config_result.is_err());
