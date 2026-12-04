@@ -568,7 +568,9 @@ compare them once the record lists a package. The attestation subjects and
 the statement are built from the other artifacts' digests on every run, so
 the check never compares them, whether an earlier run wrote them in full,
 left the packages out of them or removed them. A file its stage is
-configured not to write again is still compared.
+configured not to write again is still compared, and so is the attestation
+file of a crate the run does not select: `--crate core` writes only `core`'s
+file, so `app`'s must still be the one the build wrote.
 
 One dist directory can therefore be published from more than once, in any
 order: the run whose publishers upload no package, the run that uploads

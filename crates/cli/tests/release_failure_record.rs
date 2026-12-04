@@ -2305,17 +2305,26 @@ const ATTESTATIONS_ON: &str = "attestations:\n  enabled: true\n";
 /// The file the attest stage writes its subjects to.
 const SUBJECTS_MANIFEST: &str = "attestation-subjects.json";
 
-/// The subjects (`name` and sha256) of every subjects manifest `root` holds.
+/// The file the attest stage writes its statement to under `mode: emit`.
+const STATEMENT: &str = "attestation.intoto.jsonl";
+
+/// The subjects (`name` and sha256) of every subjects manifest and
+/// statement `root` holds.
 fn attested(root: &Path) -> BTreeMap<String, String> {
     let mut subjects = BTreeMap::new();
     for entry in std::fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();
-        if !path.to_string_lossy().ends_with(SUBJECTS_MANIFEST) {
+        let name = path.to_string_lossy().into_owned();
+        let json: serde_json::Value = if name.ends_with(SUBJECTS_MANIFEST) {
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+        } else if name.ends_with(STATEMENT) {
+            let statement: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            statement["subject"].clone()
+        } else {
             continue;
-        }
-        let listed: Vec<serde_json::Value> =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        for subject in listed {
+        };
+        for subject in json.as_array().unwrap() {
             subjects.insert(
                 subject["name"].as_str().unwrap().to_string(),
                 subject["digest"]["sha256"].as_str().unwrap().to_string(),
@@ -2768,7 +2777,7 @@ fn a_publish_run_whose_config_leaves_a_digest_file_stale_stops_before_any_publis
     // The checksum files and the subjects the build wrote, under the names
     // the stages write them, listed in the manifest and the context.
     let gnupg = [("GNUPGHOME", Path::new(keys.gnupg_home()))];
-    let subjects = digest_files_as_built(dir, layout, gh.path(), &gnupg);
+    let subjects = digest_files_as_built(dir, layout, gh.path(), &gnupg, Built::SUBJECTS);
     let mut stale: Vec<(PathBuf, &str)> = Vec::new();
     for (root, crates) in layout.roots(dir) {
         if stage == "attest" {
@@ -2799,22 +2808,7 @@ fn a_publish_run_whose_config_leaves_a_digest_file_stale_stops_before_any_publis
     });
 
     // The config change is a commit, and the dist is one built from it.
-    let head = anodizer_core::test_helpers::output_with_spawn_retry(
-        || {
-            let mut cmd = Command::new("git");
-            cmd.current_dir(dir).args(["rev-parse", "HEAD"]);
-            cmd
-        },
-        "git",
-    );
-    let head = String::from_utf8(head.stdout).unwrap();
-    for (root, _) in layout.roots(dir) {
-        let context_path = root.join("context.json");
-        let mut context: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&context_path).unwrap()).unwrap();
-        context["commit"] = head.trim().into();
-        std::fs::write(&context_path, context.to_string()).unwrap();
-    }
+    dists_built_from_head(dir, layout);
 
     let names_a_stale_file = |text: &str| {
         stale.iter().any(|(path, crate_name)| {
@@ -2846,8 +2840,8 @@ fn a_publish_run_whose_config_leaves_a_digest_file_stale_stops_before_any_publis
         "{label}: the dry run warns naming the stale file and the skip:\n{text}"
     );
     assert!(
-        text.contains("Signing artifacts") || text.contains("sign"),
-        "{label}: the stages after {stage} are rehearsed:\n{text}"
+        text.contains("(dry-run) would run: gpg "),
+        "{label}: the sign stage, which runs after {stage}, is rehearsed:\n{text}"
     );
     assert_eq!(package_bytes(layout, dir), preserved, "{label}");
 
@@ -2912,20 +2906,61 @@ case_tests!(a_publish_run_whose_config_leaves_a_digest_file_stale_stops_before_a
     { attest_single, attest_lockstep, attest_per_crate, attest_workspaces,
       checksum_single, checksum_lockstep, checksum_per_crate, checksum_workspaces });
 
+/// Record the current HEAD as the commit every dist of `layout` was built
+/// from, for a config change committed after the dists were made.
+fn dists_built_from_head(dir: &Path, layout: &Layout) {
+    let head = anodizer_core::test_helpers::output_with_spawn_retry(
+        || {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(dir).args(["rev-parse", "HEAD"]);
+            cmd
+        },
+        "git",
+    );
+    let head = String::from_utf8(head.stdout).unwrap();
+    for (root, _) in layout.roots(dir) {
+        let context_path = root.join("context.json");
+        let mut context: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&context_path).unwrap()).unwrap();
+        context["commit"] = head.trim().into();
+        std::fs::write(&context_path, context.to_string()).unwrap();
+    }
+}
+
+/// What a determinism build left beside the packages.
+#[derive(Clone, Copy)]
+struct Built {
+    /// The attest stage wrote a statement (`mode: emit`) in place of a
+    /// subjects manifest.
+    statement: bool,
+    /// The first crate has an archive.
+    archive: bool,
+}
+
+impl Built {
+    /// Subjects manifests, and an archive of the first crate.
+    const SUBJECTS: Built = Built {
+        statement: false,
+        archive: true,
+    };
+}
+
 /// Give the package dists of `layout` what a determinism build leaves
-/// beside the packages: an archive of the first crate, each crate's
-/// attestation subjects over its files as built, and the checksum files,
-/// every one listed in the artifacts manifest and in `context.json` with its
-/// digest. The first crate's subjects name its archive, so a leg that leaves
-/// the packages out narrows that file; every other crate's subjects are
-/// packages only, so such a leg removes them.
+/// beside the packages: an archive of the first crate (when `built` has
+/// one), each crate's attestation output over its files as built, and the
+/// checksum files, every one listed in the artifacts manifest and in
+/// `context.json` with its digest. A crate with an archive has it among its
+/// subjects, so a leg that leaves the packages out narrows that crate's
+/// file; any other crate's subjects are packages only, so such a leg
+/// removes its file.
 ///
-/// Returns each crate's subjects file.
+/// Returns each crate's attestation output.
 fn digest_files_as_built(
     dir: &Path,
     layout: &Layout,
     gh: &Path,
     envs: &[(&str, &Path)],
+    built: Built,
 ) -> BTreeMap<&'static str, PathBuf> {
     let host = common::host_triple();
     let several = layout.mode.crates.len() > 1;
@@ -2953,7 +2988,7 @@ fn digest_files_as_built(
     for (root, crates) in layout.roots(dir) {
         for name in crates {
             let mut subjects = Vec::new();
-            if name == with_archive {
+            if built.archive && name == with_archive {
                 let file = format!("{name}_1.0.0_{host}.tar.gz");
                 std::fs::write(root.join(&file), "ARCHIVE\n").unwrap();
                 edit(&root, "artifacts.json", &mut |list| {
@@ -2978,26 +3013,35 @@ fn digest_files_as_built(
                 ));
             }
             subjects.sort();
-            let file = if several {
-                format!("{name}.{SUBJECTS_MANIFEST}")
+            let (base, kind, meta) = if built.statement {
+                (STATEMENT, "uploadable_file", "attestation_statement")
             } else {
-                SUBJECTS_MANIFEST.to_string()
+                (SUBJECTS_MANIFEST, "metadata", "attestation_subjects")
             };
-            let text = serde_json::Value::Array(
+            let file = if several {
+                format!("{name}.{base}")
+            } else {
+                base.to_string()
+            };
+            let listed_subjects = serde_json::Value::Array(
                 subjects
                     .iter()
                     .map(|(name, sha)| serde_json::json!({ "name": name, "digest": { "sha256": sha } }))
                     .collect(),
-            )
-            .to_string();
+            );
+            let text = if built.statement {
+                format!("{}\n", serde_json::json!({ "subject": listed_subjects }))
+            } else {
+                listed_subjects.to_string()
+            };
             std::fs::write(root.join(&file), &text).unwrap();
             edit(&root, "artifacts.json", &mut |list| {
                 list.push(serde_json::json!({
-                    "kind": "metadata",
+                    "kind": kind,
                     "name": file,
                     "path": root.join(&file),
                     "crate_name": name,
-                    "metadata": { "attestation_subjects": "true" },
+                    "metadata": { meta: "true" },
                 }))
             });
             edit(&root, "context.json", &mut |list| {
@@ -3072,7 +3116,7 @@ fn one_dist_is_published_again_by_either_leg_in_any_order_in_every_config_mode(
     package_repository(dir, layout, api);
     let gh = TempDir::new().unwrap();
     install_gh(gh.path(), &gh.path().join("state"));
-    let subjects_files = digest_files_as_built(dir, layout, gh.path(), &[gnupg]);
+    let subjects_files = digest_files_as_built(dir, layout, gh.path(), &[gnupg], Built::SUBJECTS);
     let preserved = package_bytes(layout, dir);
     let with_archive = layout.mode.crates[0].0;
     let archive = format!("{with_archive}_1.0.0_{}.tar.gz", common::host_triple());
@@ -3186,6 +3230,272 @@ case_tests!(one_dist_is_published_again_by_either_leg_in_any_order_in_every_conf
       keyless_then_main_workspaces,
       main_then_keyless_single, main_then_keyless_lockstep, main_then_keyless_per_crate,
       main_then_keyless_workspaces });
+
+/// A publish-only run of one crate over a dist that holds two crates'
+/// attestation subjects refuses the other crate's file when it changed after
+/// the build: the attest stage writes only the selected crate's file, so the
+/// other one would be attested as it lies in the dist. The selected crate's
+/// own changed file is written again, so the run passes over it.
+fn a_publish_only_run_of_one_crate_refuses_another_crates_changed_attestation_file(
+    layout: &'static Layout,
+) {
+    if !tools_present(&["gpg", "openssl"]) {
+        return;
+    }
+    let label = layout.label;
+    let keys = ReleaseKeys::new();
+    let (gpg_key, apk_key) = (keys.gpg_key(), keys.apk_key());
+    let gnupg = ("GNUPGHOME", Path::new(keys.gnupg_home()));
+    let with_keys = [
+        gnupg,
+        ("PKG_GPG_KEY", gpg_key.as_path()),
+        ("PKG_APK_KEY", apk_key.as_path()),
+    ];
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, github) = spawn_github(Uploads::AcceptAll);
+    package_repository(dir, layout, api);
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+    let subjects = digest_files_as_built(dir, layout, gh.path(), &[gnupg], Built::SUBJECTS);
+    let (selected, other) = (layout.mode.crates[0].0, layout.mode.crates[1].0);
+    let file_name = |name: &str| {
+        subjects[name]
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+    let built = std::fs::read(&subjects[other]).unwrap();
+    const CHANGED: &str = "[]\n";
+    for name in [selected, other] {
+        std::fs::write(&subjects[name], CHANGED).unwrap();
+    }
+    // `--crate` names a crate of any workspace, and takes no `--workspace`.
+    let args = [
+        "release",
+        "--crate",
+        selected,
+        "--publish-only",
+        "--skip=preflight,announce,verify-release",
+    ];
+
+    let (ok, text) = run_with(dir, gh.path(), &args, Some(TOKEN), &with_keys);
+    assert!(!ok, "{label}: the run stops:\n{text}");
+    assert!(
+        text.contains(&file_name(other))
+            && text.contains("bytes on disk diverge")
+            && !text.contains(&file_name(selected)),
+        "{label}: the error names the file of the crate the run leaves out:\n{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&subjects[other]).unwrap(),
+        CHANGED,
+        "{label}"
+    );
+    {
+        let github = github.lock().unwrap();
+        let writes: Vec<&String> = github
+            .requests
+            .iter()
+            .filter(|r| !r.starts_with("GET "))
+            .collect();
+        assert!(
+            writes.is_empty(),
+            "{label}: nothing was uploaded: {writes:?}"
+        );
+    }
+
+    // With the other crate's file as built, the same run goes through and
+    // writes the selected crate's file again.
+    std::fs::write(&subjects[other], &built).unwrap();
+    let (ok, text) = run_with(dir, gh.path(), &args, Some(TOKEN), &with_keys);
+    assert!(ok, "{label}: the run succeeds:\n{text}");
+    assert_ne!(
+        std::fs::read_to_string(&subjects[selected]).unwrap(),
+        CHANGED,
+        "{label}: the selected crate's subjects are written again"
+    );
+    assert_eq!(std::fs::read(&subjects[other]).unwrap(), built, "{label}");
+}
+
+/// The layouts whose one dist holds the files of two crates.
+fn shared_dist_layouts() -> Vec<(String, &'static Layout)> {
+    LAYOUTS
+        .iter()
+        .filter(|l| !l.crate_dists && l.mode.crates.len() > 1)
+        .map(|l| (l.label.to_string(), l))
+        .collect()
+}
+
+case_tests!(a_publish_only_run_of_one_crate_refuses_another_crates_changed_attestation_file:
+    shared_dist_layouts => a_publish_only_run_of_one_crate_refuses_another_crates_changed_attestation_file
+    { lockstep, workspaces });
+
+/// Under `attestations.mode: emit`, the leg that uploads no package
+/// (`--publishers cargo`) removes the statement of a crate whose only
+/// subjects are packages. When that leg fails after its attest stage (here
+/// at a `before_publish` hook), the
+/// manifest on disk still names the removed statement, and the same leg run
+/// again goes through; either leg then publishes from the dist again.
+fn a_keyless_leg_that_failed_after_attesting_is_run_again_in_every_config_mode(
+    (shape, layout): (&'static str, &'static Layout),
+) {
+    if !tools_present(&["gpg", "openssl"]) {
+        return;
+    }
+    let label = format!("{} {shape}", layout.label);
+    let built = Built {
+        statement: true,
+        archive: shape == "with_archive",
+    };
+    let keys = ReleaseKeys::new();
+    let (gpg_key, apk_key) = (keys.gpg_key(), keys.apk_key());
+    let gnupg = ("GNUPGHOME", Path::new(keys.gnupg_home()));
+    let with_keys = [
+        gnupg,
+        ("PKG_GPG_KEY", gpg_key.as_path()),
+        ("PKG_APK_KEY", apk_key.as_path()),
+    ];
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, _github) = spawn_github(Uploads::AcceptAll);
+    package_repository(dir, layout, api);
+    // A `before_publish` hook that fails while the marker file exists.
+    let gate = TempDir::new().unwrap();
+    let marker = gate.path().join("fail");
+    amend_config(dir, layout.mode, |yaml| {
+        assert!(yaml.contains(ATTESTATIONS_ON), "{yaml}");
+        yaml.replace(
+            ATTESTATIONS_ON,
+            &format!(
+                "{ATTESTATIONS_ON}  mode: emit\nbefore_publish:\n  hooks:\n    - cmd: \"test ! -e {}\"\n      run_once: true\n",
+                marker.display()
+            ),
+        )
+    });
+    dists_built_from_head(dir, layout);
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+    let statements = digest_files_as_built(dir, layout, gh.path(), &[gnupg], built);
+    let kept = |name: &str| built.archive && name == layout.mode.crates[0].0;
+    let main = layout.publish_only();
+    let mut keyless = main.clone();
+    keyless.extend(["--publishers", "cargo"]);
+    // Each crate's statement with its file name and whether `artifacts.json`
+    // beside it names it.
+    let on_disk = || -> Vec<(&'static str, bool, bool)> {
+        let mut out = Vec::new();
+        for (root, crates) in layout.roots(dir) {
+            let manifest = std::fs::read_to_string(root.join("artifacts.json")).unwrap();
+            for name in crates {
+                let file = &statements[name];
+                let file_name = file.file_name().unwrap().to_str().unwrap();
+                out.push((
+                    name,
+                    file.exists(),
+                    manifest.contains(&format!("\"{file_name}\"")),
+                ));
+            }
+        }
+        out
+    };
+
+    // The hook runs after the attest stage.
+    std::fs::write(&marker, "").unwrap();
+    let (ok, text) = run_with(dir, gh.path(), &keyless, Some(TOKEN), &[gnupg]);
+    std::fs::remove_file(&marker).unwrap();
+    assert!(
+        !ok && text.contains("before-publish") && text.contains("Generating attestations"),
+        "{label}: the leg fails at its before_publish hook:\n{text}"
+    );
+    // The run stops at the first dist it reaches, so crates on their own
+    // dists are not all attested by it.
+    let state = on_disk();
+    let expected: Vec<&str> = state
+        .iter()
+        .map(|(name, ..)| *name)
+        .filter(|name| !kept(name))
+        .collect();
+    let removed: Vec<&str> = state
+        .iter()
+        .filter(|(_, exists, _)| !exists)
+        .map(|(name, ..)| *name)
+        .collect();
+    if layout.crate_dists {
+        assert!(
+            removed.iter().all(|name| expected.contains(name))
+                && removed.is_empty() == expected.is_empty(),
+            "{label}: {removed:?} of {expected:?} removed:\n{text}"
+        );
+    } else {
+        assert_eq!(
+            removed, expected,
+            "{label}: the statements removed:\n{text}"
+        );
+    }
+    for (name, _, listed) in &state {
+        assert!(
+            listed,
+            "{label}: the manifest of the failed run still names {name}'s statement"
+        );
+    }
+
+    for (at, leg) in ["keyless", "main", "keyless", "main"].iter().enumerate() {
+        let step = format!("{label}: run {} ({leg})", at + 2);
+        let (ok, text) = match *leg {
+            "keyless" => run_with(dir, gh.path(), &keyless, Some(TOKEN), &[gnupg]),
+            _ => run_with(dir, gh.path(), &main, Some(TOKEN), &with_keys),
+        };
+        assert!(ok, "{step} succeeds:\n{text}");
+        let packages = package_bytes(layout, dir);
+        let keyless_leg = *leg == "keyless";
+        for (name, exists, listed) in on_disk() {
+            let expected = !keyless_leg || kept(name);
+            assert_eq!(exists, expected, "{step}: {name}'s statement");
+            assert_eq!(
+                listed, expected,
+                "{step}: {name}'s statement in the manifest"
+            );
+        }
+        for (root, crates) in layout.roots(dir) {
+            let subjects = attested(&root);
+            for name in crates {
+                for ext in PACKAGE_FORMATS {
+                    let package = package_name(name, ext);
+                    let named = subjects.get(&package);
+                    if keyless_leg {
+                        assert_eq!(named, None, "{step}: {subjects:?}");
+                    } else {
+                        assert_eq!(
+                            named,
+                            Some(&sha256_hex(&packages[&package])),
+                            "{step}: the statement names {package} as uploaded"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn failed_keyless_leg_cases() -> Vec<(String, (&'static str, &'static Layout))> {
+    ["with_archive", "packages_only"]
+        .into_iter()
+        .flat_map(|shape| {
+            LAYOUTS
+                .iter()
+                .map(move |l| (case_label(&[&shape, &l.label]), (shape, l)))
+        })
+        .collect()
+}
+
+case_tests!(a_keyless_leg_that_failed_after_attesting_is_run_again_in_every_config_mode:
+    failed_keyless_leg_cases => a_keyless_leg_that_failed_after_attesting_is_run_again_in_every_config_mode
+    { with_archive_single, with_archive_lockstep, with_archive_per_crate, with_archive_workspaces,
+      packages_only_single, packages_only_lockstep, packages_only_per_crate,
+      packages_only_workspaces });
 
 /// The runs that sign no package: without the release key the run stops
 /// before it asks the forge anything; `--skip=sign` takes each signature

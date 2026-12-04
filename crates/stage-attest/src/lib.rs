@@ -298,13 +298,7 @@ fn refuse_stale_outputs(ctx: &mut Context, written: &[PathBuf]) -> Result<()> {
     if rewritten == 0 {
         return Ok(());
     }
-    let selected = ctx.options.selected_crates.clone();
-    let crates: Vec<String> = ctx
-        .config
-        .selected_crates(&selected)
-        .into_iter()
-        .map(|c| c.name.clone())
-        .collect();
+    let crates = attested_crates(ctx);
     let stale: Vec<(PathBuf, String)> = ctx
         .artifacts
         .all()
@@ -375,6 +369,29 @@ fn crate_has_artifacts(ctx: &Context, crate_name: &str) -> bool {
         .all()
         .iter()
         .any(|a| a.crate_name == crate_name)
+}
+
+/// The crates the stage handles in this run, in config order: each crate the
+/// run selects (`--crate`, `--workspace`, else every crate) that holds an
+/// artifact in the registry. The stage writes, removes and refuses the
+/// attestation outputs of these crates and reads no other crate's.
+///
+/// The stage's own run takes its crates from this function, so a caller that
+/// asks before the stage runs gets the stage's answer.
+///
+/// ```no_run
+/// # let ctx: anodizer_core::context::Context = unimplemented!();
+/// for name in anodizer_stage_attest::attested_crates(&ctx) {
+///     println!("the attest stage handles {name}");
+/// }
+/// ```
+pub fn attested_crates(ctx: &Context) -> Vec<String> {
+    ctx.config
+        .selected_crates(&ctx.options.selected_crates)
+        .into_iter()
+        .map(|c| c.name.clone())
+        .filter(|name| crate_has_artifacts(ctx, name))
+        .collect()
 }
 
 /// Collect attestation subjects for one crate, in a deterministic order.
@@ -525,14 +542,7 @@ impl Stage for AttestStage {
         // from inflating the `multi_crate` count that drives per-crate output
         // naming. Mirrors how verify-release/archive scope to the crates that
         // actually contribute release output rather than every config crate.
-        let selected_crates = ctx.options.selected_crates.clone();
-        let crates: Vec<String> = ctx
-            .config
-            .selected_crates(&selected_crates)
-            .into_iter()
-            .map(|c| c.name.clone())
-            .filter(|name| crate_has_artifacts(ctx, name))
-            .collect();
+        let crates = attested_crates(ctx);
         // Per-crate output naming kicks in when more than one crate of the
         // universe has output: a crate with a build, or with artifacts in the
         // registry. The `--crate` selection is not read, so a run of one crate

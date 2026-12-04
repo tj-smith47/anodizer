@@ -3042,6 +3042,84 @@ fn the_refreshed_combined_checksums_list_the_subjects_the_stage_listed_in_every_
     }
 }
 
+/// A statement the registry already holds when the stage runs (a
+/// publish-only run over a dist a build attested) is not hashed by the
+/// stage, whether or not its file is there: the attest stage, which runs
+/// next, writes it again or removes it. The refresh after signing lists it.
+#[test]
+fn an_attestation_output_the_registry_already_holds_is_listed_by_the_refresh_only_in_every_config_mode()
+ {
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let dist = repo.path().join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.dist = dist.clone();
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+        let statement = |krate: &str| format!("{krate}.attestation.intoto.jsonl");
+        for krate in &crates {
+            let archive = format!("{krate}.tar.gz");
+            fs::write(dist.join(&archive), archive.as_bytes()).unwrap();
+            for (kind, file, meta) in [
+                (ArtifactKind::Archive, archive.clone(), "id"),
+                (
+                    ArtifactKind::UploadableFile,
+                    statement(krate),
+                    anodizer_core::dist::ATTESTATION_STATEMENT_META,
+                ),
+            ] {
+                ctx.artifacts.add(Artifact {
+                    kind,
+                    path: dist.join(&file),
+                    name: file,
+                    target: Some("x86_64-unknown-linux-gnu".to_string()),
+                    crate_name: krate.to_string(),
+                    metadata: HashMap::from([(meta.to_string(), "true".to_string())]),
+                    size: None,
+                });
+            }
+        }
+        let listed = |ctx: &anodizer_core::context::Context| {
+            let mut names: Vec<String> = ctx
+                .artifacts
+                .by_kind(ArtifactKind::Checksum)
+                .into_iter()
+                .filter(|a| anodizer_core::artifact::is_combined_checksum_artifact(a))
+                .flat_map(|a| {
+                    fs::read_to_string(&a.path)
+                        .unwrap()
+                        .lines()
+                        .map(|l| l.split_once("  ").unwrap().1.to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        let mut archives: Vec<String> = crates.iter().map(|k| format!("{k}.tar.gz")).collect();
+        archives.sort();
+
+        // No statement file exists yet: a stage that hashed one would fail.
+        ChecksumStage.run(&mut ctx).unwrap();
+        assert_eq!(listed(&ctx), archives, "{mode}");
+
+        for krate in &crates {
+            fs::write(dist.join(statement(krate)), b"{}").unwrap();
+        }
+        super::combined::refresh_combined_checksums(&mut ctx, false).unwrap();
+        let mut all = archives.clone();
+        all.extend(crates.iter().map(|k| statement(k)));
+        all.sort();
+        assert_eq!(listed(&ctx), all, "{mode}");
+    }
+}
+
 #[test]
 fn a_merged_checksums_text_keeps_the_live_lines_this_run_does_not_list_and_takes_its_own() {
     let live = "aaa  core_1.0.0_linux_amd64.tar.gz\nold  app_1.0.0_linux_amd64.tar.gz\n";

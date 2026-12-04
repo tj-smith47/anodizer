@@ -3360,4 +3360,94 @@ fn hash_verify_passes_over_an_attestation_output_the_attest_stage_handles_again(
             "{msg}"
         );
     }
+
+    // `--crate a` over a dist holding two crates' subjects, both changed
+    // since the build: the stage writes a's again and reads nothing of b's,
+    // so b's is compared and a's is passed over.
+    use anodizer_core::artifact::{Artifact, ArtifactKind};
+    let two = tempfile::tempdir().unwrap();
+    let dist = two.path();
+    let built = b"written by the determinism build";
+    let subjects = |name: &str| format!("{name}.attestation-subjects.json");
+    let two_crates = |selected: &[&str]| {
+        let mut ctx = anodizer_core::test_helpers::TestContextBuilder::new()
+            .crates(
+                ["a", "b"]
+                    .iter()
+                    .map(|name| anodizer_core::config::CrateConfig {
+                        name: name.to_string(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            )
+            .selected_crates(selected.iter().map(|s| s.to_string()).collect())
+            .build();
+        ctx.config.attestations = Some(anodizer_core::config::AttestationConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        for name in ["a", "b"] {
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::Metadata,
+                name: subjects(name),
+                path: dist.join(subjects(name)),
+                target: None,
+                crate_name: name.to_string(),
+                metadata: [("attestation_subjects".to_string(), "true".to_string())].into(),
+                size: None,
+            });
+        }
+        ctx
+    };
+    let listed = |path: String| PreservedArtifact {
+        name: path.clone(),
+        path,
+        sha256: prefixed_sha256(dist, built),
+        size: 32,
+        unsigned_sha256: None,
+    };
+    let mut preserved = PreservedDistContext {
+        artifacts: vec![listed(subjects("a")), listed(subjects("b"))],
+        ..PreservedDistContext::default()
+    };
+    let verify = |ctx: &mut Context, preserved: &PreservedDistContext| {
+        let attestations =
+            super::per_crate::rewritten_attestation_paths(ctx, dist, preserved).unwrap();
+        hash_verify_preserved_dist(
+            preserved,
+            dist,
+            &Default::default(),
+            &attestations,
+            &Default::default(),
+        )
+        .map_err(|e| format!("{e:#}"))
+    };
+    for name in ["a", "b"] {
+        std::fs::write(dist.join(subjects(name)), b"changed after the build").unwrap();
+    }
+    verify(&mut two_crates(&[]), &preserved).unwrap();
+    verify(&mut two_crates(&["b"]), &preserved).unwrap_err();
+    let msg = verify(&mut two_crates(&["a"]), &preserved).unwrap_err();
+    assert!(
+        msg.contains(&subjects("b"))
+            && msg.contains("bytes on disk diverge")
+            && !msg.contains(&subjects("a")),
+        "{msg}"
+    );
+    std::fs::write(dist.join(subjects("b")), built).unwrap();
+    verify(&mut two_crates(&["a"]), &preserved).unwrap();
+
+    // A file an earlier run removed, registry entry included, is passed
+    // over only for a crate the run selects.
+    preserved
+        .artifacts
+        .push(listed("b.attestation.intoto.jsonl".to_string()));
+    verify(&mut two_crates(&["b"]), &preserved).unwrap_err();
+    let msg = verify(&mut two_crates(&["a"]), &preserved).unwrap_err();
+    assert!(
+        msg.contains("hashing preserved artifact") && msg.contains("b.attestation.intoto.jsonl"),
+        "{msg}"
+    );
+    std::fs::write(dist.join(subjects("a")), built).unwrap();
+    verify(&mut two_crates(&["b"]), &preserved).unwrap();
 }

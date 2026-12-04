@@ -523,6 +523,12 @@ pub(super) fn run_one_crate_dist(
     //     `.app` directory fails the `is_file()` probe and reads as
     //     "missing". A runtime `is_dir()` probe
     //     would misbehave under dry-run before the dir is materialized.
+    //   * An attestation output the attest stage of this run writes again
+    //     or removes (`attestations`, the set the hash check passes over). A
+    //     leg that uploads no package deletes a packages-only crate's
+    //     statement, and the manifest on disk keeps naming it until a run
+    //     ends well, so a run after one that failed past the attest stage
+    //     finds the entry without its file.
     crate::commands::helpers::detect_missing_files(
         ctx.artifacts
             .all()
@@ -531,6 +537,9 @@ pub(super) fn run_one_crate_dist(
                 !matches!(a.kind, anodizer_core::artifact::ArtifactKind::Metadata)
                     && !is_unpreserved_raw_binary(a)
                     && !anodizer_core::artifact::is_directory_bundle_artifact(a)
+                    && !(anodizer_stage_attest::is_attestation_output(a)
+                        && attestations
+                            .contains(&anodizer_core::dist::dist_relative(&a.path, &dist)))
             })
             .map(|a| a.path.as_path()),
         &dist,
@@ -657,9 +666,12 @@ pub(super) fn regenerated_paths(
 /// run left of them: an output the registry names, and a file at the dist
 /// root under an output's name that the registry no longer names (a leg that
 /// uploads no package removes a crate's outputs when packages were its only
-/// subjects). Empty when the attest stage is in `--skip`; a crate the config
-/// turns the stage off for (`anodizer_stage_attest::off_for`) keeps its
-/// files compared.
+/// subjects). Only the outputs of the crates the stage handles in this run
+/// (`anodizer_stage_attest::attested_crates`) are listed: the file of a
+/// crate `--crate` leaves out is read by the action as it lies in the dist,
+/// so it stays compared. Empty when the attest stage is in `--skip`; a crate
+/// the config turns the stage off for (`anodizer_stage_attest::off_for`)
+/// keeps its files compared.
 ///
 /// The stage builds each output from the registry's digests, so the
 /// preserved bytes of one are read by nothing in this run.
@@ -686,13 +698,7 @@ pub(super) fn rewritten_attestation_paths(
             )
         })
         .collect();
-    let selected = ctx.options.selected_crates.clone();
-    let crates: Vec<String> = ctx
-        .config
-        .selected_crates(&selected)
-        .into_iter()
-        .map(|c| c.name.clone())
-        .collect();
+    let crates = anodizer_stage_attest::attested_crates(ctx);
     let mut attested: BTreeMap<String, bool> = BTreeMap::new();
     let mut attests = |ctx: &mut Context, name: &str| -> Result<bool> {
         if let Some(known) = attested.get(name) {
@@ -703,13 +709,19 @@ pub(super) fn rewritten_attestation_paths(
         Ok(on)
     };
     for artifact in &preserved.artifacts {
+        let selected = |name: &str| crates.iter().any(|c| c == name);
         let owners: Vec<String> = match registered.get(&artifact.path) {
-            Some(crate_name) => vec![crate_name.clone()],
+            Some(crate_name) if selected(crate_name) => vec![crate_name.clone()],
+            // The stage reads no file of a crate the run does not select.
+            Some(_) => continue,
             // The stage writes its outputs at the dist root.
             None if artifact.path.contains('/') => continue,
             None => match anodizer_stage_attest::output_owner(&artifact.path) {
-                Some(Some(owner)) if crates.iter().any(|c| c == owner) => vec![owner.to_string()],
-                Some(_) => crates.clone(),
+                Some(Some(owner)) if selected(owner) => vec![owner.to_string()],
+                Some(Some(_)) => continue,
+                // The bare name is written for whichever crate is the one
+                // that produces output.
+                Some(None) => crates.clone(),
                 None => continue,
             },
         };

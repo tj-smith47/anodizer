@@ -446,7 +446,8 @@ fn resolve_per_crate_config(
 
 /// Gather checksummable artifacts for one crate: every registered PRIMARY
 /// subject artifact, filtered by `ids`, plus synthetic entries derived from
-/// `extra_files` and `templated_extra_files`. Source-of-truth for "what gets
+/// `extra_files` and `templated_extra_files`. An attestation output is left
+/// to the refresh after signing (`refresh_combined_checksums`). Source-of-truth for "what gets
 /// hashed" is `checksummable_subject_kinds()` — the primary subject taxonomy
 /// that EXCLUDES every derived sidecar (Checksum/Signature/Certificate/
 /// Metadata). Driving from the subject set (not `release_uploadable_kinds()`,
@@ -476,6 +477,16 @@ fn collect_source_artifacts(
             // with `.msi`/`.exe` but cannot be hashed as a file; the `.dmg`/`.pkg`
             // wrapping it remain checksum subjects.
             .filter(|a| !anodizer_core::artifact::is_directory_bundle_artifact(a))
+            // An attestation output already in the registry (a publish-only
+            // run over a dist a build attested) is written again or removed
+            // by the attest stage, which runs after this one, so its bytes
+            // here are not the ones the release holds. The refresh after
+            // signing lists it, as it does in the run that first writes it.
+            .filter(|a| {
+                !anodizer_core::dist::ATTESTATION_OUTPUT_META
+                    .iter()
+                    .any(|key| a.metadata.contains_key(*key))
+            })
             .cloned();
         if resolved.ids_filter.is_some() {
             source_artifacts
