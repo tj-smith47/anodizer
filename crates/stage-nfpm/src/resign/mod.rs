@@ -443,7 +443,9 @@ pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
     };
     let mut run = start_run(ctx, tools, log.clone())?;
     if !dry_run {
-        record::remove_interrupted_writes(&EmbeddedSignatureRecord::path(&run.dist));
+        anodizer_core::fs_atomic::remove_interrupted_writes(&EmbeddedSignatureRecord::path(
+            &run.dist,
+        ));
     }
     let (mut would_sign, mut would_strip) = (0usize, 0usize);
     let mut rewritten: Vec<PathBuf> = Vec::new();
@@ -752,7 +754,7 @@ fn process(
             anodizer_core::path_util::display_path(&record_path)
         )
     })?;
-    record::remove_interrupted_writes(&package.path);
+    anodizer_core::fs_atomic::remove_interrupted_writes(&package.path);
     anodizer_core::fs_atomic::atomic_write(&package.path, &rewrite.bytes).with_context(|| {
         format!(
             "package-sign: write {}",

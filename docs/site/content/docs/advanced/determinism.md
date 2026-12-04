@@ -570,11 +570,16 @@ the check never compares them, whether an earlier run wrote them in full,
 left the packages out of them or removed them. A file its stage is
 configured not to write again is still compared, and so is the attestation
 file of a crate the run does not select: `--crate core` writes only `core`'s
-file, so `app`'s must still be the one the build wrote.
+file, so `app`'s must be the one the build wrote, or exactly as an earlier
+publish run over this dist left it. Each publish run records the attestation
+files it wrote or removed in `<dist>/attestation-outputs.json` (the path, and
+the `sha256` of the file it left; an entry without `sha256` is a file the run
+removed), and a file in any other state stops the run. The file is not
+uploaded.
 
 One dist directory can therefore be published from more than once, in any
 order: the run whose publishers upload no package, the run that uploads
-them, and either of them again.
+them, a run of one crate, and any of them again.
 
 ### Preserved raw binaries layout
 

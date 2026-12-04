@@ -101,16 +101,22 @@ pub(in crate::determinism_harness) fn collect_preserved_entries(
         // const set the writers emit — the allow-list cannot drift from
         // the basenames in `anodizer_core::dist`.
         //
-        // `embedded-signatures.json` is a publish run's record of the
-        // packages it signed again; a dist preserved over one that a
-        // publish run wrote to must not list it as an artifact.
+        // `embedded-signatures.json` and `attestation-outputs.json` are a
+        // publish run's records of the packages it signed again and the
+        // attestation outputs it wrote or removed; a dist preserved over
+        // one that a publish run wrote to must not list them as artifacts.
         use anodizer_core::dist::{
-            ARTIFACTS_JSON, CONTEXT_JSON, EMBEDDED_SIGNATURES_JSON, METADATA_JSON,
+            ARTIFACTS_JSON, ATTESTATION_OUTPUTS_JSON, CONTEXT_JSON, EMBEDDED_SIGNATURES_JSON,
+            METADATA_JSON,
         };
         let base = name.as_str().strip_suffix(".tmp").unwrap_or(name.as_str());
         if matches!(
             base,
-            CONTEXT_JSON | ARTIFACTS_JSON | METADATA_JSON | EMBEDDED_SIGNATURES_JSON
+            CONTEXT_JSON
+                | ARTIFACTS_JSON
+                | METADATA_JSON
+                | EMBEDDED_SIGNATURES_JSON
+                | ATTESTATION_OUTPUTS_JSON
         ) {
             continue;
         }

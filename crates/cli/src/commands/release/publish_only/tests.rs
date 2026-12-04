@@ -3451,3 +3451,225 @@ fn hash_verify_passes_over_an_attestation_output_the_attest_stage_handles_again(
     std::fs::write(dist.join(subjects("a")), built).unwrap();
     verify(&mut two_crates(&["b"]), &preserved).unwrap();
 }
+
+// hash_verify_preserved_dist over attestation outputs an earlier leg rewrote
+
+/// A dist whose `context.json` lists the subjects of crates `a` and `b` as
+/// the build wrote them, read by a run whose attest stage handles neither
+/// (the empty `attestations` set: `--crate` left both out).
+struct RecordedOutputs {
+    tmp: tempfile::TempDir,
+    preserved: PreservedDistContext,
+}
+
+impl RecordedOutputs {
+    const BUILT: &'static [u8] = b"written by the determinism build";
+    const A: &'static str = "a.attestation-subjects.json";
+    const B: &'static str = "b.attestation-subjects.json";
+
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let sha256 = prefixed_sha256(tmp.path(), Self::BUILT);
+        let preserved = PreservedDistContext {
+            artifacts: [Self::A, Self::B]
+                .iter()
+                .map(|path| PreservedArtifact {
+                    name: path.to_string(),
+                    path: path.to_string(),
+                    sha256: sha256.clone(),
+                    size: Self::BUILT.len() as u64,
+                    unsigned_sha256: None,
+                })
+                .collect(),
+            ..PreservedDistContext::default()
+        };
+        Self { tmp, preserved }
+    }
+
+    fn dist(&self) -> &std::path::Path {
+        self.tmp.path()
+    }
+
+    /// Leave `bytes` at `name`, or no file for `None`.
+    fn on_disk(&self, name: &str, bytes: Option<&[u8]>) {
+        let path = self.dist().join(name);
+        match bytes {
+            Some(bytes) => std::fs::write(path, bytes).unwrap(),
+            None => drop(std::fs::remove_file(path)),
+        }
+    }
+
+    /// Write the record an earlier publish run left: each output with the
+    /// bytes it wrote, or `None` for one it removed.
+    fn record(&self, outputs: &[(&str, Option<&[u8]>)]) {
+        let record = anodizer_stage_attest::AttestationOutputRecord {
+            version: 1,
+            outputs: outputs
+                .iter()
+                .map(|(path, bytes)| anodizer_stage_attest::RecordedOutput {
+                    path: path.to_string(),
+                    sha256: bytes.map(|bytes| prefixed_sha256(self.dist(), bytes)),
+                })
+                .collect(),
+        };
+        std::fs::write(
+            anodizer_stage_attest::AttestationOutputRecord::path(self.dist()),
+            serde_json::to_string_pretty(&record).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn verify(&self) -> std::result::Result<(), String> {
+        hash_verify_preserved_dist(
+            &self.preserved,
+            self.dist(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .map_err(|e| format!("{e:#}"))
+    }
+}
+
+/// An output the run's attest stage leaves alone passes in exactly the state
+/// an earlier publish run recorded: narrowed to the recorded bytes, or
+/// absent when recorded as removed.
+#[test]
+fn hash_verify_accepts_an_unselected_crates_attestation_output_in_the_state_an_earlier_run_recorded()
+ {
+    let dist = RecordedOutputs::new();
+    let narrowed: &[u8] = b"narrowed by the leg that uploads no package";
+    dist.on_disk(RecordedOutputs::A, Some(narrowed));
+    dist.on_disk(RecordedOutputs::B, None);
+    dist.record(&[
+        (RecordedOutputs::A, Some(narrowed)),
+        (RecordedOutputs::B, None),
+    ]);
+    dist.verify().unwrap();
+
+    // The record file itself is never compared, even when a context lists it.
+    let mut listing_the_record = RecordedOutputs::new();
+    for name in [RecordedOutputs::A, RecordedOutputs::B] {
+        listing_the_record.on_disk(name, Some(RecordedOutputs::BUILT));
+    }
+    listing_the_record.record(&[]);
+    listing_the_record
+        .preserved
+        .artifacts
+        .push(PreservedArtifact {
+            name: anodizer_core::dist::ATTESTATION_OUTPUTS_JSON.into(),
+            path: anodizer_core::dist::ATTESTATION_OUTPUTS_JSON.into(),
+            sha256: "sha256:00".into(),
+            size: 2,
+            unsigned_sha256: None,
+        });
+    listing_the_record.verify().unwrap();
+}
+
+/// A recorded output whose bytes are no longer the recorded ones is refused,
+/// naming the file and the record; so is one the record lists as written
+/// that is gone.
+#[test]
+fn hash_verify_refuses_a_recorded_attestation_output_changed_after_the_record() {
+    let dist = RecordedOutputs::new();
+    dist.on_disk(RecordedOutputs::B, Some(RecordedOutputs::BUILT));
+    dist.on_disk(RecordedOutputs::A, Some(b"changed by hand"));
+    dist.record(&[(RecordedOutputs::A, Some(b"narrowed"))]);
+    let msg = dist.verify().unwrap_err();
+    assert!(
+        msg.contains(RecordedOutputs::A)
+            && msg.contains("is neither the file the build wrote nor the state")
+            && msg.contains("attestation-outputs.json records for it (recorded: sha256:")
+            && msg.contains("refusing to ship"),
+        "{msg}"
+    );
+
+    dist.on_disk(RecordedOutputs::A, None);
+    let msg = dist.verify().unwrap_err();
+    assert!(
+        msg.contains(RecordedOutputs::A)
+            && msg.contains(
+                "is missing, and attestation-outputs.json records it as written by an earlier \
+                 publish run over this dist"
+            ),
+        "{msg}"
+    );
+
+    // The bytes the build wrote pass whatever the record says.
+    dist.on_disk(RecordedOutputs::A, Some(RecordedOutputs::BUILT));
+    dist.verify().unwrap();
+}
+
+/// An output removed by hand, with no record or with a record that does not
+/// list it, is refused as any missing preserved file is.
+#[test]
+fn hash_verify_refuses_an_attestation_output_removed_by_hand_with_no_record() {
+    let dist = RecordedOutputs::new();
+    dist.on_disk(RecordedOutputs::A, Some(RecordedOutputs::BUILT));
+    dist.on_disk(RecordedOutputs::B, None);
+    for record in [false, true] {
+        if record {
+            dist.record(&[(RecordedOutputs::A, Some(RecordedOutputs::BUILT))]);
+        }
+        let msg = dist.verify().unwrap_err();
+        assert!(
+            msg.contains("hashing preserved artifact") && msg.contains(RecordedOutputs::B),
+            "record written: {record}: {msg}"
+        );
+    }
+}
+
+/// An output recorded as removed that is on disk again is refused unless
+/// its bytes are the ones the build recorded in `context.json`.
+#[test]
+fn hash_verify_refuses_an_output_recorded_as_removed_that_is_present_unless_it_is_as_built() {
+    let dist = RecordedOutputs::new();
+    dist.on_disk(RecordedOutputs::A, Some(RecordedOutputs::BUILT));
+    dist.record(&[(RecordedOutputs::B, None)]);
+    dist.on_disk(RecordedOutputs::B, Some(b"put back by hand"));
+    let msg = dist.verify().unwrap_err();
+    assert!(
+        msg.contains(RecordedOutputs::B)
+            && msg.contains(
+                "attestation-outputs.json records for it (recorded as removed, on disk: sha256:"
+            ),
+        "{msg}"
+    );
+    dist.on_disk(RecordedOutputs::B, Some(RecordedOutputs::BUILT));
+    dist.verify().unwrap();
+}
+
+/// The record vouches only for a file at the dist root under a name the
+/// attest stage writes: any other file it lists is compared with
+/// `context.json` as if the record were not there.
+#[test]
+fn hash_verify_reads_the_attestation_record_for_no_file_the_attest_stage_does_not_write() {
+    for other in ["checksums.txt", "linux/attestation-subjects.json"] {
+        let mut dist = RecordedOutputs::new();
+        for name in [RecordedOutputs::A, RecordedOutputs::B] {
+            dist.on_disk(name, Some(RecordedOutputs::BUILT));
+        }
+        dist.preserved.artifacts.push(PreservedArtifact {
+            name: other.into(),
+            path: other.into(),
+            sha256: prefixed_sha256(dist.dist(), RecordedOutputs::BUILT),
+            size: RecordedOutputs::BUILT.len() as u64,
+            unsigned_sha256: None,
+        });
+        std::fs::create_dir_all(dist.dist().join("linux")).unwrap();
+        dist.on_disk(other, Some(b"changed"));
+        dist.record(&[(other, Some(b"changed"))]);
+        let msg = dist.verify().unwrap_err();
+        assert!(
+            msg.contains("bytes on disk diverge") && msg.contains(other),
+            "{msg}"
+        );
+        dist.on_disk(other, None);
+        dist.record(&[(other, None)]);
+        let msg = dist.verify().unwrap_err();
+        assert!(
+            msg.contains("hashing preserved artifact") && msg.contains(other),
+            "{msg}"
+        );
+    }
+}

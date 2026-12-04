@@ -1537,3 +1537,97 @@ fn a_stale_attestation_file_is_refused_once_a_package_was_signed_again_in_every_
         assert_eq!(off_for(&mut ctx, &crates[0]).unwrap(), None, "{mode}");
     }
 }
+
+/// A publish-only run records, in `attestation-outputs.json`, the digest of
+/// each output it wrote and that it removed each output it removed; a later
+/// run replaces the entries of the outputs it handles and keeps the rest. A
+/// dry run and a run that is no publish-only run write no record.
+#[test]
+fn a_publish_only_run_records_each_output_it_wrote_or_removed_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::SCOPE_MODES;
+
+    let sha256 = |path: &Path| {
+        format!(
+            "sha256:{}",
+            anodizer_core::hashing::sha256_file(path).unwrap()
+        )
+    };
+    for mode in SCOPE_MODES {
+        let (_repo, mut ctx, _crates) = publish_leg(mode, None);
+        let dist = ctx.config.dist.clone();
+        let record_path = AttestationOutputRecord::path(&dist);
+
+        ctx.options.publish_only = false;
+        AttestStage.run(&mut ctx).unwrap();
+        assert!(!record_path.exists(), "{mode}: a build writes no record");
+
+        ctx.options.publish_only = true;
+        ctx.options.dry_run = true;
+        AttestStage.run(&mut ctx).unwrap();
+        assert!(!record_path.exists(), "{mode}: a dry run writes no record");
+        ctx.options.dry_run = false;
+
+        // Every output is written in full and recorded with its digest.
+        AttestStage.run(&mut ctx).unwrap();
+        let full = AttestationOutputRecord::read(&dist).unwrap().unwrap();
+        let outputs: Vec<PathBuf> = ctx
+            .artifacts
+            .all()
+            .iter()
+            .filter(|a| is_attestation_output(a))
+            .map(|a| a.path.clone())
+            .collect();
+        assert!(!outputs.is_empty(), "{mode}");
+        assert_eq!(full.version, 1, "{mode}");
+        assert_eq!(full.outputs.len(), outputs.len(), "{mode}: {full:?}");
+        for path in &outputs {
+            let relative = anodizer_core::dist::dist_relative(path, &dist);
+            assert_eq!(
+                full.output(&relative).unwrap().sha256,
+                Some(sha256(path)),
+                "{mode}: {relative}"
+            );
+        }
+
+        // A leg that uploads no package, over crates whose only subjects are
+        // packages, removes each output and records it as removed.
+        drop(ctx.artifacts.set_aside(|a| a.kind == ArtifactKind::Archive));
+        ctx.package_sign.no_consumer = true;
+        AttestStage.run(&mut ctx).unwrap();
+        let removed = AttestationOutputRecord::read(&dist).unwrap().unwrap();
+        for path in &outputs {
+            assert!(!path.exists(), "{mode}: {} is removed", path.display());
+            let relative = anodizer_core::dist::dist_relative(path, &dist);
+            assert_eq!(
+                removed.output(&relative),
+                Some(&RecordedOutput {
+                    path: relative.clone(),
+                    sha256: None
+                }),
+                "{mode}"
+            );
+        }
+        let text = fs::read_to_string(&record_path).unwrap();
+        assert!(
+            text.ends_with("\n") && !text.contains("sha256"),
+            "{mode}: a removed output carries no digest: {text}"
+        );
+    }
+}
+
+/// A dist with no record reads as none, and a file under the record's name
+/// that is no record is refused naming it.
+#[test]
+fn a_file_that_is_no_attestation_record_is_refused_naming_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(AttestationOutputRecord::read(tmp.path()).unwrap().is_none());
+    fs::write(AttestationOutputRecord::path(tmp.path()), b"[]\n").unwrap();
+    let err = format!(
+        "{:#}",
+        AttestationOutputRecord::read(tmp.path()).unwrap_err()
+    );
+    assert!(
+        err.contains("attestation-outputs.json is not a record of attestation outputs"),
+        "{err}"
+    );
+}

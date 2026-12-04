@@ -681,7 +681,7 @@ mod tests {
     const IN_PROCESS_UNGUARDED: &[(&str, usize, &str)] = &[
         ("cli/tests/integration.rs", 3, BINARY_STUB),
         ("cli/tests/preflight_integration.rs", 48, BINARY_STUB),
-        ("cli/tests/release_failure_record.rs", 16, BINARY_STUB),
+        ("cli/tests/release_failure_record.rs", 17, BINARY_STUB),
         ("core/src/http/tests.rs", 1, NO_CONNECTION),
         ("stage-release/src/github/client.rs", 2, PROXYLESS_CLIENT),
         (

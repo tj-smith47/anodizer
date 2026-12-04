@@ -3333,6 +3333,153 @@ case_tests!(a_publish_only_run_of_one_crate_refuses_another_crates_changed_attes
     shared_dist_layouts => a_publish_only_run_of_one_crate_refuses_another_crates_changed_attestation_file
     { lockstep, workspaces });
 
+/// On a dist two crates share, the leg that uploads no package, run over
+/// every crate, narrows the first crate's subjects and removes the second's,
+/// and records both in `attestation-outputs.json`. A `--crate` run of either
+/// crate then passes over the other crate's file in the recorded state, and
+/// refuses it in any other; the run over every crate passes last.
+fn a_publish_only_run_of_one_crate_accepts_the_attestation_files_an_earlier_leg_rewrote(
+    layout: &'static Layout,
+) {
+    if !tools_present(&["gpg", "openssl"]) {
+        return;
+    }
+    let label = layout.label;
+    let keys = ReleaseKeys::new();
+    let (gpg_key, apk_key) = (keys.gpg_key(), keys.apk_key());
+    let gnupg = ("GNUPGHOME", Path::new(keys.gnupg_home()));
+    let with_keys = [
+        gnupg,
+        ("PKG_GPG_KEY", gpg_key.as_path()),
+        ("PKG_APK_KEY", apk_key.as_path()),
+    ];
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, _github) = spawn_github(Uploads::AcceptAll);
+    package_repository(dir, layout, api);
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+    let subjects = digest_files_as_built(dir, layout, gh.path(), &[gnupg], Built::SUBJECTS);
+    let (narrowed, removed) = (layout.mode.crates[0].0, layout.mode.crates[1].0);
+    let file_name = |name: &str| {
+        subjects[name]
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+    let roots = layout.roots(dir);
+    assert_eq!(roots.len(), 1, "{label}: one dist holds both crates");
+    let record = roots[0].0.join("attestation-outputs.json");
+    let recorded = |name: &str| -> Option<String> {
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        assert_eq!(json["version"], 1, "{label}: {json}");
+        let entry = json["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["path"] == file_name(name).as_str())
+            .unwrap_or_else(|| panic!("{label}: {name} is recorded: {json}"))
+            .clone();
+        entry["sha256"].as_str().map(str::to_string)
+    };
+    let on_disk = |name: &str| {
+        format!(
+            "sha256:{}",
+            sha256_hex(&std::fs::read(&subjects[name]).unwrap())
+        )
+    };
+    let main = layout.publish_only();
+    let mut keyless = main.clone();
+    keyless.extend(["--publishers", "cargo"]);
+    // `--crate` names a crate of any workspace, and takes no `--workspace`.
+    let one_crate = |name: &'static str| {
+        [
+            "release",
+            "--crate",
+            name,
+            "--publish-only",
+            "--skip=preflight,announce,verify-release",
+        ]
+    };
+
+    let (ok, text) = run_with(dir, gh.path(), &keyless, Some(TOKEN), &[gnupg]);
+    assert!(
+        ok,
+        "{label}: the leg that uploads no package succeeds:\n{text}"
+    );
+    assert!(!subjects[removed].exists(), "{label}");
+    assert_eq!(recorded(removed), None, "{label}: recorded as removed");
+    assert_eq!(recorded(narrowed), Some(on_disk(narrowed)), "{label}");
+
+    // A file at the removed crate's path is no state the earlier leg left.
+    std::fs::write(&subjects[removed], "[]\n").unwrap();
+    let (ok, text) = run_with(
+        dir,
+        gh.path(),
+        &one_crate(narrowed),
+        Some(TOKEN),
+        &with_keys,
+    );
+    assert!(!ok, "{label}: the run stops:\n{text}");
+    assert!(
+        text.contains(&file_name(removed))
+            && text.contains("attestation-outputs.json records for it (recorded as removed,")
+            && !text.contains(&file_name(narrowed)),
+        "{label}: the error names the file of the crate the run leaves out:\n{text}"
+    );
+    std::fs::remove_file(&subjects[removed]).unwrap();
+
+    let (ok, text) = run_with(
+        dir,
+        gh.path(),
+        &one_crate(narrowed),
+        Some(TOKEN),
+        &with_keys,
+    );
+    assert!(ok, "{label}: --crate {narrowed} succeeds:\n{text}");
+    assert!(!subjects[removed].exists(), "{label}");
+    assert_eq!(recorded(removed), None, "{label}: the entry is kept");
+    let full = on_disk(narrowed);
+    assert_eq!(recorded(narrowed), Some(full.clone()), "{label}");
+
+    // The first crate's file, changed since the run that wrote it, is
+    // refused by the run that leaves that crate out.
+    let written = std::fs::read(&subjects[narrowed]).unwrap();
+    std::fs::write(&subjects[narrowed], "[]\n").unwrap();
+    let (ok, text) = run_with(dir, gh.path(), &one_crate(removed), Some(TOKEN), &with_keys);
+    assert!(!ok, "{label}: the run stops:\n{text}");
+    assert!(
+        text.contains(&file_name(narrowed))
+            && text.contains("is neither the file the build wrote nor the state")
+            && text.contains(&format!("(recorded: {full}, on disk: sha256:")),
+        "{label}:\n{text}"
+    );
+    std::fs::write(&subjects[narrowed], &written).unwrap();
+
+    let (ok, text) = run_with(dir, gh.path(), &one_crate(removed), Some(TOKEN), &with_keys);
+    assert!(ok, "{label}: --crate {removed} succeeds:\n{text}");
+    assert_eq!(recorded(removed), Some(on_disk(removed)), "{label}");
+    assert_eq!(recorded(narrowed), Some(full), "{label}");
+    assert_eq!(
+        std::fs::read(&subjects[narrowed]).unwrap(),
+        written,
+        "{label}"
+    );
+
+    let (ok, text) = run_with(dir, gh.path(), &main, Some(TOKEN), &with_keys);
+    assert!(ok, "{label}: the run over every crate succeeds:\n{text}");
+    for name in [narrowed, removed] {
+        assert_eq!(recorded(name), Some(on_disk(name)), "{label}: {name}");
+    }
+}
+
+case_tests!(a_publish_only_run_of_one_crate_accepts_the_attestation_files_an_earlier_leg_rewrote:
+    shared_dist_layouts => a_publish_only_run_of_one_crate_accepts_the_attestation_files_an_earlier_leg_rewrote
+    { lockstep, workspaces });
+
 /// Under `attestations.mode: emit`, the leg that uploads no package
 /// (`--publishers cargo`) removes the statement of a crate whose only
 /// subjects are packages. When that leg fails after its attest stage (here

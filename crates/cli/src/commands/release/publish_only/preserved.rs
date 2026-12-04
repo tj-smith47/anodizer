@@ -364,7 +364,8 @@ pub(super) fn is_ephemeral_signature_path(path: &str) -> bool {
 /// | a run record under `run-<id>/` | each publish run rewrites it | nothing |
 /// | a deb, rpm, apk or source rpm of `packages` that `embedded-signatures.json` lists | an earlier publish run over this dist replaced or removed the signature inside it | the digest of the package without its signature is the one `context.json` holds for it (the record's own value for a dist preserved before `context.json` carried one), and the recorded preserved digest is one `context.json` holds |
 /// | a path of `regenerated`, once `embedded-signatures.json` lists a package | the earlier run wrote it from the packages' new digests, and this run writes it again | nothing |
-/// | a path of `attestations`, present or missing | the attest stage of this run writes it from the registry's digests or removes it, and an earlier run of a leg that uploads no package narrowed or removed it without writing a record | nothing |
+/// | a path of `attestations`, present or missing | the attest stage of this run writes it from the registry's digests or removes it | nothing |
+/// | an attestation output at the dist root that `attestation-outputs.json` lists and this run's attest stage leaves alone | an earlier publish run over this dist wrote it again or removed it | the file has the recorded digest, or is absent when the record says the run removed it; a file with the digest `context.json` holds also passes |
 ///
 /// `regenerated` holds the dist-relative paths of the files the stages of
 /// this run write again (the checksum files, the attestation outputs). On
@@ -372,7 +373,8 @@ pub(super) fn is_ephemeral_signature_path(path: &str) -> bool {
 /// like any file. `attestations` holds the attestation outputs among them
 /// and those an earlier run removed
 /// ([`rewritten_attestation_paths`](super::per_crate::rewritten_attestation_paths)).
-/// Any other preserved file that is missing is an error.
+/// Any other preserved file that is missing is an error, a recorded output
+/// removed by hand included.
 ///
 /// `packages` holds the format of every deb, rpm, apk and source rpm of the
 /// artifact registry by its dist-relative path ([`package_formats`]); the
@@ -388,6 +390,7 @@ pub(super) fn hash_verify_preserved_dist(
 
     let record = anodizer_stage_nfpm::EmbeddedSignatureRecord::read(dist_root)?
         .filter(|record| !record.packages.is_empty());
+    let outputs = anodizer_stage_attest::AttestationOutputRecord::read(dist_root)?;
 
     // Group recorded hashes by relative path. The merged context carries
     // one entry per (shard, path) pair, so a cross-shard duplicate like
@@ -405,6 +408,7 @@ pub(super) fn hash_verify_preserved_dist(
         // still lists them; each publish run rewrites them.
         if is_ephemeral_signature_path(&artifact.path)
             || anodizer_core::dist::is_run_record(&artifact.path)
+            || artifact.path == anodizer_core::dist::ATTESTATION_OUTPUTS_JSON
         {
             continue;
         }
@@ -425,6 +429,28 @@ pub(super) fn hash_verify_preserved_dist(
             continue;
         }
         let path = dist_root.join(path_str);
+        // The stage writes its outputs at the dist root under its own
+        // names, so the record vouches for no other file.
+        let recorded = outputs
+            .as_ref()
+            .and_then(|outputs| outputs.output(path_str))
+            .filter(|_| {
+                !path_str.contains('/') && anodizer_stage_attest::output_owner(path_str).is_some()
+            });
+        if let Some(recorded) = recorded
+            && !path.exists()
+        {
+            if recorded.sha256.is_none() {
+                continue;
+            }
+            anyhow::bail!(
+                "publish-only hash-verify: {} is missing, and {} records it as written by an \
+                 earlier publish run over this dist — refusing to ship. Run a leg that selects \
+                 its crate, so the attest stage writes the file again.",
+                anodizer_core::path_util::display_path(&path),
+                anodizer_core::dist::ATTESTATION_OUTPUTS_JSON,
+            );
+        }
         let actual_hex = anodizer_core::hashing::sha256_file(&path).with_context(|| {
             format!(
                 "publish-only hash-verify: hashing preserved artifact {}",
@@ -440,6 +466,22 @@ pub(super) fn hash_verify_preserved_dist(
             expected_hashes.iter().map(|h| sha256_prefixed(h)).collect();
         if expected_normalized.iter().any(|e| e == &actual) {
             continue;
+        }
+        if let Some(recorded) = recorded {
+            if recorded.sha256.as_deref() == Some(actual.as_str()) {
+                continue;
+            }
+            anyhow::bail!(
+                "publish-only hash-verify: {} is neither the file the build wrote nor the state \
+                 {} records for it ({}, on disk: {actual}). The file was changed after the \
+                 earlier publish run over this dist — refusing to ship.",
+                anodizer_core::path_util::display_path(&path),
+                anodizer_core::dist::ATTESTATION_OUTPUTS_JSON,
+                match &recorded.sha256 {
+                    Some(sha256) => format!("recorded: {sha256}"),
+                    None => "recorded as removed".to_string(),
+                },
+            );
         }
         if let Some(record) = &record {
             if let Some(recorded) = record.package(path_str) {

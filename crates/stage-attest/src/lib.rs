@@ -43,6 +43,9 @@ use anodizer_core::context::Context;
 use anodizer_core::crate_scope::own_crate_scope;
 use anodizer_core::stage::Stage;
 
+mod record;
+pub use record::{AttestationOutputRecord, RecordedOutput};
+
 // Subject model
 
 /// A single attestation subject: an artifact filename plus its sha256 digest.
@@ -556,6 +559,8 @@ impl Stage for AttestStage {
 
         let mut new_artifacts: Vec<Artifact> = Vec::new();
         let mut packages_left_out = 0usize;
+        // Each output this run wrote (`true`) or removed (`false`).
+        let mut handled: Vec<(PathBuf, bool)> = Vec::new();
 
         for crate_name in &crates {
             if per_crate_skip.is_some() && off_for(ctx, crate_name)?.is_some() {
@@ -594,6 +599,7 @@ impl Stage for AttestStage {
                     }
                 }
                 ctx.artifacts.remove_by_paths(&stale);
+                handled.extend(stale.iter().map(|path| (path.clone(), false)));
                 if !dry_run {
                     for path in &stale {
                         match std::fs::remove_file(path) {
@@ -634,6 +640,7 @@ impl Stage for AttestStage {
                     let path = dist.join(&name);
                     let bytes = serialize_subjects_manifest(&subjects)?;
                     let wrote = write_output(&path, &bytes, dry_run)?;
+                    handled.push((path.clone(), true));
                     let action = if wrote {
                         "wrote"
                     } else {
@@ -655,6 +662,7 @@ impl Stage for AttestStage {
                     let stmt = InTotoStatement::new(subjects.clone(), &tag, &version);
                     let bytes = serialize_statement(&stmt)?;
                     let wrote = write_output(&path, &bytes, dry_run)?;
+                    handled.push((path.clone(), true));
                     let action = if wrote {
                         "wrote"
                     } else {
@@ -675,6 +683,10 @@ impl Stage for AttestStage {
         if packages_left_out > 0 {
             log.status(&packages_left_out_line(packages_left_out));
         }
+
+        // A later run over this dist that leaves a crate out compares that
+        // crate's output with the state recorded here.
+        record::record_outputs(ctx, &dist, &handled)?;
 
         let written: Vec<PathBuf> = new_artifacts.iter().map(|a| a.path.clone()).collect();
         for a in new_artifacts {

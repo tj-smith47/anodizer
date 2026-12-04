@@ -477,11 +477,11 @@ fn collect_source_artifacts(
             // with `.msi`/`.exe` but cannot be hashed as a file; the `.dmg`/`.pkg`
             // wrapping it remain checksum subjects.
             .filter(|a| !anodizer_core::artifact::is_directory_bundle_artifact(a))
-            // An attestation output already in the registry (a publish-only
-            // run over a dist a build attested) is written again or removed
-            // by the attest stage, which runs after this one, so its bytes
-            // here are not the ones the release holds. The refresh after
-            // signing lists it, as it does in the run that first writes it.
+            // The release stage's checksum refresh lists an attestation
+            // statement with its final bytes. A fresh release never hashes
+            // one here, because attest runs after checksum, so a run that
+            // finds one already in the registry leaves it to the refresh
+            // too and the checksum files list the same entries either way.
             .filter(|a| {
                 !anodizer_core::dist::ATTESTATION_OUTPUT_META
                     .iter()
