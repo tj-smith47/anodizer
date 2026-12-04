@@ -35,8 +35,8 @@ pub use generate::{
 };
 pub use resign::{
     EMBEDDED_SIGNATURE_KEY_META, EmbeddedSignatureRecord, PackageSignStage, RecordedPackage,
-    SKIPPED_NO_CONSUMER, SignatureAction, package_consumers, packages_fully_deselected,
-    publish_env_requirements,
+    SKIPPED_NO_CONSUMER, SignatureAction, package_consumers, packages_awaiting_package_sign,
+    packages_fully_deselected, publish_env_requirements,
 };
 pub use run::{NfpmRenderedConfig, NfpmStage, nfpm_yaml_configs_for_crate};
 

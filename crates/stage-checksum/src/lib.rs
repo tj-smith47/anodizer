@@ -31,4 +31,4 @@ pub use hashing::{
     sha3_384_file, sha3_512_file, sha224_file, sha256_file, sha384_file, sha512_file,
     validate_algorithm,
 };
-pub use run::ChecksumStage;
+pub use run::{ChecksumStage, skipped_by};

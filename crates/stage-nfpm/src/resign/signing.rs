@@ -76,15 +76,6 @@ pub(super) fn signed_pairs<'a>(
     }
 }
 
-/// The key a signature names: the first OpenPGP issuer of a deb or rpm, the
-/// public key file name of an apk.
-pub(super) fn named_key(signature: &EmbeddedSignature) -> Option<String> {
-    signature
-        .apk_key_name()
-        .map(str::to_string)
-        .or_else(|| signature.issuer_key_ids().into_iter().next())
-}
-
 /// `none of A, B, C is set`, or `A is not set` for one variable.
 pub(super) fn unset_clause(sources: &[String]) -> String {
     match sources {
@@ -119,10 +110,27 @@ pub(super) struct Run<'t> {
 
 /// What signing a package came to.
 pub(super) enum Signed {
-    /// The package already carries a good signature by the named key.
+    /// The package already carries a good signature by the named key and
+    /// nothing else in its signature slot.
     Already(String),
+    /// The package needs a new signature, which was not made
+    /// ([`Depth::Decide`]).
+    Wanted,
     /// The package's new bytes.
     Rewritten(Rewrite),
+}
+
+/// How far the stage goes with a package.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Depth {
+    /// Sign or strip, record and write.
+    Write,
+    /// A dry run: everything a real run does up to the write, the signing
+    /// included, so a key that cannot sign is found.
+    Rehearse,
+    /// Only what a run would do with the package: nothing is signed,
+    /// written or printed.
+    Decide,
 }
 
 /// What a package's new bytes are, and what to say about them.
@@ -279,7 +287,9 @@ impl Run<'_> {
     }
 
     /// The package signed with the key of `rendered`, unless it already
-    /// carries that key's signature.
+    /// carries that key's signature and nothing beside it. At
+    /// [`Depth::Decide`] a package that needs a signature is reported as
+    /// [`Signed::Wanted`] and none is made.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn sign(
         &mut self,
@@ -290,11 +300,12 @@ impl Run<'_> {
         key_file: &str,
         bytes: &[u8],
         existing: Option<&EmbeddedSignature>,
+        depth: Depth,
     ) -> Result<Signed> {
         let located = || block.located(package);
         let messages = sig::messages(format, bytes).with_context(located)?;
         let (key, wanted, key_ids) = match &messages {
-            Messages::Apk(control) => {
+            Messages::Apk(_) => {
                 let key_name = match rendered.key_name.as_deref().filter(|n| !n.is_empty()) {
                     Some(name) => name.to_string(),
                     None => sig::apk_maintainer_address(bytes)
@@ -325,12 +336,7 @@ impl Run<'_> {
                 let key = self.apk_key(block, package, rendered, key_file)?;
                 let wanted = EmbeddedSignature::Apk {
                     entry,
-                    signature: key.sign(
-                        control,
-                        &block.limit,
-                        &self.log,
-                        &format!("signing {}", package.name),
-                    )?,
+                    signature: Vec::new(),
                 };
                 (Key::Apk(key), wanted, Vec::new())
             }
@@ -371,9 +377,10 @@ impl Run<'_> {
                     header.is_some()
                         && (package.family == Family::Srpm || header_and_payload.is_some())
                 }
-                (EmbeddedSignature::Apk { .. }, EmbeddedSignature::Apk { .. }) => {
-                    existing == &wanted
-                }
+                (
+                    EmbeddedSignature::Apk { entry: a, .. },
+                    EmbeddedSignature::Apk { entry: b, .. },
+                ) => a == b,
                 _ => false,
             };
             let issuers = existing.issuer_key_ids();
@@ -381,12 +388,20 @@ impl Run<'_> {
                 Key::Apk(_) => true,
                 Key::Gpg(_) => !issuers.is_empty() && issuers.iter().all(|id| key_ids.contains(id)),
             };
+            // The package is left alone only when writing the verified
+            // signature back changes no byte: a second signature tag, member
+            // or tar entry beside it is outside the unsigned digest and
+            // would be uploaded unverified.
             if same_slot
                 && by_this_key
                 && self.all_verify(&key, block, package, &messages, existing)?
+                && sig::replace(format, bytes, existing).with_context(located)? == bytes
             {
-                return Ok(Signed::Already(named_key(existing).unwrap_or_default()));
+                return Ok(Signed::Already(existing.named_key().unwrap_or_default()));
             }
+        }
+        if depth == Depth::Decide {
+            return Ok(Signed::Wanted);
         }
 
         let wanted = match (&key, &messages, wanted) {
@@ -434,6 +449,17 @@ impl Run<'_> {
                         .map(|packet| RpmSignature::header_and_payload(packet, style)),
                 }
             }
+            (Key::Apk(apk), Messages::Apk(control), EmbeddedSignature::Apk { entry, .. }) => {
+                EmbeddedSignature::Apk {
+                    entry,
+                    signature: apk.sign(
+                        control,
+                        &block.limit,
+                        &self.log,
+                        &format!("signing {}", package.name),
+                    )?,
+                }
+            }
             (_, _, wanted) => wanted,
         };
 
@@ -456,8 +482,10 @@ impl Run<'_> {
                 self.key_label(block, package)
             );
         }
-        let new_key = named_key(&wanted).unwrap_or_default();
-        let old_key = existing.and_then(named_key).filter(|old| old != &new_key);
+        let new_key = wanted.named_key().unwrap_or_default();
+        let old_key = existing
+            .and_then(EmbeddedSignature::named_key)
+            .filter(|old| old != &new_key);
         let line = format!(
             "{} {} ({}, key {new_key}{})",
             if existing.is_some() {
@@ -495,7 +523,7 @@ impl Run<'_> {
         let unsigned =
             sig::unsigned_sha256(format, preserved).with_context(|| block.located(package))?;
         self.record.upsert(RecordedPackage {
-            path: path.to_string_lossy().replace('\\', "/"),
+            path: super::record::recorded_path(path),
             format: package.format.clone(),
             preserved_sha256: format!("sha256:{}", sig::package_sha256(preserved)),
             unsigned_sha256: format!("sha256:{unsigned}"),

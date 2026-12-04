@@ -426,7 +426,7 @@ on the **publish** runner:
 | Run | Key inside the package |
 |---|---|
 | `anodizer release` (build and publish in one run) | the key the `signature:` block names, read where the run builds |
-| `anodizer check determinism --preserve-dist dist` | a throwaway key the check makes for its own rebuilds |
+| `anodizer check determinism --preserve-dist dist` | a throwaway key the check makes for its own rebuilds, when `key_file` reads `GPG_KEY_PATH` or `APK_PRIVATE_KEY_PATH` (the variables the check sets); a `key_file` that reads any other variable renders blank there, and the package is built unsigned |
 | `anodizer release --publish-only` over that dist | the key the `signature:` block names, read on the publish runner |
 
 The publish run replaces the signature inside each deb, rpm, apk and source
@@ -471,7 +471,7 @@ myapp_1.2.0_x86_64.apk already carries key releases@example.com.rsa.pub
 
 | Package | Tool | Key | Passphrase |
 |---|---|---|---|
-| deb, termux.deb, rpm | `gpg` | the exported secret key file `key_file` names | `key_passphrase`, else `NFPM_<ID>_<format>_PASSPHRASE`, else `NFPM_<ID>_PASSPHRASE`, else `NFPM_PASSPHRASE` |
+| deb, termux.deb, rpm | `gpg` | the exported secret key file `key_file` names, which holds one primary key (with or without `key_id`; a file holding several is refused) | `key_passphrase`, else `NFPM_<ID>_<format>_PASSPHRASE`, else `NFPM_<ID>_PASSPHRASE`, else `NFPM_PASSPHRASE` |
 | apk | `openssl` | the PEM RSA private key `key_file` names | the same order |
 | source rpm | `gpg` | the key `srpms.signature.key_file` names, in the runner's own keyring | `key_passphrase`, else `SRPM_PASSPHRASE` |
 
@@ -514,19 +514,40 @@ dist's packages as it found them:
 skipped package-sign — no selected publisher uploads a package
 ```
 
-A dry run counts the packages and writes nothing:
+Such a run also leaves the packages out of its attestation subjects, since
+they still carry the build's signature and are not the files the release
+publishes; the run that uploads the packages attests them:
+
+```text
+left 3 packages out of the attestation subjects — no selected publisher uploads a package
+```
+
+A dry run goes as far as a real run: it reads the key and signs each
+package in memory, then stops before it writes. It prints how many packages
+a real run would write again:
 
 ```text
 (dry-run) would re-sign 3 packages
+```
+
+A package a real run stops at (a key file that is missing, a key whose
+passphrase is not set, an msix built unsigned) is left out of that count and
+named in a warning that carries the real run's error; a dry run that stops at
+every package prints no count:
+
+```text
+a real run fails here: package-sign: nfpms[0].deb.signature.key_file (crate 'myapp') renders blank; myapp_1.2.0_amd64.deb carries a signature made by key 8ECEB6B015B46C21, which is not the release key. Set GPG_KEY_PATH on the publish runner, or pass --skip=sign to publish the packages unsigned.
 ```
 
 ### Packages of earlier releases
 
 A deb, rpm, apk or source rpm published by a build-then-publish release cut
 with anodizer v0.31.1 or earlier carries the throwaway key of that release's
-determinism build, so it does not verify against the project's key. The same
-package from a release cut with a later anodizer does: install or upgrade to
-that release to get a package the project's key verifies.
+determinism build when its `key_file` reads `GPG_KEY_PATH` or
+`APK_PRIVATE_KEY_PATH`, and no signature when it reads another variable.
+Either way it does not verify against the project's key. The same package
+from a release cut with a later anodizer does: install or upgrade to that
+release to get a package the project's key verifies.
 
 The detached signatures `signs:` writes beside each artifact are a separate
 mechanism; see [Binaries & Archives](@/docs/sign/binaries-archives.md).

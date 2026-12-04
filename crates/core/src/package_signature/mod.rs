@@ -49,6 +49,8 @@ use std::fmt;
 use anyhow::{Result, bail};
 use sha2::{Digest as _, Sha256};
 
+use crate::artifact::{Artifact, ArtifactKind, FORMAT_META};
+
 pub use apk::{APK_ENTRY_NAME_MAX, apk_entry_name, apk_maintainer_address};
 pub use deb::{AR_MAGIC, ArMember, ar_member_at, deb_member_name};
 pub use openpgp::{
@@ -59,6 +61,9 @@ pub use rpm::{
     RPM_LEAD_LEN, RPM_LEAD_MAGIC, RPM_TAG_HEADER_DSA, RPM_TAG_HEADER_RSA, RPM_TAG_OPENPGP,
     RPM_TAG_PAYLOAD_DSA, RPM_TAG_PAYLOAD_RSA, RpmTagStyle, rpm_header_section_end,
 };
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub use {apk::apk_with_second_signature_entry, deb::deb_with_member, rpm::rpm_with_signature_tag};
 
 /// A package format whose signature lives inside the package file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -73,13 +78,49 @@ pub enum PackageFormat {
 
 impl PackageFormat {
     /// The format of an nfpm `formats:` value (`deb`, `termux.deb`, `rpm`,
-    /// `apk`) or of a source rpm (`srpm`); `None` for a format that carries
-    /// no signature this module handles (`archlinux`, `ipk`, `msix`).
+    /// `apk`) or of a source rpm (`srpm`, or `src.rpm` as its artifact names
+    /// it); `None` for a format that carries no signature this module
+    /// handles (`archlinux`, `ipk`, `msix`).
     pub fn from_packager(format: &str) -> Option<Self> {
         match format {
             "deb" | "termux.deb" => Some(Self::Deb),
-            "rpm" | "srpm" => Some(Self::Rpm),
+            "rpm" | "srpm" | "src.rpm" => Some(Self::Rpm),
             "apk" => Some(Self::Apk),
+            _ => None,
+        }
+    }
+
+    /// The format of a package artifact: a
+    /// [`LinuxPackage`](ArtifactKind::LinuxPackage) by its `format` metadata
+    /// (`deb`, `termux.deb`, `rpm`, `apk`), a
+    /// [`SourceRpm`](ArtifactKind::SourceRpm) as an rpm. `None` for any
+    /// other kind and for a package format that carries no signature this
+    /// module handles.
+    ///
+    /// ```
+    /// use std::collections::HashMap;
+    /// use anodizer_core::artifact::{Artifact, ArtifactKind};
+    /// use anodizer_core::package_signature::PackageFormat;
+    /// let package = |kind, format: &str| Artifact {
+    ///     kind,
+    ///     name: String::new(),
+    ///     path: "dist/app".into(),
+    ///     target: None,
+    ///     crate_name: "app".into(),
+    ///     metadata: HashMap::from([("format".to_string(), format.to_string())]),
+    ///     size: None,
+    /// };
+    /// let deb = package(ArtifactKind::LinuxPackage, "termux.deb");
+    /// assert_eq!(PackageFormat::of_artifact(&deb), Some(PackageFormat::Deb));
+    /// let srpm = package(ArtifactKind::SourceRpm, "src.rpm");
+    /// assert_eq!(PackageFormat::of_artifact(&srpm), Some(PackageFormat::Rpm));
+    /// let ipk = package(ArtifactKind::LinuxPackage, "ipk");
+    /// assert_eq!(PackageFormat::of_artifact(&ipk), None);
+    /// ```
+    pub fn of_artifact(artifact: &Artifact) -> Option<Self> {
+        match artifact.kind {
+            ArtifactKind::LinuxPackage => Self::from_packager(artifact.metadata.get(FORMAT_META)?),
+            ArtifactKind::SourceRpm => Some(Self::Rpm),
             _ => None,
         }
     }
@@ -178,6 +219,14 @@ impl EmbeddedSignature {
                 .map(|(_, key)| key),
             _ => None,
         }
+    }
+
+    /// The key the signature names: the public key file name of an apk, the
+    /// first OpenPGP issuer of a deb or rpm. `None` when it names none.
+    pub fn named_key(&self) -> Option<String> {
+        self.apk_key_name()
+            .map(str::to_string)
+            .or_else(|| self.issuer_key_ids().into_iter().next())
     }
 }
 
@@ -297,11 +346,21 @@ pub fn strip(format: PackageFormat, bytes: &[u8]) -> Result<Vec<u8>> {
 /// signature: equal for a package before and after it is signed again, and
 /// for its unsigned form.
 ///
+/// A deb and an apk are hashed as [`strip`] leaves them. An rpm is hashed
+/// without its reserved space as well (tag 999 or 1008, which only a
+/// package rpmbuild built has): a signature larger than the reserve takes
+/// it out, and [`strip`] cannot put it back, so the digest leaves it out
+/// on every side.
+///
 /// # Errors
 ///
 /// The bytes are not a package of `format`.
 pub fn unsigned_sha256(format: PackageFormat, bytes: &[u8]) -> Result<String> {
-    Ok(package_sha256(&strip(format, bytes)?))
+    let unsigned = match format {
+        PackageFormat::Rpm => rpm::signature_free(bytes)?,
+        PackageFormat::Deb | PackageFormat::Apk => strip(format, bytes)?,
+    };
+    Ok(package_sha256(&unsigned))
 }
 
 /// The lower-case hex SHA-256 of a package's bytes as given.

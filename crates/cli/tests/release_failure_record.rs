@@ -2341,11 +2341,32 @@ fn layouts() -> Vec<(String, &'static Layout)> {
 
 const PACKAGE_FORMATS: [&str; 3] = ["deb", "rpm", "apk"];
 
-fn package_fixture(name: &str) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../core/src/package_signature/fixtures")
-        .join(name);
-    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+use anodizer_core::test_helpers::package_signing::{package_fixture, tools_present};
+
+/// The fixture's `attestations:` block.
+const ATTESTATIONS_ON: &str = "attestations:\n  enabled: true\n";
+
+/// The file the attest stage writes its subjects to.
+const SUBJECTS_MANIFEST: &str = "attestation-subjects.json";
+
+/// The subjects (`name` and sha256) of every subjects manifest `root` holds.
+fn attested(root: &Path) -> BTreeMap<String, String> {
+    let mut subjects = BTreeMap::new();
+    for entry in std::fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.to_string_lossy().ends_with(SUBJECTS_MANIFEST) {
+            continue;
+        }
+        let listed: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for subject in listed {
+            subjects.insert(
+                subject["name"].as_str().unwrap().to_string(),
+                subject["digest"]["sha256"].as_str().unwrap().to_string(),
+            );
+        }
+    }
+    subjects
 }
 
 fn package_format(ext: &str) -> anodizer_core::package_signature::PackageFormat {
@@ -2465,35 +2486,6 @@ impl ReleaseKeys {
     }
 }
 
-/// Whether gpg and openssl are here to make the release keys. Under `CI`
-/// their absence fails the test.
-fn signing_tools_present() -> bool {
-    let missing: Vec<&str> = ["gpg", "openssl"]
-        .into_iter()
-        .filter(|tool| {
-            // `openssl --version` is refused by some builds; `version` is not.
-            !Command::new(tool)
-                .arg(if *tool == "openssl" {
-                    "version"
-                } else {
-                    "--version"
-                })
-                .output()
-                .is_ok_and(|o| o.status.success())
-        })
-        .collect();
-    if missing.is_empty() {
-        return true;
-    }
-    assert!(
-        !anodizer_core::env_source::runs_under_ci(),
-        "{} missing from PATH on a CI runner",
-        missing.join(", ")
-    );
-    eprintln!("SKIP: {} missing from PATH", missing.join(", "));
-    false
-}
-
 /// A repository of `layout` whose crates each pack a deb, an rpm and an apk
 /// signed with the keys `PKG_GPG_KEY` and `PKG_APK_KEY` name, with its
 /// checksum file signed, and a preserved dist holding each package as a
@@ -2514,7 +2506,7 @@ fn package_repository(dir: &Path, layout: &Layout, api: SocketAddr) {
     amend_config(dir, mode, |yaml| {
         assert!(yaml.contains(&release), "{yaml}");
         format!(
-            "{}signs:\n  - artifacts: checksum\n",
+            "{}signs:\n  - artifacts: checksum\n{ATTESTATIONS_ON}",
             yaml.replace(&release, &format!("{release}{nfpms}"))
         )
     });
@@ -2551,6 +2543,14 @@ fn package_repository(dir: &Path, layout: &Layout, api: SocketAddr) {
                     "path": format!("linux/{file}"),
                     "sha256": format!("sha256:{}", sha256_hex(&bytes)),
                     "size": bytes.len(),
+                    "unsigned_sha256": format!(
+                        "sha256:{}",
+                        anodizer_core::package_signature::unsigned_sha256(
+                            package_format(ext),
+                            &bytes
+                        )
+                        .unwrap()
+                    ),
                 }));
             }
         }
@@ -2594,7 +2594,7 @@ fn a_publish_only_run_ships_packages_signed_by_the_release_key_in_every_config_m
     layout: &'static Layout,
 ) {
     use anodizer_core::package_signature::{EmbeddedSignature, Messages, messages, read};
-    if !signing_tools_present() {
+    if !tools_present(&["gpg", "openssl"]) {
         return;
     }
     let label = layout.label;
@@ -2654,11 +2654,45 @@ fn a_publish_only_run_ships_packages_signed_by_the_release_key_in_every_config_m
                         "{label}: gpg accepts {name}"
                     );
                 }
-                _ => assert_eq!(
-                    signature.issuer_key_ids(),
-                    std::slice::from_ref(&keys.key_id),
-                    "{label}: {name}"
-                ),
+                (
+                    EmbeddedSignature::Rpm {
+                        header: Some(header_signature),
+                        header_and_payload: Some(payload_signature),
+                    },
+                    Messages::Rpm {
+                        header,
+                        header_and_payload,
+                    },
+                ) => {
+                    assert_eq!(
+                        signature.issuer_key_ids(),
+                        std::slice::from_ref(&keys.key_id),
+                        "{label}: {name}"
+                    );
+                    assert!(
+                        keys.gpg.verifies(&header, &header_signature.packet),
+                        "{label}: gpg accepts the header signature of {name}"
+                    );
+                    assert!(
+                        keys.gpg
+                            .verifies(&header_and_payload, &payload_signature.packet),
+                        "{label}: gpg accepts the header and payload signature of {name}"
+                    );
+                }
+                (other, _) => panic!("{label}: {name} carries {other:?}"),
+            }
+        }
+        // The leg that uploads the packages attests each one as uploaded.
+        for (root, _) in layout.roots(dir) {
+            let subjects = attested(&root);
+            for (name, on_disk) in &signed {
+                if root.join("linux").join(name).exists() {
+                    assert_eq!(
+                        subjects.get(name),
+                        Some(&sha256_hex(on_disk)),
+                        "{label}: the subjects name {name} as the release key signed it"
+                    );
+                }
             }
         }
         let listed = assert_checksums_list_the_release(label, &github);
@@ -2811,6 +2845,153 @@ case_tests!(a_publish_only_run_ships_packages_signed_by_the_release_key_in_every
     layouts => a_publish_only_run_ships_packages_signed_by_the_release_key_in_every_config_mode
     { single, lockstep, per_crate, workspaces });
 
+/// A publish run that signs the packages again while its config keeps the
+/// checksum or the attest stage from writing stops before any publisher: the
+/// file the build wrote names digests no published package has.
+fn a_publish_run_whose_config_leaves_a_digest_file_stale_stops_before_any_publisher_in_every_config_mode(
+    (stage, layout): (&'static str, &'static Layout),
+) {
+    if !tools_present(&["gpg", "openssl"]) {
+        return;
+    }
+    let label = format!("{} {stage}", layout.label);
+    let keys = ReleaseKeys::new();
+    let (gpg_key, apk_key) = (keys.gpg_key(), keys.apk_key());
+    let envs = [
+        ("GNUPGHOME", Path::new(&keys.gpg.value)),
+        ("PKG_GPG_KEY", gpg_key.as_path()),
+        ("PKG_APK_KEY", apk_key.as_path()),
+    ];
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let (api, github) = spawn_github(Uploads::AcceptAll);
+    package_repository(dir, layout, api);
+    let gh = TempDir::new().unwrap();
+    install_gh(gh.path(), &gh.path().join("state"));
+
+    // The file the build wrote, in each dist, registered as the stage's own.
+    let (file, kind, metadata) = match stage {
+        "attest" => (
+            "stale.attestation-subjects.json",
+            "metadata",
+            serde_json::json!({ "attestation_subjects": "true" }),
+        ),
+        _ => ("stale_checksums.txt", "checksum", serde_json::json!({})),
+    };
+    let mut stale = Vec::new();
+    for (root, crates) in layout.roots(dir) {
+        let path = root.join(file);
+        std::fs::write(&path, b"written by the build").unwrap();
+        let manifest_path = root.join("artifacts.json");
+        let mut manifest: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        manifest.push(serde_json::json!({
+            "kind": kind,
+            "name": file,
+            "path": path,
+            "crate_name": crates[0],
+            "metadata": metadata,
+        }));
+        std::fs::write(
+            &manifest_path,
+            serde_json::Value::Array(manifest).to_string(),
+        )
+        .unwrap();
+        stale.push((path, crates[0]));
+    }
+    // The skip the publish runner's config holds and the build's did not.
+    let indent = if layout.mode.workspace() { "    " } else { "" };
+    let release = format!("{indent}        name: widget\n");
+    amend_config(dir, layout.mode, |yaml| match stage {
+        "attest" => {
+            assert!(yaml.contains(ATTESTATIONS_ON), "{yaml}");
+            yaml.replace(ATTESTATIONS_ON, &format!("{ATTESTATIONS_ON}  skip: true\n"))
+        }
+        _ => yaml.replace(
+            &release,
+            &format!("{release}{indent}    checksum: {{ skip: true }}\n"),
+        ),
+    });
+
+    // The config change is a commit, and the dist is one built from it.
+    let head = anodizer_core::test_helpers::output_with_spawn_retry(
+        || {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(dir).args(["rev-parse", "HEAD"]);
+            cmd
+        },
+        "git",
+    );
+    let head = String::from_utf8(head.stdout).unwrap();
+    for (root, _) in layout.roots(dir) {
+        let context_path = root.join("context.json");
+        let mut context: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&context_path).unwrap()).unwrap();
+        context["commit"] = head.trim().into();
+        std::fs::write(&context_path, context.to_string()).unwrap();
+    }
+
+    let (ok, text) = run_with(dir, gh.path(), &layout.publish_only(), Some(TOKEN), &envs);
+    assert!(!ok, "{label}: the run stops:\n{text}");
+    // The run stops at the first dist it reaches.
+    let named = stale.iter().any(|(path, crate_name)| {
+        let why = match stage {
+            "attest" => "attestations.skip is true".to_string(),
+            _ => format!("checksum.skip of crate '{crate_name}' is true"),
+        };
+        let shown = path.strip_prefix(dir).unwrap().display().to_string();
+        text.contains(&shown) && text.contains(&why)
+    });
+    assert!(
+        named && text.contains(&format!("{stage}: ")),
+        "{label}: the error names the stale file and the skip:\n{text}"
+    );
+    assert!(
+        text.contains("still names the digests the build recorded"),
+        "{label}:\n{text}"
+    );
+    // The determinism page quotes the single-crate checksum error.
+    if stage == "checksum" && layout.label == "single" {
+        let page =
+            anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/determinism.md");
+        let quoted: Vec<&str> = page
+            .lines()
+            .filter(|l| l.starts_with("checksum: ") && l.contains("still names the digests"))
+            .collect();
+        assert_eq!(quoted.len(), 1, "one quoted stale-checksum error");
+        // The page names the file as a build names it.
+        let text = text.replace("stale_checksums.txt", "checksums.txt");
+        assert!(
+            text.contains(quoted[0]),
+            "{label}: the run prints the page's line\n{}\n\n{text}",
+            quoted[0]
+        );
+    }
+    let github = github.lock().unwrap();
+    let writes: Vec<&String> = github
+        .requests
+        .iter()
+        .filter(|r| !r.starts_with("GET "))
+        .collect();
+    assert!(writes.is_empty(), "{label}: no publisher ran: {writes:?}");
+}
+
+fn stale_digest_file_cases() -> Vec<(String, (&'static str, &'static Layout))> {
+    ["attest", "checksum"]
+        .into_iter()
+        .flat_map(|stage| {
+            LAYOUTS
+                .iter()
+                .map(move |l| (case_label(&[&stage, &l.label]), (stage, l)))
+        })
+        .collect()
+}
+
+case_tests!(a_publish_run_whose_config_leaves_a_digest_file_stale_stops_before_any_publisher_in_every_config_mode:
+    stale_digest_file_cases => a_publish_run_whose_config_leaves_a_digest_file_stale_stops_before_any_publisher_in_every_config_mode
+    { attest_single, attest_lockstep, attest_per_crate, attest_workspaces,
+      checksum_single, checksum_lockstep, checksum_per_crate, checksum_workspaces });
+
 /// The runs that sign no package: without the release key the run stops
 /// before it asks the forge anything; `--skip=sign` takes each signature
 /// out and needs no key; a dry run writes nothing; a run whose publishers
@@ -2818,7 +2999,7 @@ case_tests!(a_publish_only_run_ships_packages_signed_by_the_release_key_in_every
 fn a_publish_only_run_that_signs_no_package_says_why_in_every_config_mode(
     (case, layout): (&'static str, &'static Layout),
 ) {
-    if !signing_tools_present() {
+    if !tools_present(&["gpg", "openssl"]) {
         return;
     }
     let label = format!("{} {case}", layout.label);
@@ -2911,8 +3092,55 @@ fn a_publish_only_run_that_signs_no_package_says_why_in_every_config_mode(
         }
         _ => {
             args.extend(["--publishers", "cargo"]);
+            // The subjects the build wrote, over the packages as it signed
+            // them, under the name the attest stage writes for each crate.
+            let several = layout
+                .roots(dir)
+                .iter()
+                .map(|(_, c)| c.len())
+                .sum::<usize>()
+                > 1;
+            let mut stale = Vec::new();
+            for (root, crates) in layout.roots(dir) {
+                for name in crates {
+                    let file = if several {
+                        format!("{name}.{SUBJECTS_MANIFEST}")
+                    } else {
+                        SUBJECTS_MANIFEST.to_string()
+                    };
+                    let subject = serde_json::json!([{
+                        "name": package_name(name, "deb"),
+                        "digest": { "sha256": sha256_hex(&package_fixture("signed.deb")) },
+                    }]);
+                    std::fs::write(root.join(&file), subject.to_string()).unwrap();
+                    stale.push(root.join(file));
+                }
+            }
             let (ok, text) = run_with(dir, gh.path(), &args, Some(TOKEN), &[gnupg]);
             assert!(ok, "{label}: the run succeeds:\n{text}");
+            // No package is attested on a leg that uploads none: these
+            // packages carry the build's signature, which no leg publishes.
+            let per_root = count / layout.roots(dir).len();
+            assert!(
+                printed(
+                    &text,
+                    &format!(
+                        "left {per_root} packages out of the attestation subjects — no \
+                         selected publisher uploads a package"
+                    )
+                ),
+                "{label}:\n{text}"
+            );
+            for (root, _) in layout.roots(dir) {
+                let subjects = attested(&root);
+                assert!(
+                    preserved.keys().all(|name| !subjects.contains_key(name)),
+                    "{label}: {subjects:?}"
+                );
+            }
+            for file in &stale {
+                assert!(!file.exists(), "{label}: {} is removed", file.display());
+            }
             assert!(
                 printed(
                     &text,

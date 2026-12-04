@@ -46,6 +46,7 @@ pub mod git_forge;
 pub mod https_responder;
 pub mod network_guard;
 pub mod own_console;
+pub mod package_signing;
 pub mod refusing_addr;
 pub mod responder;
 pub mod scripted_responder;

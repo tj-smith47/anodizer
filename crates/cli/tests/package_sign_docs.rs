@@ -17,6 +17,7 @@ use anodizer_core::log::LogCapture;
 use anodizer_core::stage::Stage as _;
 use anodizer_core::test_helpers::TestContextBuilder;
 use anodizer_core::test_helpers::docs_pages::read_docs_page;
+use anodizer_core::test_helpers::package_signing::{package_fixture as fixture, tools_present};
 use anodizer_stage_nfpm::PackageSignStage;
 
 const PAGE: &str = "packages/nfpm.md";
@@ -50,13 +51,6 @@ nfpms:
     .expect("the page's crate")
 }
 
-fn fixture(name: &str) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../core/src/package_signature/fixtures")
-        .join(name);
-    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
 fn add(
     ctx: &mut anodizer_core::context::Context,
     dist: &Path,
@@ -88,6 +82,16 @@ fn add(
 /// Run the stage over `dist` holding the page's three packages as the
 /// `<stem>.*` fixtures; the lines it printed, or its error.
 fn run_over(dist: &Path, builder: TestContextBuilder, stem: &str) -> Result<Vec<String>, String> {
+    run_at(dist, builder, stem, anodizer_core::log::LogLevel::Status)
+}
+
+/// As [`run_over`], keeping the lines printed at `level`.
+fn run_at(
+    dist: &Path,
+    builder: TestContextBuilder,
+    stem: &str,
+    level: anodizer_core::log::LogLevel,
+) -> Result<Vec<String>, String> {
     let mut ctx = builder.tag("v1.2.0").dist(dist.to_path_buf()).build();
     let capture = LogCapture::new();
     ctx.with_log_capture(capture.clone());
@@ -108,7 +112,7 @@ fn run_over(dist: &Path, builder: TestContextBuilder, stem: &str) -> Result<Vec<
             capture
                 .all_messages()
                 .into_iter()
-                .filter(|(level, _)| *level == anodizer_core::log::LogLevel::Status)
+                .filter(|(printed, _)| *printed == level)
                 .map(|(_, m)| m)
                 .collect()
         })
@@ -122,21 +126,6 @@ fn quoted(keep: impl Fn(&str) -> bool) -> Vec<String> {
         .filter(|line| keep(line))
         .map(str::to_string)
         .collect()
-}
-
-fn tool_runs(tool: &str, arg: &str) -> bool {
-    let runs = Command::new(tool)
-        .arg(arg)
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !runs {
-        assert!(
-            !anodizer_core::env_source::runs_under_ci(),
-            "{tool} is required under CI"
-        );
-        eprintln!("skipped: {tool} is not installed");
-    }
-    runs
 }
 
 #[test]
@@ -169,6 +158,27 @@ fn the_lines_a_run_without_a_key_prints_are_the_ones_the_nfpm_page_quotes() {
         "the missing-key error"
     );
 
+    // A dry run names the same stop for each package and counts none.
+    let dist = tempfile::tempdir().unwrap();
+    let warned = run_at(
+        dist.path(),
+        builder().dry_run(true),
+        "signed2",
+        anodizer_core::log::LogLevel::Warn,
+    )
+    .unwrap();
+    assert_eq!(warned.len(), PACKAGES.len(), "one warning per package");
+    assert_eq!(
+        quoted(|l| l.starts_with("a real run fails here: ")),
+        warned[..1],
+        "the dry-run warning for the deb"
+    );
+    let counted = run_over(dist.path(), builder().dry_run(true), "signed2").unwrap();
+    assert!(
+        counted.iter().all(|l| !l.starts_with("(dry-run) would ")),
+        "a dry run that stops at every package counts none: {counted:?}"
+    );
+
     let dist = tempfile::tempdir().unwrap();
     let skipped = run_over(
         dist.path(),
@@ -182,6 +192,13 @@ fn the_lines_a_run_without_a_key_prints_are_the_ones_the_nfpm_page_quotes() {
         "the line of a run that uploads no package"
     );
     assert_eq!(skipped, [anodizer_stage_nfpm::SKIPPED_NO_CONSUMER]);
+    assert_eq!(
+        quoted(|l| l.starts_with("left ") && l.contains(" out of the attestation subjects")),
+        [anodizer_stage_attest::packages_left_out_line(
+            PACKAGES.len()
+        )],
+        "the attestation line of the same run"
+    );
 
     // The page's msix entry is the crate's only one, and its certificate
     // path is set while the msix was built without it.
@@ -228,7 +245,7 @@ nfpms:
 /// run. The gpg key is made for the test, so its id is read as the page's.
 #[test]
 fn the_lines_a_run_with_the_release_key_prints_are_the_ones_the_nfpm_page_quotes() {
-    if !tool_runs("gpg", "--version") || !tool_runs("openssl", "version") {
+    if !tools_present(&["gpg", "openssl"]) {
         return;
     }
     let keys = tempfile::Builder::new().prefix("psd").tempdir().unwrap();

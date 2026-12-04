@@ -288,6 +288,9 @@ pub(super) fn run_per_crate(
         // Some would render crate A's verify findings under crate B's
         // Summary block.
         ctx.verify_release = None;
+        // Each crate's dist has its own packages and its own record of the
+        // ones signed again.
+        ctx.package_sign = Default::default();
         // Reset skip_stages to the original baseline before re-applying
         // the workspace overlay so a skip from a prior iteration's
         // workspace doesn't leak forward.

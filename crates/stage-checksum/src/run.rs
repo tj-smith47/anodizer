@@ -16,8 +16,7 @@ use anyhow::{Context as _, Result, bail};
 
 use anodizer_core::artifact::{Artifact, ArtifactKind, matches_id_filter};
 use anodizer_core::config::{
-    ChecksumConfig, ChecksumSplitFormat, CrateConfig, ExtraFileSpec, StringOrBool,
-    TemplatedExtraFile,
+    ChecksumConfig, ChecksumSplitFormat, CrateConfig, ExtraFileSpec, TemplatedExtraFile,
 };
 use anodizer_core::context::Context;
 use anodizer_core::crate_scope::own_crate_scope_if_tagged;
@@ -50,10 +49,6 @@ struct GlobalChecksumDefaults {
     ids: Option<Vec<String>>,
     split: Option<bool>,
     split_format: Option<ChecksumSplitFormat>,
-    /// `defaults.checksum.skip` when it is a template and the crates tag
-    /// separately: read per crate, in each crate's scope, since each crate
-    /// has checksums of its own.
-    per_crate_skip: Option<StringOrBool>,
 }
 
 // Extra-files glob resolution
@@ -109,7 +104,7 @@ impl Stage for ChecksumStage {
 
         let globals = match load_global_defaults(ctx, &log)? {
             Some(g) => g,
-            None => return Ok(()),
+            None => return refuse_stale_checksums(ctx, &[]),
         };
 
         validate_all_algorithms(&globals.algorithm, &ctx.config.crate_universe())?;
@@ -132,18 +127,7 @@ impl Stage for ChecksumStage {
 
         for crate_cfg in &crates {
             let crate_name = &crate_cfg.name;
-            if let Some(skip) = globals.per_crate_skip.as_ref()
-                && anodizer_core::entry_gate::artifact_gate_with(
-                    ctx,
-                    crate_name,
-                    anodizer_core::entry_gate::gate_reads_version(skip),
-                    false,
-                    |render| skip.try_evaluates_to_true(render),
-                )
-                .with_context(|| {
-                    format!("evaluate skip expression for checksum globally for crate {crate_name}")
-                })?
-            {
+            if skipped_by(ctx, crate_name)?.is_some() {
                 anodizer_core::entry_gate::report_crate_skip(
                     ctx, &log, "checksum", "checksum", crate_name,
                 );
@@ -151,19 +135,6 @@ impl Stage for ChecksumStage {
             }
             let mut scope = own_crate_scope_if_tagged(ctx, crate_name)?;
             let ctx: &mut Context = &mut scope;
-
-            if let Some(skip) = crate_cfg.checksum.as_ref().and_then(|c| c.skip.as_ref())
-                && skip
-                    .try_evaluates_to_true(|s| ctx.render_template(s))
-                    .with_context(|| {
-                        format!("evaluate skip expression for checksum for crate {crate_name}")
-                    })?
-            {
-                anodizer_core::entry_gate::report_crate_skip(
-                    ctx, &log, "checksum", "checksum", crate_name,
-                );
-                continue;
-            }
 
             let resolved = resolve_per_crate_config(crate_cfg, &globals);
 
@@ -244,12 +215,130 @@ impl Stage for ChecksumStage {
             ));
         }
 
+        let written: Vec<PathBuf> = new_artifacts.iter().map(|a| a.path.clone()).collect();
         for artifact in new_artifacts {
             ctx.artifacts.add(artifact);
         }
 
-        Ok(())
+        refuse_stale_checksums(ctx, &written)
     }
+}
+
+/// The config `skip` that turns the checksum stage off for `crate_name` in
+/// this run: `defaults.checksum.skip`, read in the crate's scope when it is
+/// a template and the crates tag separately, then the crate's own
+/// `checksum.skip`. `None` when the stage hashes the crate's artifacts.
+///
+/// The stage's own run decides through this function, so a caller that asks
+/// before the stage runs gets the stage's answer.
+///
+/// ```no_run
+/// # fn main() -> anyhow::Result<()> {
+/// # let mut ctx: anodizer_core::context::Context = unimplemented!();
+/// if let Some(skip) = anodizer_stage_checksum::skipped_by(&mut ctx, "app")? {
+///     println!("no checksum file for app: {skip}");
+/// }
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// A `skip` template does not render, or the crate's scope cannot be
+/// entered.
+pub fn skipped_by(ctx: &mut Context, crate_name: &str) -> Result<Option<String>> {
+    let global = ctx
+        .config
+        .defaults
+        .as_ref()
+        .and_then(|d| d.checksum.as_ref())
+        .and_then(|c| c.skip.clone());
+    if let Some(skip) = global {
+        let skipped =
+            if skip.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx) {
+                anodizer_core::entry_gate::artifact_gate_with(
+                    ctx,
+                    crate_name,
+                    anodizer_core::entry_gate::gate_reads_version(&skip),
+                    false,
+                    |render| skip.try_evaluates_to_true(render),
+                )
+            } else {
+                skip.try_evaluates_to_true(|s| ctx.render_template(s))
+            }
+            .with_context(|| {
+                format!("evaluate skip expression for checksum globally for crate {crate_name}")
+            })?;
+        if skipped {
+            return Ok(Some("defaults.checksum.skip is true".to_string()));
+        }
+    }
+    let own = ctx
+        .config
+        .find_crate(crate_name)
+        .and_then(|c| c.checksum.as_ref())
+        .and_then(|c| c.skip.clone());
+    if let Some(skip) = own {
+        let scope = own_crate_scope_if_tagged(ctx, crate_name)?;
+        if skip
+            .try_evaluates_to_true(|s| scope.render_template(s))
+            .with_context(|| {
+                format!("evaluate skip expression for checksum for crate {crate_name}")
+            })?
+        {
+            return Ok(Some(format!(
+                "checksum.skip of crate '{crate_name}' is true"
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// Fail when a package of the dist was signed again and a checksum file in
+/// the registry is still the one the build wrote: it names a digest no
+/// published package has. `written` holds the files this run wrote.
+fn refuse_stale_checksums(ctx: &mut Context, written: &[PathBuf]) -> Result<()> {
+    let rewritten = ctx.package_sign.rewritten.len();
+    if rewritten == 0 {
+        return Ok(());
+    }
+    let selected = ctx.options.selected_crates.clone();
+    let crates: Vec<String> = ctx
+        .config
+        .selected_crates(&selected)
+        .into_iter()
+        .map(|c| c.name.clone())
+        .collect();
+    let stale: Vec<(PathBuf, String)> = ctx
+        .artifacts
+        .all()
+        .iter()
+        .filter(|a| {
+            a.kind == ArtifactKind::Checksum
+                && crates.contains(&a.crate_name)
+                && !written.contains(&a.path)
+        })
+        .map(|a| (a.path.clone(), a.crate_name.clone()))
+        .collect();
+    let Some((_, crate_name)) = stale.first() else {
+        return Ok(());
+    };
+    let why = skipped_by(ctx, crate_name)?.unwrap_or_else(|| {
+        format!("the checksum config of crate '{crate_name}' no longer writes a file of that name")
+    });
+    bail!(
+        "checksum: {} still {} the digests the build recorded, and this run signed {} again and \
+         did not write {} again: {why}. Let the publish run write the checksums again, or \
+         remove the stale {} from the dist.",
+        stale
+            .iter()
+            .map(|(path, _)| anodizer_core::path_util::display_path(path))
+            .collect::<Vec<_>>()
+            .join(", "),
+        if stale.len() == 1 { "names" } else { "name" },
+        anodizer_core::text::count_noun(rewritten, "package", "packages"),
+        if stale.len() == 1 { "it" } else { "them" },
+        if stale.len() == 1 { "file" } else { "files" },
+    )
 }
 
 // Run helpers
@@ -293,7 +382,6 @@ fn load_global_defaults(
         ids: global_cksum.and_then(|c| c.ids.clone()),
         split: global_cksum.and_then(|c| c.split),
         split_format: global_cksum.and_then(|c| c.split_format),
-        per_crate_skip,
     }))
 }
 

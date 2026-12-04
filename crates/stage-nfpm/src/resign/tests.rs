@@ -12,36 +12,13 @@ use anodizer_core::context::{Context, ContextOptions};
 use anodizer_core::log::LogCapture;
 use anodizer_core::package_signature::{self as sig, EmbeddedSignature, Messages, PackageFormat};
 use anodizer_core::test_helpers::TestContextBuilder;
+use anodizer_core::test_helpers::package_signing::{package_fixture as fixture, tools_present};
 
 use super::signing::signed_pairs;
 use super::*;
 
 /// The key id of the RSA key `signed.deb` and `signed.rpm` carry.
 const FIXTURE_KEY_ID: &str = "756E1671132663A9";
-
-/// Whether every tool in `tools` runs. A missing tool skips the test with a
-/// message, and fails it under `CI`.
-fn tools_present(tools: &[&str]) -> bool {
-    for tool in tools {
-        let runs = Command::new(tool)
-            .arg(if *tool == "openssl" {
-                "version"
-            } else {
-                "--version"
-            })
-            .output()
-            .is_ok_and(|o| o.status.success());
-        if !runs {
-            assert!(
-                !anodizer_core::env_source::runs_under_ci(),
-                "{tool} is required under CI"
-            );
-            eprintln!("skipped: {tool} is not installed");
-            return false;
-        }
-    }
-    true
-}
 
 fn run_ok(cmd: &mut Command) -> Vec<u8> {
     let output = cmd.output().expect("spawn");
@@ -54,15 +31,32 @@ fn run_ok(cmd: &mut Command) -> Vec<u8> {
     output.stdout
 }
 
+/// The gpg option that makes a key a day old, as a release key is older
+/// than the run that signs with it, so no test waits for the clock to
+/// leave the key's creation second before it signs.
+fn made_a_day_ago() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    format!("--faked-system-time={}", now - 86_400)
+}
+
 /// A gpg key made in a home of its own, exported to `secret.asc` and
 /// `public.asc`.
-struct GpgTestKey {
-    dir: tempfile::TempDir,
-    key_id: String,
+pub(super) struct GpgTestKey {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) key_id: String,
 }
 
 impl GpgTestKey {
     fn new(email: &str, passphrase: &str) -> Self {
+        Self::of_algorithm(email, passphrase, "rsa2048")
+    }
+
+    /// A key of `algorithm`, as `gpg --quick-gen-key` names it (`rsa2048`,
+    /// `ed25519`, `nistp256`).
+    pub(super) fn of_algorithm(email: &str, passphrase: &str, algorithm: &str) -> Self {
         let dir = tempfile::Builder::new().prefix("psk").tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
@@ -85,7 +79,14 @@ impl GpgTestKey {
             cmd.args(args);
             run_ok(&mut cmd)
         };
-        gpg(&["--quick-gen-key", email, "rsa2048", "sign", "never"]);
+        gpg(&[
+            &made_a_day_ago(),
+            "--quick-gen-key",
+            email,
+            algorithm,
+            "sign",
+            "never",
+        ]);
         let listing = String::from_utf8(gpg(&["--with-colons", "--list-secret-keys"])).unwrap();
         let key_id = gpg::parse_secret_keys(&listing).key_ids[0].clone();
         std::fs::write(
@@ -120,7 +121,14 @@ impl GpgTestKey {
             .and_then(|l| l.split(':').find(|f| !f.is_empty()))
             .unwrap()
             .to_string();
-        gpg(&["--quick-add-key", &fingerprint, "rsa2048", "sign", "never"]);
+        gpg(&[
+            &made_a_day_ago(),
+            "--quick-add-key",
+            &fingerprint,
+            "rsa2048",
+            "sign",
+            "never",
+        ]);
         let listing = String::from_utf8(gpg(&["--with-colons", "--list-secret-keys"])).unwrap();
         std::fs::write(
             self.dir.path().join("secret.asc"),
@@ -144,15 +152,15 @@ impl GpgTestKey {
             .collect()
     }
 
-    fn home(&self) -> PathBuf {
+    pub(super) fn home(&self) -> PathBuf {
         self.dir.path().join("home")
     }
 
-    fn secret(&self) -> String {
+    pub(super) fn secret(&self) -> String {
         self.dir.path().join("secret.asc").display().to_string()
     }
 
-    fn public(&self) -> PathBuf {
+    pub(super) fn public(&self) -> PathBuf {
         self.dir.path().join("public.asc")
     }
 
@@ -175,14 +183,15 @@ impl GpgTestKey {
             .success()
     }
 
-    /// What `rpm -K` says of the package, with this key imported into a
-    /// database of its own. `None`, with a message, when `rpm` is absent:
-    /// CI installs it on the coverage job alone, so its absence fails no
-    /// run, and the layout rpm writes is held without it by the
-    /// `rpmbuild-*` fixtures of `anodizer_core::package_signature`.
-    fn rpm_checks(&self, package: &Path) -> Option<String> {
+    /// Whether `rpm -Kv`, with this key imported into a database of its
+    /// own, reports a good signature by this key on the package and no bad
+    /// one. `None`, with a message, when `rpm` is absent: CI installs it on
+    /// the coverage job alone, so its absence fails no run, and the layout
+    /// rpm writes is held without it by the `rpmbuild-*` fixtures of
+    /// `anodizer_core::package_signature`.
+    fn rpm_accepts(&self, package: &Path) -> Option<Result<(), String>> {
         if Command::new("rpm").arg("--version").output().is_err() {
-            eprintln!("skipped the rpm -K check: rpm is not installed");
+            eprintln!("skipped the rpm -Kv check: rpm is not installed");
             return None;
         }
         let db = self.dir.path().join("rpmdb");
@@ -197,16 +206,46 @@ impl GpgTestKey {
         let output = Command::new("rpm")
             .arg("--dbpath")
             .arg(&db)
-            .arg("-K")
+            .arg("-Kv")
             .arg(package)
             .output()
             .unwrap();
-        Some(format!(
+        let report = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
-        ))
+        );
+        Some(if rpm_signature_verdict(&report, &self.key_id) {
+            Ok(())
+        } else {
+            Err(report)
+        })
     }
+}
+
+/// Whether an `rpm -Kv` report holds a signature line by `key_id` that
+/// ends `: OK`, and no signature line with any other verdict. A digest line
+/// (`Header SHA256 digest: OK`) is no signature verdict: rpm prints those
+/// for an unsigned package too.
+///
+/// ```text
+/// Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 6a48…664c7a28: OK   (rpm 6, key imported)
+/// Header OpenPGP V4 RSA/SHA256 signature, key ID 756e1671132663a9: NOKEY       (rpm 6, key unknown)
+/// Header V4 RSA/SHA256 Signature, key ID 132663a9: OK                          (rpm 4)
+/// ```
+pub(super) fn rpm_signature_verdict(report: &str, key_id: &str) -> bool {
+    let key_id = key_id.to_lowercase();
+    // rpm 4 prints the last eight hex digits of the key id.
+    let short = &key_id[key_id.len().saturating_sub(8)..];
+    let signatures: Vec<String> = report
+        .lines()
+        .map(|line| line.trim().to_lowercase())
+        .filter(|line| line.contains("signature, key "))
+        .collect();
+    !signatures.is_empty()
+        && signatures
+            .iter()
+            .all(|line| line.ends_with(": ok") && line.contains(&format!("{short}: ok")))
 }
 
 impl Drop for GpgTestKey {
@@ -220,12 +259,12 @@ impl Drop for GpgTestKey {
 }
 
 /// An RSA key openssl made, with its public half beside it.
-struct ApkTestKey {
-    dir: tempfile::TempDir,
+pub(super) struct ApkTestKey {
+    pub(super) dir: tempfile::TempDir,
 }
 
 impl ApkTestKey {
-    fn new(passphrase: Option<&str>) -> Self {
+    pub(super) fn new(passphrase: Option<&str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let private = dir.path().join("apk.pem");
         let mut cmd = Command::new("openssl");
@@ -245,7 +284,7 @@ impl ApkTestKey {
         Self { dir }
     }
 
-    fn private(&self) -> String {
+    pub(super) fn private(&self) -> String {
         self.dir.path().join("apk.pem").display().to_string()
     }
 
@@ -277,18 +316,11 @@ impl ApkTestKey {
     }
 }
 
-fn fixture(name: &str) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../core/src/package_signature/fixtures")
-        .join(name);
-    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
 fn nfpms(yaml: &str) -> Vec<NfpmConfig> {
     serde_yaml_ng::from_str(yaml).expect("nfpms yaml")
 }
 
-fn app_crate(nfpms_yaml: &str) -> CrateConfig {
+pub(super) fn app_crate(nfpms_yaml: &str) -> CrateConfig {
     CrateConfig {
         name: "app".to_string(),
         path: ".".to_string(),
@@ -299,14 +331,14 @@ fn app_crate(nfpms_yaml: &str) -> CrateConfig {
 }
 
 /// A dist holding fixtures, and the context of a publish run over it.
-struct Fixture {
+pub(super) struct Fixture {
     dist: tempfile::TempDir,
-    ctx: Context,
+    pub(super) ctx: Context,
     capture: LogCapture,
 }
 
 impl Fixture {
-    fn new(builder: TestContextBuilder) -> Self {
+    pub(super) fn new(builder: TestContextBuilder) -> Self {
         let dist = tempfile::tempdir().unwrap();
         Self::over(dist, builder)
     }
@@ -328,6 +360,13 @@ impl Fixture {
         let path = self.dist.path().join("linux").join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, fixture(source)).unwrap();
+        self.register(name, format, crate_name, id);
+    }
+
+    /// Register the file `name` the dist already holds as a package of
+    /// `crate_name` built by the nfpm entry `id`.
+    fn register(&mut self, name: &str, format: &str, crate_name: &str, id: Option<&str>) {
+        let path = self.dist.path().join("linux").join(name);
         let mut metadata = std::collections::HashMap::from([
             ("format".to_string(), format.to_string()),
             ("sha256".to_string(), "stale".to_string()),
@@ -351,7 +390,7 @@ impl Fixture {
     }
 
     /// The three `<stem>.*` fixtures as packages of `app`'s entry `pkgs`.
-    fn add_all(&mut self, stem: &str) {
+    pub(super) fn add_all(&mut self, stem: &str) {
         for ext in ["deb", "rpm", "apk"] {
             self.add(
                 &format!("{stem}.{ext}"),
@@ -373,11 +412,11 @@ impl Fixture {
         std::fs::read(self.path(name)).unwrap()
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.dist.path().join("linux").join(name)
     }
 
-    fn run(&mut self) -> Result<()> {
+    pub(super) fn run(&mut self) -> Result<()> {
         run_with(&mut self.ctx, &Tools::default())
     }
 
@@ -422,7 +461,7 @@ impl Fixture {
 
 /// One entry `pkgs` that signs a deb and rpm with `gpg_key` and an apk with
 /// `apk_key`.
-fn signing_config(gpg_key: &str, apk_key: &str) -> String {
+pub(super) fn signing_config(gpg_key: &str, apk_key: &str) -> String {
     format!(
         r#"
 - id: pkgs
@@ -553,8 +592,8 @@ fn a_resigned_deb_rpm_and_apk_verify_with_the_new_key_and_keep_every_other_byte(
     let signed = fixture("signed.deb");
     let cut = signed.windows(4).position(|w| w == b"_gpg").unwrap();
     assert_eq!(deb[..cut], signed[..cut]);
-    if let Some(report) = gpg_key.rpm_checks(&f.path("app.rpm")) {
-        assert!(report.contains("signatures OK"), "rpm -K: {report}");
+    if let Some(verdict) = gpg_key.rpm_accepts(&f.path("app.rpm")) {
+        verdict.unwrap_or_else(|report| panic!("rpm -Kv: {report}"));
     }
 
     let apk = f.bytes("app.apk");
@@ -622,8 +661,8 @@ fn an_unsigned_package_gains_the_signature_the_config_names() {
     };
     assert_eq!((header.tag, payload.tag), (268, 1002));
     assert!(gpg_accepts(&gpg_key, PackageFormat::Rpm, &rpm));
-    if let Some(report) = gpg_key.rpm_checks(&f.path("app.rpm")) {
-        assert!(report.contains("signatures OK"), "rpm -K: {report}");
+    if let Some(verdict) = gpg_key.rpm_accepts(&f.path("app.rpm")) {
+        verdict.unwrap_or_else(|report| panic!("rpm -Kv: {report}"));
     }
 
     // The apk's key name comes from the maintainer its `.PKGINFO` names.
@@ -735,34 +774,113 @@ fn a_package_already_signed_by_the_key_is_left_untouched_and_says_so() {
     assert!(!f.lines().iter().any(|l| l.contains("re-signed")));
 }
 
+/// Whether two signings of one message with one key at one time give the
+/// same signature bytes, by key algorithm, as observed with GnuPG 2.4.8
+/// (libgcrypt 1.12.0). A gpg that gives other bytes on a second signing
+/// fails the test below for that algorithm, and its entry here then reads
+/// `false`: the test holds the unsigned digest, both signatures and the
+/// second run over one dist in either case.
+const SAME_SIGNATURE_BYTES: [(&str, bool); 3] =
+    [("rsa2048", true), ("ed25519", true), ("nistp256", true)];
+
 #[test]
 fn resigning_twice_from_the_same_input_gives_the_same_bytes() {
     if !tools_present(&["gpg", "openssl"]) {
         return;
     }
-    let gpg_key = GpgTestKey::new("release@example.com", "");
     let apk_key = ApkTestKey::new(None);
-    let mut runs = Vec::new();
-    for _ in 0..2 {
-        let mut f = Fixture::new(TestContextBuilder::new().crates(vec![app_crate(
-            &signing_config(&gpg_key.secret(), &apk_key.private()),
-        )]));
-        f.add_all("signed");
-        f.run().unwrap();
-        runs.push(
-            ["app.deb", "app.rpm", "app.apk"]
-                .iter()
-                .map(|n| f.bytes(n))
-                .collect::<Vec<_>>(),
+    let srpm = "app-1.0.0-1.src.rpm";
+    for (algorithm, same_bytes) in SAME_SIGNATURE_BYTES {
+        let gpg_key = GpgTestKey::of_algorithm("release@example.com", "", algorithm);
+        // The source rpm is signed from the runner's keyring, which a
+        // wrapper script stands in for.
+        #[cfg(unix)]
+        let tools = gpg_with_gnupghome(gpg_key.dir.path(), &gpg_key.home());
+        #[cfg(not(unix))]
+        let tools = Tools::default();
+        let mut names = vec![
+            ("app.deb", PackageFormat::Deb),
+            ("app.rpm", PackageFormat::Rpm),
+            ("app.apk", PackageFormat::Apk),
+        ];
+        if cfg!(unix) {
+            names.push((srpm, PackageFormat::Rpm));
+        }
+        let mut dists = Vec::new();
+        for _ in 0..2 {
+            let mut f = Fixture::new(TestContextBuilder::new().crates(vec![app_crate(
+                &signing_config(&gpg_key.secret(), &apk_key.private()),
+            )]));
+            f.add_all("signed");
+            if cfg!(unix) {
+                f.ctx.config.srpms = Some(
+                    serde_yaml_ng::from_str(
+                        "enabled: true\nsignature: { key_file: \"release@example.com\" }\n",
+                    )
+                    .unwrap(),
+                );
+                f.add("rpmbuild-v6.src.rpm", srpm, "src.rpm", "app", None);
+            }
+            run_with(&mut f.ctx, &tools).unwrap();
+            dists.push(f);
+            // A signature made a second later would differ were its time
+            // the clock's.
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
+
+        for (name, format) in &names {
+            let (first, second) = (dists[0].bytes(name), dists[1].bytes(name));
+            let what = format!("{name} signed by a {algorithm} key");
+            assert_eq!(
+                sig::unsigned_sha256(*format, &first).unwrap(),
+                sig::unsigned_sha256(*format, &second).unwrap(),
+                "{what}: the two runs differ outside the signature"
+            );
+            for bytes in [&first, &second] {
+                let verifies = match format {
+                    PackageFormat::Apk => apk_key.openssl_verifies(bytes),
+                    _ => gpg_accepts(&gpg_key, *format, bytes),
+                };
+                assert!(verifies, "{what}");
+            }
+            // The apk is signed by the RSA key openssl holds, whatever the
+            // gpg key is.
+            if *format == PackageFormat::Apk || same_bytes {
+                assert!(
+                    first == second,
+                    "{what}: two runs wrote different bytes\n{:02x?}\n{:02x?}",
+                    sig::read(*format, &first).unwrap(),
+                    sig::read(*format, &second).unwrap()
+                );
+            } else {
+                assert!(first != second, "{what}: two runs wrote the same bytes");
+            }
+        }
+
+        // A second run over one dist writes nothing, whatever the algorithm:
+        // each package is found signed by the key.
+        let f = &mut dists[0];
+        let (before, record) = (
+            names.iter().map(|(n, _)| f.bytes(n)).collect::<Vec<_>>(),
+            f.record(),
         );
-        // A signature made a second later would differ were its time the
-        // clock's.
-        std::thread::sleep(std::time::Duration::from_millis(1100));
+        f.recapture();
+        run_with(&mut f.ctx, &tools).unwrap();
+        let after: Vec<Vec<u8>> = names.iter().map(|(n, _)| f.bytes(n)).collect();
+        assert!(
+            before == after,
+            "{algorithm}: a second run changed a package"
+        );
+        assert_eq!(f.record(), record, "{algorithm}");
+        for (name, format) in &names {
+            let key = match format {
+                PackageFormat::Apk => "release.rsa.pub",
+                _ => gpg_key.key_id.as_str(),
+            };
+            let line = format!("{name} already carries key {key}");
+            assert!(f.results().contains(&line), "{line}: {:?}", f.results());
+        }
     }
-    assert!(
-        runs[0] == runs[1],
-        "two runs over one dist wrote different packages"
-    );
 }
 
 #[test]
@@ -1493,7 +1611,7 @@ fn an_unsigned_msix_under_a_signature_block_is_refused() {
 /// A `gpg` that reads `home` as its keyring, the way a runner's `GNUPGHOME`
 /// does for the real one.
 #[cfg(unix)]
-fn gpg_with_home(dir: &Path, home: &Path) -> Tools {
+pub(super) fn gpg_with_home(dir: &Path, home: &Path) -> Tools {
     let wrapper = dir.join("gpg-with-home");
     anodizer_core::test_helpers::fake_tool::write_executable_script(
         &wrapper,
@@ -1552,11 +1670,8 @@ fn a_source_rpm_is_signed_with_the_named_key_of_the_runners_keyring() {
             std::slice::from_ref(&key.key_id)
         );
         assert!(gpg_accepts(&key, PackageFormat::Rpm, &bytes), "{source}");
-        if let Some(report) = key.rpm_checks(&f.path("app-1.0.0-1.src.rpm")) {
-            assert!(
-                report.contains("signatures OK"),
-                "{source} rpm -K: {report}"
-            );
+        if let Some(verdict) = key.rpm_accepts(&f.path("app-1.0.0-1.src.rpm")) {
+            verdict.unwrap_or_else(|report| panic!("{source} rpm -Kv: {report}"));
         }
         assert_eq!(f.record()["packages"][0]["format"], "src.rpm");
 
@@ -1642,7 +1757,7 @@ fn gpg_with_gnupghome(dir: &Path, home: &Path) -> Tools {
 /// A context whose `srpms.signature.key_file` names `key_name`, over the
 /// source rpm fixture `source` of `anodizer_core::package_signature`.
 #[cfg(unix)]
-fn srpm_fixture(source: &str, key_name: &str) -> Fixture {
+pub(super) fn srpm_fixture(source: &str, key_name: &str) -> Fixture {
     let mut f =
         Fixture::new(TestContextBuilder::new().crates(vec![app_crate("- formats: [deb]\n")]));
     f.ctx.config.srpms = Some(
@@ -1709,15 +1824,8 @@ fn an_armor_line_in_the_runners_gpg_conf_still_gives_a_binary_signature_by_the_n
             sig::strip(PackageFormat::Rpm, &bytes).unwrap(),
             fixture(source)
         );
-        if let Some(report) = key.rpm_checks(&f.path("app-1.0.0-1.src.rpm")) {
-            assert!(
-                report.contains("signatures OK") || report.contains(": OK"),
-                "{source} rpm -K: {report}"
-            );
-            assert!(
-                !report.contains("NOT OK") && !report.contains("BAD"),
-                "{report}"
-            );
+        if let Some(verdict) = key.rpm_accepts(&f.path("app-1.0.0-1.src.rpm")) {
+            verdict.unwrap_or_else(|report| panic!("{source} rpm -Kv: {report}"));
         }
         assert_eq!(
             f.results(),
@@ -2236,4 +2344,351 @@ fn packages_of_the_acceptance_directory_are_signed_in_place() {
         dir.join("release.rsa.pub"),
     )
     .unwrap();
+}
+
+/// Signature content beside the key's own good signature is outside the
+/// unsigned digest, so the package is signed again and written without it.
+#[test]
+fn a_signature_slot_holding_more_than_the_keys_signature_is_signed_again() {
+    if !tools_present(&["gpg", "openssl"]) {
+        return;
+    }
+    let gpg_key = GpgTestKey::new("release@example.com", "");
+    let apk_key = ApkTestKey::new(None);
+    let config = signing_config(&gpg_key.secret(), &apk_key.private());
+    let mut f = Fixture::new(TestContextBuilder::new().crates(vec![app_crate(&config)]));
+    f.add_all("signed");
+    f.run().unwrap();
+    let signed: Vec<Vec<u8>> = ["app.deb", "app.rpm", "app.apk"]
+        .iter()
+        .map(|n| f.bytes(n))
+        .collect();
+
+    // Each package keeps the key's signature where the stage reads it and
+    // gains junk beside it: a second `_gpg*` member, a tag 267 beside tag
+    // 268, a second tar entry in the signature member.
+    let edited = [
+        sig::deb_with_member(&signed[0], "_gpgmaint", b"junk").unwrap(),
+        sig::rpm_with_signature_tag(&signed[1], sig::RPM_TAG_HEADER_DSA, b"junk").unwrap(),
+        sig::apk_with_second_signature_entry(&signed[2], ".SIGN.RSA.other.rsa.pub", b"junk")
+            .unwrap(),
+    ];
+    let packages = [
+        ("app.deb", PackageFormat::Deb, gpg_key.key_id.as_str()),
+        ("app.rpm", PackageFormat::Rpm, gpg_key.key_id.as_str()),
+        ("app.apk", PackageFormat::Apk, "release.rsa.pub"),
+    ];
+    for ((name, format, _), (edited, signed)) in packages.iter().zip(edited.iter().zip(&signed)) {
+        assert_ne!(edited, signed, "{name}");
+        assert_eq!(
+            sig::read(*format, edited).unwrap(),
+            sig::read(*format, signed).unwrap(),
+            "{name}: the key's signature is still the one read"
+        );
+        assert_eq!(
+            sig::unsigned_sha256(*format, edited).unwrap(),
+            sig::unsigned_sha256(*format, signed).unwrap(),
+            "{name}: the junk is outside the unsigned digest"
+        );
+        std::fs::write(f.path(name), edited).unwrap();
+    }
+    // What a publish command asks before it uploads names all three.
+    assert_eq!(
+        awaiting_with(&mut f.ctx, &Tools::default()).unwrap(),
+        ["app.deb", "app.rpm", "app.apk"]
+    );
+
+    f.recapture();
+    f.run().unwrap();
+    for ((name, format, key), signed) in packages.iter().zip(&signed) {
+        let line = format!("re-signed {name} ({format}, key {key})");
+        assert!(f.results().contains(&line), "{line}: {:?}", f.results());
+        let bytes = f.bytes(name);
+        // An RSA signature at the same time is the same bytes, so the
+        // package is the one the first run wrote, junk gone.
+        assert!(
+            &bytes == signed,
+            "{name} still differs from the signed package"
+        );
+        let carried = sig::read(*format, &bytes).unwrap().unwrap();
+        assert!(
+            sig::replace(*format, &bytes, &carried).unwrap() == bytes,
+            "{name} holds more than its signature"
+        );
+        let verifies = match format {
+            PackageFormat::Apk => apk_key.openssl_verifies(&bytes),
+            _ => gpg_accepts(&gpg_key, *format, &bytes),
+        };
+        assert!(verifies, "{name}");
+    }
+    assert!(
+        !f.results().iter().any(|l| l.contains("already carries")),
+        "{:?}",
+        f.results()
+    );
+    if let Some(verdict) = gpg_key.rpm_accepts(&f.path("app.rpm")) {
+        verdict.unwrap_or_else(|report| panic!("rpm -Kv: {report}"));
+    }
+}
+
+#[test]
+fn the_rpm_check_asks_for_a_signature_verdict_by_the_key() {
+    let key = "756E1671132663A9";
+    for (report, want) in [
+        // rpm 6 and rpm 4, signed by the key.
+        (
+            "app.rpm:\n    Header OpenPGP V4 RSA/SHA256 signature, key ID 756e1671132663a9: OK\n    Header SHA256 digest: OK\n    Legacy OpenPGP V4 RSA/SHA256 signature, key ID 756e1671132663a9: OK\n",
+            true,
+        ),
+        (
+            "app.rpm:\n    Header V4 RSA/SHA256 Signature, key ID 132663a9: OK\n    Header SHA256 digest: OK\n",
+            true,
+        ),
+        (
+            "app.rpm:\n    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 6a48c421c88bc8f5687a3c2d756e1671132663a9: OK\n",
+            true,
+        ),
+        // Digests alone, which rpm prints for an unsigned package.
+        (
+            "app.rpm:\n    Header SHA256 digest: OK\n    Payload SHA256 digest: OK\n",
+            false,
+        ),
+        ("app.rpm: digests OK\n", false),
+        (
+            "app.rpm:\n    Header V4 RSA/SHA256 Signature, key ID 132663a9: NOKEY\n    Header SHA256 digest: OK\n",
+            false,
+        ),
+        (
+            "app.rpm:\n    Header V4 RSA/SHA256 Signature, key ID 132663a9: OK\n    V4 RSA/SHA256 Signature, key ID 132663a9: BAD\n",
+            false,
+        ),
+        // A good signature by another key.
+        (
+            "app.rpm:\n    Header V4 RSA/SHA256 Signature, key ID 0badc0de: OK\n",
+            false,
+        ),
+    ] {
+        assert_eq!(rpm_signature_verdict(report, key), want, "{report}");
+    }
+}
+
+#[test]
+fn a_package_no_nfpm_entry_builds_is_named_at_verbose_and_left() {
+    let config = r#"
+- id: pkgs
+  formats: [deb]
+  deb: { signature: { key_file: "{{ .Env.NO_SUCH_KEY }}" } }
+- id: plain
+  formats: [rpm]
+"#;
+    let mut f = Fixture::new(TestContextBuilder::new().crates(vec![app_crate(config)]));
+    // No entry has this id; the rpm's entry has no signature block.
+    f.add("signed.deb", "stray.deb", "deb", "app", Some("other"));
+    f.add("signed.deb", "idless.deb", "deb", "app", None);
+    f.add("signed.rpm", "app.rpm", "rpm", "app", Some("plain"));
+    f.run().unwrap();
+    assert_eq!(f.bytes("stray.deb"), fixture("signed.deb"));
+    assert_eq!(
+        f.lines(),
+        [
+            "left stray.deb as built — crate 'app' has no nfpms entry with id 'other' and format deb",
+            "left idless.deb as built — crate 'app' has no nfpms entry with no id and format deb",
+        ]
+    );
+    assert!(f.results().is_empty(), "the lines are verbose ones");
+    assert!(
+        awaiting_with(&mut f.ctx, &Tools::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// What `packages_awaiting_package_sign` names, through the stage's own
+/// decision for each package.
+#[test]
+fn the_packages_a_publish_run_has_still_to_sign_are_named_until_it_has_run() {
+    if !tools_present(&["gpg", "openssl"]) {
+        return;
+    }
+    let gpg_key = GpgTestKey::new("release@example.com", "");
+    let apk_key = ApkTestKey::new(None);
+    let all = ["app.deb", "app.rpm", "app.apk"];
+    let awaiting = |f: &mut Fixture| awaiting_with(&mut f.ctx, &Tools::default()).unwrap();
+    let with_key = signing_config(&gpg_key.secret(), &apk_key.private());
+    let without_key = signing_config("{{ .Env.NO_SUCH_KEY }}", "{{ .Env.NO_SUCH_KEY }}");
+    let blank_key = signing_config("{{ .Env.BLANK_KEY }}", "{{ .Env.BLANK_KEY }}");
+    let builder = |config: &str| TestContextBuilder::new().crates(vec![app_crate(config)]);
+    // The context of another command over the dist `f` holds.
+    let reopened = |f: Fixture, builder: TestContextBuilder| {
+        let mut g = Fixture::over(f.dist, builder);
+        for ext in ["deb", "rpm", "apk"] {
+            g.register(&format!("app.{ext}"), ext, "app", Some("pkgs"));
+        }
+        g
+    };
+
+    // A preserved dist: every package carries the build's key. The question
+    // signs nothing, writes nothing and prints nothing.
+    let mut f = Fixture::new(builder(&with_key));
+    f.add_all("signed");
+    assert_eq!(awaiting(&mut f), all);
+    assert!(f.results().is_empty(), "{:?}", f.results());
+    for ext in ["deb", "rpm", "apk"] {
+        assert_eq!(
+            f.bytes(&format!("app.{ext}")),
+            fixture(&format!("signed.{ext}"))
+        );
+    }
+    assert!(!EmbeddedSignatureRecord::path(f.dist.path()).exists());
+    assert!(
+        !f.artifact("app.deb")
+            .metadata
+            .contains_key(EMBEDDED_SIGNATURE_KEY_META)
+    );
+    // A runner without the key, where the stage would fail: still all.
+    let mut f = reopened(f, builder(&without_key));
+    assert_eq!(awaiting(&mut f), all);
+    // Deselecting every publisher that uploads a package asks for nothing.
+    let mut f = reopened(
+        f,
+        builder(&with_key).publisher_allowlist(vec!["cargo".to_string()]),
+    );
+    assert!(awaiting(&mut f).is_empty());
+
+    // After the stage ran: none, on the runner that holds the key and, by
+    // the record, on one that does not.
+    let mut f = reopened(f, builder(&with_key));
+    f.run().unwrap();
+    assert!(awaiting(&mut f).is_empty());
+    let mut f = reopened(f, builder(&without_key));
+    assert!(awaiting(&mut f).is_empty(), "the record vouches for each");
+    assert!(f.results().is_empty(), "{:?}", f.results());
+    // A package altered since the record was written is awaiting again.
+    let signed_deb = f.bytes("app.deb");
+    std::fs::write(f.path("app.deb"), fixture("signed.deb")).unwrap();
+    assert_eq!(awaiting(&mut f), ["app.deb"], "another key than recorded");
+    std::fs::write(f.path("app.deb"), &signed_deb).unwrap();
+    // Without its record the same dist is one this runner cannot vouch for.
+    std::fs::remove_file(EmbeddedSignatureRecord::path(f.dist.path())).unwrap();
+    assert_eq!(awaiting(&mut f), all);
+
+    // Under --skip=sign the signed packages await their strip; after it,
+    // none does, with or without the flag's record.
+    let skip_sign = |config: &str| builder(config).skip_stages(vec!["sign".to_string()]);
+    let mut f = Fixture::new(skip_sign(&without_key));
+    f.add_all("signed");
+    assert_eq!(awaiting(&mut f), all);
+    f.run().unwrap();
+    assert!(awaiting(&mut f).is_empty());
+    // The stripped dist read without --skip=sign on a runner that holds
+    // the key: the stage would sign, and the record says a run stripped.
+    let mut f = reopened(f, builder(&with_key));
+    assert!(awaiting(&mut f).is_empty());
+
+    // Unsigned packages under a key that renders blank, and packages under
+    // no signature block, are left by the stage.
+    let mut f = Fixture::new(builder(&blank_key));
+    f.ctx.template_vars_mut().set_env("BLANK_KEY", "");
+    f.add_all("unsigned");
+    assert!(awaiting(&mut f).is_empty());
+    let mut f = Fixture::new(builder("- id: pkgs\n  formats: [deb, rpm, apk]\n"));
+    f.add_all("signed");
+    assert!(awaiting(&mut f).is_empty());
+}
+
+/// A run ended after it wrote the record and before it wrote the package
+/// leaves a record naming a key the package does not carry.
+#[test]
+fn a_package_the_record_names_and_no_run_reached_still_awaits_its_signature() {
+    let config = signing_config("{{ .Env.NO_SUCH_KEY }}", "{{ .Env.NO_SUCH_KEY }}");
+    let mut f = Fixture::new(TestContextBuilder::new().crates(vec![app_crate(&config)]));
+    f.add("signed.deb", "app.deb", "deb", "app", Some("pkgs"));
+    let preserved = fixture("signed.deb");
+    let unsigned = sig::unsigned_sha256(PackageFormat::Deb, &preserved).unwrap();
+    let record_path = EmbeddedSignatureRecord::path(f.dist.path());
+    let record = |action: &str, key: &str| {
+        std::fs::write(
+            &record_path,
+            format!(
+                r#"{{"version":1,"packages":[{{"path":"linux/app.deb","format":"deb","preserved_sha256":"sha256:{}","unsigned_sha256":"sha256:{unsigned}","action":"{action}"{key}}}]}}"#,
+                sig::package_sha256(&preserved)
+            ),
+        )
+        .unwrap();
+    };
+    let awaiting = |f: &mut Fixture| awaiting_with(&mut f.ctx, &Tools::default()).unwrap();
+
+    record("resigned", r#","key":"0123456789ABCDEF""#);
+    assert_eq!(
+        awaiting(&mut f),
+        ["app.deb"],
+        "the package carries the build's key"
+    );
+    record("stripped", "");
+    assert_eq!(awaiting(&mut f), ["app.deb"], "the package is still signed");
+    // The record of what the package is: the key it carries.
+    record("resigned", &format!(r#","key":"{FIXTURE_KEY_ID}""#));
+    assert!(awaiting(&mut f).is_empty());
+}
+
+#[test]
+fn a_signing_time_at_the_clocks_second_is_waited_out_before_gpg_is_asked() {
+    use std::cell::Cell;
+    // The clock moves one second for every five sleeps.
+    let waited = |time: i64, start: i64| {
+        let sleeps = Cell::new(0i64);
+        gpg::wait_out_the_second(
+            time,
+            || start + sleeps.get() / 5,
+            |_| sleeps.set(sleeps.get() + 1),
+        );
+        (sleeps.get(), start + sleeps.get() / 5)
+    };
+    let (sleeps, clock) = waited(1_000, 1_000);
+    assert!(sleeps > 0 && clock == 1_001, "the current second is left");
+    let (sleeps, clock) = waited(1_002, 1_000);
+    assert!(
+        sleeps > 0 && clock == 1_003,
+        "a second about to come is left"
+    );
+    assert_eq!(waited(999, 1_000), (0, 1_000), "a past time needs no wait");
+    assert_eq!(waited(5_000, 1_000), (0, 1_000), "a far time needs no wait");
+}
+
+#[test]
+fn gpg_dates_a_signature_by_its_clock_when_asked_for_the_clocks_own_second() {
+    if !tools_present(&["gpg"]) {
+        return;
+    }
+    let key = GpgTestKey::new("clock@example.com", "");
+    let message = key.dir.path().join("m");
+    std::fs::write(&message, b"m").unwrap();
+    let sign_at = |time: u64| {
+        let output = Command::new("gpg")
+            .arg("--homedir")
+            .arg(key.home())
+            .args(["--batch", "--no-tty", "--yes"])
+            .arg(format!("--faked-system-time={time}!"))
+            .args(["--no-armor", "--detach-sign", "--output"])
+            .arg(key.dir.path().join("s"))
+            .arg(&message)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stderr).contains("faked system time")
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(sign_at(now - 5), "a past time is held as the faked time");
+    // The reason `wait_out_the_second` exists: at least one of a few tries
+    // at the clock's own second is read as no faked time at all.
+    let ignored = (0..5).any(|_| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        !sign_at(now)
+    });
+    assert!(ignored, "gpg held its own current second as a faked time");
 }

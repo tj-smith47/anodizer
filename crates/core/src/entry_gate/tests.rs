@@ -245,6 +245,11 @@ const GATE_SITES: &[(&str, &str, &str)] = &[
     ("stage-appbundle/src/lib.rs", "run", CRATE_SCOPE),
     ("stage-attest/src/lib.rs", "run", RUN_SCOPE_UNLESS_PER_CRATE),
     (
+        "stage-attest/src/lib.rs",
+        "off_for",
+        RUN_SCOPE_UNLESS_PER_CRATE,
+    ),
+    (
         "stage-appimage/src/lib.rs",
         "collect_config_jobs",
         RUN_SCOPE_UNLESS_PER_CRATE,
@@ -268,7 +273,7 @@ const GATE_SITES: &[(&str, &str, &str)] = &[
         "load_global_defaults",
         RUN_SCOPE_UNLESS_PER_CRATE,
     ),
-    ("stage-checksum/src/run.rs", "run", CRATE_SCOPE),
+    ("stage-checksum/src/run.rs", "skipped_by", CRATE_SCOPE),
     ("stage-dmg/src/lib.rs", "run", CRATE_SCOPE),
     (
         "stage-docker/src/command.rs",

@@ -29,11 +29,12 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow};
 
-use anodizer_core::artifact::{Artifact, ArtifactKind};
+use anodizer_core::artifact::{Artifact, ArtifactKind, METADATA_HASH_KEYS};
 use anodizer_core::config::{NfpmConfig, NfpmSignatureConfig};
 use anodizer_core::context::Context;
 use anodizer_core::crate_scope::{own_crate_scope, own_crate_scope_if_tagged};
-use anodizer_core::package_signature::{self as sig, PackageFormat};
+use anodizer_core::log::{StageLogger, Verbosity};
+use anodizer_core::package_signature::{self as sig, EmbeddedSignature, PackageFormat};
 use anodizer_core::run::ToolLimit;
 use anodizer_core::stage::Stage;
 use anodizer_core::text::count_noun;
@@ -45,13 +46,17 @@ mod record;
 mod signing;
 
 #[cfg(test)]
+mod container_tests;
+#[cfg(test)]
+mod state_tests;
+#[cfg(test)]
 mod tests;
 
 use consumers::UNSIGNED_SKIP_WORD;
 pub use consumers::{package_consumers, packages_fully_deselected, publish_env_requirements};
 pub use record::{EmbeddedSignatureRecord, RecordedPackage, SignatureAction};
 
-use signing::{Rewrite, Run, Signed, named_key};
+use signing::{Depth, Rewrite, Run, Signed};
 
 /// The stage's name and the prefix of its errors. It is no `--skip` word:
 /// a stage named in `--skip` never runs, and this one has to run under
@@ -126,10 +131,9 @@ struct Package {
 fn package_of(index: usize, artifact: &Artifact) -> Option<Package> {
     let format = artifact.metadata.get("format").cloned().unwrap_or_default();
     let family = match artifact.kind {
-        ArtifactKind::LinuxPackage => Family::Nfpm(PackageFormat::from_packager(&format)?),
         ArtifactKind::SourceRpm => Family::Srpm,
         ArtifactKind::Installer if format == "msix" => Family::Msix,
-        _ => return None,
+        _ => Family::Nfpm(PackageFormat::of_artifact(artifact)?),
     };
     Some(Package {
         index,
@@ -205,6 +209,7 @@ fn resolve_block(ctx: &mut Context, package: &Package) -> Result<Option<Block>> 
     }
 
     let Some((entry, nfpm)) = nfpm_entry(ctx, package) else {
+        ctx.logger(STAGE).verbose(&no_entry_line(package));
         return Ok(None);
     };
     let nfpm = nfpm.clone();
@@ -288,6 +293,19 @@ fn resolve_block(ctx: &mut Context, package: &Package) -> Result<Option<Block>> 
     }))
 }
 
+/// The verbose line for a package no nfpm entry of its crate builds, which
+/// the stage leaves as it is.
+fn no_entry_line(package: &Package) -> String {
+    let id = match &package.id {
+        Some(id) => format!("id '{id}'"),
+        None => "no id".to_string(),
+    };
+    format!(
+        "left {} as built — crate '{}' has no nfpms entry with {id} and format {}",
+        package.name, package.crate_name, package.format
+    )
+}
+
 /// Why a package that carries a signature cannot be signed again.
 /// `carried` is the key its signature names, when it names one.
 fn key_unavailable(
@@ -321,13 +339,37 @@ fn key_unavailable(
     )
 }
 
-/// Why a run that skips the checksum stage cannot write `package` again:
-/// the checksum files would keep the digest of the bytes the dist held.
-fn stale_checksums(package: &str) -> String {
+/// Why a run that skips `stage` (`checksum` or `attest`) cannot write
+/// `package` again: the files that stage writes would keep the digest of
+/// the bytes the dist held.
+fn stale_digests(package: &str, stage: &str) -> String {
+    let files = if stage == "attest" {
+        "attestation"
+    } else {
+        "checksum"
+    };
     format!(
-        "package-sign: this run writes the signature inside {package} again, so the checksum \
-         files must be rewritten; remove checksum from --skip"
+        "package-sign: this run writes the signature inside {package} again, so the {files} \
+         files must be rewritten; remove {stage} from --skip"
     )
+}
+
+/// The stages in the run's `--skip` whose files name a package digest:
+/// `checksum` always, `attest` when the dist holds an attestation file.
+fn stages_left_stale(ctx: &Context) -> Vec<&'static str> {
+    let mut stages = Vec::new();
+    if ctx.should_skip("checksum") {
+        stages.push("checksum");
+    }
+    let attested = ctx.artifacts.all().iter().any(|a| {
+        anodizer_core::dist::ATTESTATION_OUTPUT_META
+            .iter()
+            .any(|key| a.metadata.contains_key(*key))
+    });
+    if attested && ctx.should_skip("attest") {
+        stages.push("attest");
+    }
+    stages
 }
 
 /// The part of a render error after its field name.
@@ -351,24 +393,18 @@ enum Outcome {
     Rewritten,
 }
 
-/// Run the stage with `tools` as its signers.
-pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
-    let log = ctx.logger(STAGE);
-    let packages: Vec<Package> = ctx
-        .artifacts
+/// The packages of the registry the stage looks at.
+fn registry_packages(ctx: &Context) -> Vec<Package> {
+    ctx.artifacts
         .all()
         .iter()
         .enumerate()
         .filter_map(|(index, artifact)| package_of(index, artifact))
-        .collect();
-    if packages.is_empty() {
-        return Ok(());
-    }
-    if packages_fully_deselected(ctx) {
-        log.status(SKIPPED_NO_CONSUMER);
-        return Ok(());
-    }
-    let dry_run = ctx.is_dry_run();
+        .collect()
+}
+
+/// The state of a run over the dist of `ctx`, with `log` for its lines.
+fn start_run<'t>(ctx: &Context, tools: &'t Tools, log: StageLogger) -> Result<Run<'t>> {
     let dist = ctx.config.dist.clone();
     let wanted_time = anodizer_core::sde::reproducible_epoch_with_env(
         ctx.env_source(),
@@ -376,39 +412,80 @@ pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
             .get("CommitTimestamp")
             .map(String::as_str),
     )?;
-    let mut run = Run {
+    Ok(Run {
         tools,
-        log: log.clone(),
+        log,
         record: EmbeddedSignatureRecord::read(&dist)?.unwrap_or_default(),
         dist,
         wanted_time,
         gpg_keys: HashMap::new(),
         apk_keys: HashMap::new(),
+    })
+}
+
+/// Run the stage with `tools` as its signers.
+pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
+    let log = ctx.logger(STAGE);
+    let packages = registry_packages(ctx);
+    if packages.is_empty() {
+        return Ok(());
+    }
+    if packages_fully_deselected(ctx) {
+        log.status(SKIPPED_NO_CONSUMER);
+        ctx.package_sign.no_consumer = true;
+        return Ok(());
+    }
+    let dry_run = ctx.is_dry_run();
+    let depth = if dry_run {
+        Depth::Rehearse
+    } else {
+        Depth::Write
     };
+    let mut run = start_run(ctx, tools, log.clone())?;
     if !dry_run {
         record::remove_interrupted_writes(&EmbeddedSignatureRecord::path(&run.dist));
     }
     let (mut would_sign, mut would_strip) = (0usize, 0usize);
+    let mut rewritten: Vec<PathBuf> = Vec::new();
 
     for package in &packages {
         let Some(block) = resolve_block(ctx, package)? else {
             continue;
         };
-        match process(ctx, &mut run, package, &block) {
-            Ok(Outcome::WouldSign) => would_sign += 1,
-            Ok(Outcome::WouldStrip) => would_strip += 1,
-            Ok(Outcome::Unchanged | Outcome::Rewritten) => {}
+        match process(ctx, &mut run, package, &block, depth) {
+            Ok(Outcome::WouldSign) => {
+                would_sign += 1;
+                rewritten.push(package.path.clone());
+            }
+            Ok(Outcome::WouldStrip) => {
+                would_strip += 1;
+                rewritten.push(package.path.clone());
+            }
+            Ok(Outcome::Rewritten) => rewritten.push(package.path.clone()),
+            Ok(Outcome::Unchanged) => {}
             // A dry run names every package a real run stops at.
             Err(error) if dry_run => log.warn(&format!("a real run fails here: {error:#}")),
             Err(error) => return Err(error),
         }
     }
+    // A package an earlier run over this dist wrote again counts too: the
+    // files made from its digest may still be the ones the build wrote.
+    for package in &packages {
+        let recorded = anodizer_core::dist::under_dist(&package.path, &run.dist)
+            .is_some_and(|path| run.record.package(&record::recorded_path(path)).is_some());
+        if recorded && !rewritten.contains(&package.path) {
+            rewritten.push(package.path.clone());
+        }
+    }
+    ctx.package_sign.rewritten = rewritten;
 
-    if ctx.should_skip("checksum") && would_sign + would_strip > 0 {
-        log.warn(&format!(
-            "a real run fails here: {}",
-            stale_checksums("each package")
-        ));
+    if would_sign + would_strip > 0 {
+        for stage in stages_left_stale(ctx) {
+            log.warn(&format!(
+                "a real run fails here: {}",
+                stale_digests("each package", stage)
+            ));
+        }
     }
     if would_sign > 0 {
         log.status(&format!(
@@ -425,18 +502,121 @@ pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
     Ok(())
 }
 
-/// Sign, strip or leave `package`, which was built under `block`. A dry run
-/// goes as far as a real one, the signing included, and stops before it
-/// writes; an error is what a real run fails with.
+/// The names of the packages in the registry that a `release
+/// --publish-only` run has still to sign or strip, for a command that
+/// uploads a dist without running the stage.
+///
+/// Each package under a `signature:` block is put to the stage's own
+/// decision, with nothing signed, written or printed at the default level:
+///
+/// | The stage would | The package is |
+/// |---|---|
+/// | leave it (no block, unsigned with a blank key, already signed by the configured key, a signed msix) | handled |
+/// | sign it, strip it (`--skip=sign`), or fail on it (a key that is missing, an unsigned msix) | awaiting, unless the record below vouches for it |
+///
+/// A package the stage would not leave is still handled when
+/// `<dist>/embedded-signatures.json` lists it, its `unsigned_sha256` is the
+/// recorded one, and it is in the state the record names: unsigned for
+/// `stripped`, carrying the recorded key's signature and nothing beside it
+/// for `resigned`. That is a dist a
+/// publish run signed on a runner that holds the key, read on one that
+/// does not. A record written for a package the run never reached (a run
+/// ended between the two writes) names a key the package does not carry,
+/// so that package is awaiting.
+///
+/// Empty when no selected publisher uploads a package
+/// ([`packages_fully_deselected`]).
+///
+/// ```no_run
+/// # fn main() -> anyhow::Result<()> {
+/// # let mut ctx: anodizer_core::context::Context = unimplemented!();
+/// let awaiting = anodizer_stage_nfpm::packages_awaiting_package_sign(&mut ctx)?;
+/// if !awaiting.is_empty() {
+///     anyhow::bail!("run `anodizer release --publish-only` first: {}", awaiting.join(", "));
+/// }
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// The record of the dist cannot be read, the source date is malformed, or
+/// a package's crate scope cannot be entered.
+pub fn packages_awaiting_package_sign(ctx: &mut Context) -> Result<Vec<String>> {
+    awaiting_with(ctx, &Tools::default())
+}
+
+/// [`packages_awaiting_package_sign`] with `tools` as the signers.
+pub(crate) fn awaiting_with(ctx: &mut Context, tools: &Tools) -> Result<Vec<String>> {
+    let packages = registry_packages(ctx);
+    if packages.is_empty() || packages_fully_deselected(ctx) {
+        return Ok(Vec::new());
+    }
+    let mut run = start_run(ctx, tools, StageLogger::new(STAGE, Verbosity::Quiet))?;
+    let mut awaiting = Vec::new();
+    for package in &packages {
+        let Some(block) = resolve_block(ctx, package)? else {
+            continue;
+        };
+        let left_alone = matches!(
+            process(ctx, &mut run, package, &block, Depth::Decide),
+            Ok(Outcome::Unchanged)
+        );
+        if !left_alone && !recorded_as_it_is(&run, package) {
+            awaiting.push(package.name.clone());
+        }
+    }
+    Ok(awaiting)
+}
+
+/// Whether the record of the dist lists `package` and the package is what
+/// the record says a run left: the recorded unsigned digest, and no
+/// signature for `stripped` or the recorded key's alone for `resigned`.
+fn recorded_as_it_is(run: &Run<'_>, package: &Package) -> bool {
+    let format = match package.family {
+        Family::Nfpm(format) => format,
+        Family::Srpm => PackageFormat::Rpm,
+        Family::Msix => return false,
+    };
+    let Some(entry) = anodizer_core::dist::under_dist(&package.path, &run.dist)
+        .and_then(|path| run.record.package(&record::recorded_path(path)))
+    else {
+        return false;
+    };
+    let Ok(bytes) = std::fs::read(&package.path) else {
+        return false;
+    };
+    let same_content = sig::unsigned_sha256(format, &bytes)
+        .is_ok_and(|unsigned| entry.unsigned_sha256 == format!("sha256:{unsigned}"));
+    let Ok(carried) = sig::read(format, &bytes) else {
+        return false;
+    };
+    same_content
+        && match entry.action {
+            SignatureAction::Stripped => carried.is_none(),
+            // Writing the signature back must change no byte, as for a
+            // package the stage itself leaves: anything else in the slot is
+            // outside the unsigned digest.
+            SignatureAction::Resigned => carried.is_some_and(|carried| {
+                entry.key.is_some()
+                    && carried.named_key() == entry.key
+                    && sig::replace(format, &bytes, &carried).is_ok_and(|same| same == bytes)
+            }),
+        }
+}
+
+/// Sign, strip or leave `package`, which was built under `block`, as far as
+/// `depth` goes: a dry run ([`Depth::Rehearse`]) stops before it writes, and
+/// [`Depth::Decide`] before it signs. An error is what a real run fails
+/// with.
 fn process(
     ctx: &mut Context,
     run: &mut Run<'_>,
     package: &Package,
     block: &Block,
+    depth: Depth,
 ) -> Result<Outcome> {
     let log = run.log.clone();
     let unsigned = ctx.should_skip(UNSIGNED_SKIP_WORD);
-    let dry_run = ctx.is_dry_run();
     let located = || block.located(package);
     let bytes = std::fs::read(&package.path).with_context(|| {
         format!(
@@ -482,7 +662,7 @@ fn process(
             ),
         }
     } else {
-        let carried = existing.as_ref().and_then(named_key);
+        let carried = existing.as_ref().and_then(EmbeddedSignature::named_key);
         let rendered = match &block.rendered {
             Ok(rendered) => rendered,
             Err(e) if existing.is_some() => {
@@ -526,11 +706,15 @@ fn process(
             key_file,
             &bytes,
             existing.as_ref(),
+            depth,
         )? {
             Signed::Rewritten(rewrite) => rewrite,
+            Signed::Wanted => return Ok(Outcome::WouldSign),
             Signed::Already(key) => {
                 log.status(&format!("{} already carries key {key}", package.name));
-                if !dry_run && let Some(artifact) = ctx.artifacts.all_mut().get_mut(package.index) {
+                if depth == Depth::Write
+                    && let Some(artifact) = ctx.artifacts.all_mut().get_mut(package.index)
+                {
                     artifact
                         .metadata
                         .insert(EMBEDDED_SIGNATURE_KEY_META.to_string(), key);
@@ -549,14 +733,16 @@ fn process(
             anodizer_core::path_util::display_path(&run.dist)
         ));
     };
+    // A dry run writes nothing, whatever depth its caller asked for.
+    let dry_run = depth != Depth::Write || ctx.is_dry_run();
     if dry_run {
         return Ok(match rewrite.action {
             SignatureAction::Stripped => Outcome::WouldStrip,
             SignatureAction::Resigned => Outcome::WouldSign,
         });
     }
-    if ctx.should_skip("checksum") {
-        return Err(anyhow!(stale_checksums(&package.name)));
+    if let Some(stage) = stages_left_stale(ctx).first() {
+        return Err(anyhow!(stale_digests(&package.name, stage)));
     }
     let record = run.record_rewrite(block, package, recorded_path, format, &bytes, &rewrite)?;
     let record_path = EmbeddedSignatureRecord::path(&run.dist);
@@ -574,10 +760,11 @@ fn process(
         )
     })?;
     if let Some(artifact) = ctx.artifacts.all_mut().get_mut(package.index) {
-        // The digest recorded for the preserved bytes no longer names
-        // the file; the checksum stage computes the new one.
-        artifact.metadata.remove("sha256");
-        artifact.metadata.remove("Checksum");
+        // The digests recorded for the preserved bytes no longer name the
+        // file; the checksum stage computes the new ones.
+        for key in METADATA_HASH_KEYS {
+            artifact.metadata.remove(*key);
+        }
         match &rewrite.key {
             Some(key) => artifact
                 .metadata

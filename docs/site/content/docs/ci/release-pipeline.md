@@ -213,6 +213,11 @@ There is **no workflow-side rollback step**: a pipeline failure leaves the tag a
 
 Three publishers authenticate from a GitHub Actions OIDC identity that the registry only honours from a github-hosted runner: **npm** provenance (issued from the id-token; a self-hosted runner 422s and degrades to a non-provenance publish), **pypi** [Trusted Publishing](@/docs/publish/pypi.md), and **cargo** [crates.io Trusted Publishing](@/docs/publish/crates-io.md#trusted-publishing-oidc) (`auth: oidc` exchanges the id-token for a short-lived upload token — no stored `PYPI_TOKEN` / `CARGO_REGISTRY_TOKEN`). The main publish skips all three.
 
+The OIDC leg uploads no deb, rpm, apk or source rpm, so it does not sign
+them and leaves them out of its attestation subjects (`left N packages out
+of the attestation subjects — no selected publisher uploads a package`); the
+publish job, which uploads the packages, attests them as it publishes them.
+
 The OIDC leg runs the same pipeline, so its own
 [`verify_release`](@/docs/advanced/verify-release.md) gate probes what that leg
 published — the crates.io index, the npm registry and the PyPI index — before

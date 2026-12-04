@@ -205,17 +205,66 @@ impl Drop for AgentGuard {
         }
         open_agent_homes().retain(|h| h != &self.home);
         if let Some(root) = &self.root {
+            // After the kill: an agent still running would write into its
+            // home. The directory's own drop finds nothing left to remove.
+            if let Err(left) = remove_keyring_dir(root) {
+                self.log.warn(&left);
+            }
             open_keyring_roots().retain(|r| r != root);
+        }
+    }
+}
+
+/// How many times the removal of a keyring's directory is tried.
+const KEYRING_REMOVAL_TRIES: u32 = 10;
+
+/// The wait between two tries: a gpg-agent told to end keeps its home open
+/// for a moment on Windows, where an open file cannot be removed.
+const KEYRING_REMOVAL_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Remove `root`, the temporary directory of a keyring, trying again for up
+/// to two seconds. The error is the line to print: it names the directory
+/// and says a secret key is still in it.
+fn remove_keyring_dir(root: &Path) -> Result<(), String> {
+    remove_keyring_dir_with(
+        root,
+        |dir| std::fs::remove_dir_all(dir),
+        KEYRING_REMOVAL_WAIT,
+    )
+}
+
+/// [`remove_keyring_dir`] with the removal and the wait given. A directory
+/// already gone counts as removed.
+fn remove_keyring_dir_with(
+    root: &Path,
+    mut remove: impl FnMut(&Path) -> std::io::Result<()>,
+    wait: std::time::Duration,
+) -> Result<(), String> {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match remove(root) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if tries == KEYRING_REMOVAL_TRIES => {
+                return Err(format!(
+                    "could not remove the signing keyring directory {} after {}: {e}; it holds a \
+                     secret key, so delete it by hand",
+                    crate::path_util::display_path(root),
+                    crate::text::count_noun(tries as usize, "try", "tries"),
+                ));
+            }
+            Err(_) => std::thread::sleep(wait),
         }
     }
 }
 
 /// End the gpg-agent of every keyring still open, each kill held to
 /// `GPGCONF_LIMIT`, then remove every keyring's temporary directory, so no
-/// secret key imported into one stays on disk. Run by
-/// [`crate::run::end_children_and_restore_console`] on its way out, where no
-/// destructor runs; the agent left the run's process tree at its launch, so
-/// ending the children does not reach it.
+/// secret key imported into one stays on disk. It does what the keyrings'
+/// destructors do, for an exit that runs none; the agent left the run's
+/// process tree at its launch, so ending the run's children does not reach
+/// it. A directory that cannot be removed is named on stderr.
 pub fn end_open_agents() {
     let homes = std::mem::take(&mut *open_agent_homes());
     for home in homes.iter().filter(|h| h.is_dir()) {
@@ -226,7 +275,9 @@ pub fn end_open_agents() {
     }
     // After the kills: an agent still running would write into its home.
     for root in std::mem::take(&mut *open_keyring_roots()) {
-        let _ = std::fs::remove_dir_all(&root);
+        if let Err(left) = remove_keyring_dir(&root) {
+            eprintln!("warning: {left}");
+        }
     }
 }
 
@@ -270,7 +321,7 @@ pub fn provision_ephemeral_keys(sde: i64) -> Result<EphemeralSigningKeys> {
     let tmpdir = keyring_tempdir().context("harness signing: create tempdir")?;
 
     let cosign_key_contents = provision_cosign(tmpdir.path())?;
-    let (agent, gpg_fingerprint, gpg_key_path) = provision_gpg(tmpdir.path(), sde)?;
+    let (agent, gpg_fingerprint, gpg_key_path) = provision_gpg(&tmpdir, sde)?;
     let apk_key_path = provision_apk(tmpdir.path())?;
 
     Ok(EphemeralSigningKeys {
@@ -506,9 +557,11 @@ fn provision_apk(tmpdir: &Path) -> Result<Option<PathBuf>> {
 }
 
 /// Create `<tmpdir>/gnupg` as a GnuPG home that signs without a terminal,
-/// and return the guard that ends its gpg-agent. `what` opens every error.
-fn new_gnupg_home(tmpdir: &Path, what: &str) -> Result<AgentGuard> {
-    let gnupg_home = tmpdir.join("gnupg");
+/// and return the guard that ends its gpg-agent and removes `tmpdir`.
+/// `what` opens every error. The directory is taken as the [`TempDir`]
+/// that owns it, since the guard removes it whole.
+fn new_gnupg_home(tmpdir: &TempDir, what: &str) -> Result<AgentGuard> {
+    let gnupg_home = tmpdir.path().join("gnupg");
     #[cfg_attr(not(unix), allow(unused_mut, reason = "only Unix sets a mode"))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -521,7 +574,7 @@ fn new_gnupg_home(tmpdir: &Path, what: &str) -> Result<AgentGuard> {
     builder
         .create(&gnupg_home)
         .with_context(|| format!("{what}: create GNUPGHOME"))?;
-    let agent = AgentGuard::owning(gnupg_home.clone(), tmpdir);
+    let agent = AgentGuard::owning(gnupg_home.clone(), tmpdir.path());
 
     // A fresh GNUPGHOME on a macOS runner fails with `agent_genkey failed: No
     // agent running` unless the agent it starts accepts loopback pinentry,
@@ -563,7 +616,7 @@ impl TempKeyring {
     /// The temporary directory or one of its files cannot be written.
     pub fn create(what: &str) -> Result<Self> {
         let tmpdir = keyring_tempdir().with_context(|| format!("{what}: create tempdir"))?;
-        let agent = new_gnupg_home(tmpdir.path(), what)?;
+        let agent = new_gnupg_home(&tmpdir, what)?;
         Ok(Self {
             agent,
             _tmpdir: tmpdir,
@@ -581,7 +634,7 @@ impl TempKeyring {
     }
 }
 
-fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(AgentGuard, String, PathBuf)> {
+fn provision_gpg(tmpdir: &TempDir, sde: i64) -> Result<(AgentGuard, String, PathBuf)> {
     if Command::new("gpg")
         .arg("--version")
         .current_dir(crate::path_util::probe_dir())
@@ -612,7 +665,7 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(AgentGuard, String, PathBuf
     let creation_dt = chrono::DateTime::<chrono::Utc>::from_timestamp(sde, 0)
         .ok_or_else(|| anyhow::anyhow!("harness signing: SDE {} out of range", sde))?;
     let creation_str = creation_dt.format("%Y%m%dT%H%M%S").to_string();
-    let batch_path = tmpdir.join("gen-key.batch");
+    let batch_path = tmpdir.path().join("gen-key.batch");
     let batch_config = HARNESS_GPG_BATCH_TEMPLATE.replace("{creation}", &creation_str);
     std::fs::write(&batch_path, &batch_config)
         .context("harness signing: write gpg batch-key-gen config")?;
@@ -652,7 +705,7 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(AgentGuard, String, PathBuf
         )
     })?;
 
-    let gpg_key_path = tmpdir.join("anodizer-harness.asc");
+    let gpg_key_path = tmpdir.path().join("anodizer-harness.asc");
     let export_out = Command::new("gpg")
         .args(["--batch", "--armor", "--export-secret-keys", &fingerprint])
         .env("GNUPGHOME", path_for_subprocess_env(&gnupg_home))
@@ -704,6 +757,77 @@ fn parse_fingerprint(stdout: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keyring_directory_is_removed_again_until_it_goes_and_named_when_it_stays() {
+        let root = Path::new("/tmp/agpg-example");
+        let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let no_wait = std::time::Duration::ZERO;
+
+        // Held open for two tries, as an agent still ending holds it.
+        let mut tries = 0;
+        let removed = remove_keyring_dir_with(
+            root,
+            |dir| {
+                assert_eq!(dir, root);
+                tries += 1;
+                if tries < 3 { Err(denied()) } else { Ok(()) }
+            },
+            no_wait,
+        );
+        assert_eq!((removed, tries), (Ok(()), 3));
+
+        // Gone already: nothing to report.
+        let mut tries = 0;
+        let removed = remove_keyring_dir_with(
+            root,
+            |_| {
+                tries += 1;
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            },
+            no_wait,
+        );
+        assert_eq!((removed, tries), (Ok(()), 1));
+
+        // Never removable: every try is made and the line names the
+        // directory and what is in it.
+        let mut tries = 0;
+        let left = remove_keyring_dir_with(
+            root,
+            |_| {
+                tries += 1;
+                Err(denied())
+            },
+            no_wait,
+        )
+        .unwrap_err();
+        assert_eq!(tries, KEYRING_REMOVAL_TRIES);
+        assert_eq!(
+            left,
+            format!(
+                "could not remove the signing keyring directory /tmp/agpg-example after 10 \
+                 tries: {}; it holds a secret key, so delete it by hand",
+                denied()
+            )
+        );
+    }
+
+    #[test]
+    fn dropping_a_keyring_removes_its_directory_and_the_exit_path_removes_an_open_one() {
+        let keyring = TempKeyring::create("test").unwrap();
+        let root = keyring.home().parent().unwrap().to_path_buf();
+        std::fs::write(keyring.home().join("secret.key"), "key").unwrap();
+        assert!(open_keyring_roots().contains(&root));
+        drop(keyring);
+        assert!(!root.exists(), "the drop left {}", root.display());
+        assert!(!open_keyring_roots().contains(&root));
+
+        let tmp = keyring_tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        std::fs::write(root.join("secret.key"), "key").unwrap();
+        assert_eq!(remove_keyring_dir(&root), Ok(()));
+        assert!(!root.exists());
+    }
 
     #[test]
     fn parse_fingerprint_extracts_full_fpr() {

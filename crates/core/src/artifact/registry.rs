@@ -32,7 +32,10 @@ pub struct Artifact {
 /// shadow whatever non-determinism the underlying artifact has.
 /// The `.sha256` sidecar files on disk remain the canonical hash
 /// source for external tooling.
-const METADATA_HASH_KEYS: &[&str] = &[
+///
+/// A stage that writes an artifact's bytes again removes every one of
+/// these keys from its metadata, since each names the bytes it replaced.
+pub const METADATA_HASH_KEYS: &[&str] = &[
     "Checksum", "sha256", "sha512", "sha384", "sha224", "sha1", "md5", "blake2b", "blake3", "crc32",
 ];
 

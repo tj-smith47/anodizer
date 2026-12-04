@@ -50,15 +50,14 @@ pub fn apk_entry_name(key_name: &str) -> String {
 pub fn apk_maintainer_address(bytes: &[u8]) -> Result<Option<String>> {
     let package = split(bytes)?;
     let (control, _) = gunzip_member(package.control)?;
-    let mut at = 0;
-    while let Some(header) = control.get(at..at + BLOCK) {
+    let mut at = 0usize;
+    while let Some(header) = at.checked_add(BLOCK).and_then(|end| control.get(at..end)) {
         if header.iter().all(|&b| b == 0) {
             break;
         }
         let size = entry_size(header)?;
         if entry_name(header) == ".PKGINFO" {
-            let body = control
-                .get(at + BLOCK..at + BLOCK + size)
+            let body = entry_body(&control, at, size)
                 .context("apk: .PKGINFO runs past the end of the control archive")?;
             return Ok(String::from_utf8_lossy(body).lines().find_map(|line| {
                 let value = line.strip_prefix("maintainer")?.trim_start();
@@ -71,7 +70,12 @@ pub fn apk_maintainer_address(bytes: &[u8]) -> Result<Option<String>> {
                 Some(address.trim().to_string())
             }));
         }
-        at += BLOCK + size.div_ceil(BLOCK) * BLOCK;
+        // A size that overflows an offset ends the scan at the next read.
+        at = size
+            .checked_next_multiple_of(BLOCK)
+            .and_then(|padded| padded.checked_add(BLOCK))
+            .and_then(|entry| at.checked_add(entry))
+            .unwrap_or(usize::MAX);
     }
     bail!("apk: the control archive has no .PKGINFO entry")
 }
@@ -144,14 +148,20 @@ fn entry_size(header: &[u8]) -> Result<usize> {
     })
 }
 
+/// The `size` bytes of the tar entry whose header starts at `at`, or `None`
+/// when they run past the end of `tar` or the size overflows an offset.
+pub(super) fn entry_body(tar: &[u8], at: usize, size: usize) -> Option<&[u8]> {
+    let start = at.checked_add(BLOCK)?;
+    tar.get(start..start.checked_add(size)?)
+}
+
 pub(super) fn read(bytes: &[u8]) -> Result<Option<EmbeddedSignature>> {
     let Some((_, tar)) = split(bytes)?.signature else {
         return Ok(None);
     };
     let header = tar.get(..BLOCK).unwrap_or_default();
     let size = entry_size(header)?;
-    let signature = tar
-        .get(BLOCK..BLOCK + size)
+    let signature = entry_body(&tar, 0, size)
         .context("apk: the signature entry runs past the end of its member")?;
     Ok(Some(EmbeddedSignature::Apk {
         entry: entry_name(header),
@@ -273,4 +283,26 @@ fn gzip_like(sibling: &[u8], tar: &[u8]) -> Result<Vec<u8>> {
     let size = u32::try_from(tar.len()).context("apk: a signature member over 4 GiB")?;
     out.extend_from_slice(&size.to_le_bytes());
     Ok(out)
+}
+
+/// The package with a second tar entry, `entry` holding `body`, after the
+/// signature in its signature member: a package edited after it was
+/// signed, for a test.
+///
+/// # Errors
+///
+/// The bytes are not an apk with a signature member.
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn apk_with_second_signature_entry(bytes: &[u8], entry: &str, body: &[u8]) -> Result<Vec<u8>> {
+    let package = split(bytes)?;
+    let (_, mut tar) = package
+        .signature
+        .context("apk: the package has no signature member")?;
+    let mut header = go_ustar_header();
+    write_header(&mut header, entry, body.len())?;
+    tar.extend_from_slice(&header);
+    tar.extend_from_slice(body);
+    tar.resize(tar.len().div_ceil(BLOCK) * BLOCK, 0);
+    let member = gzip_like(package.control, &tar)?;
+    Ok([member.as_slice(), package.control, package.data].concat())
 }

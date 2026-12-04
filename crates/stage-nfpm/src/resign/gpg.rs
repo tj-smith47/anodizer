@@ -312,6 +312,7 @@ impl GpgKey {
     ) -> Result<std::result::Result<Vec<u8>, String>> {
         let message_path = self.work_file("message.bin", message)?;
         let signature_path = self.work.path().join("signature.bin");
+        wait_out_the_second(time, clock_seconds, std::thread::sleep);
         let mut cmd = self.command();
         cmd.args([
             "--yes",
@@ -376,5 +377,38 @@ impl GpgKey {
             .arg(path_for_subprocess_env(&signature_path))
             .arg(path_for_subprocess_env(&message_path));
         Ok(self.run(&mut cmd, &[], limit, log, what)?.status.success())
+    }
+}
+
+/// The clock's time in seconds since the epoch.
+fn clock_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+/// How far ahead of the clock a signing time is still waited for.
+const NEAR_SECONDS: i64 = 2;
+
+/// Wait until the clock has passed `time` when `time` is the clock's
+/// current second or one of the next [`NEAR_SECONDS`].
+///
+/// gpg reads `--faked-system-time=<time>!` against its own clock: a time
+/// equal to the clock's second is taken as no faked time at all, and the
+/// signature is then dated by the clock, one second later when the second
+/// ends before gpg signs. Once the clock is past `time` gpg holds it fixed.
+pub(super) fn wait_out_the_second(
+    time: i64,
+    now: impl Fn() -> i64,
+    sleep: impl Fn(std::time::Duration),
+) {
+    loop {
+        let current = now();
+        if current > time || time > current + NEAR_SECONDS {
+            return;
+        }
+        sleep(std::time::Duration::from_millis(20));
     }
 }

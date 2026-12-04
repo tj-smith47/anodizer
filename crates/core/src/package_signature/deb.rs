@@ -206,3 +206,29 @@ fn write_field(header: &mut [u8], field: std::ops::Range<usize>, value: &str) ->
     }
     Ok(())
 }
+
+/// The archive with one more member, `name` holding `body`, written after
+/// the last: a package edited after it was signed, for a test.
+///
+/// # Errors
+///
+/// The bytes are not an `ar` archive with a member, or `name` does not fit
+/// a header.
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn deb_with_member(bytes: &[u8], name: &str, body: &[u8]) -> Result<Vec<u8>> {
+    let members = members(bytes)?;
+    let template = members.last().context("deb: the archive has no member")?;
+    let mut header = template.header.to_vec();
+    write_field(&mut header, 0..NAME_LEN, name)?;
+    write_field(&mut header, SIZE_FIELD, &body.len().to_string())?;
+    let mut out = bytes.to_vec();
+    if out.len() % 2 == 1 {
+        out.push(b'\n');
+    }
+    out.extend_from_slice(&header);
+    out.extend_from_slice(body);
+    if body.len() % 2 == 1 {
+        out.push(b'\n');
+    }
+    Ok(out)
+}

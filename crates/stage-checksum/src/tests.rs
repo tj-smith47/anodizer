@@ -3062,3 +3062,130 @@ fn a_merged_checksums_text_keeps_the_live_lines_this_run_does_not_list_and_takes
         "old  app_1.0.0_linux_amd64.tar.gz\naaa  core_1.0.0_linux_amd64.tar.gz\n"
     );
 }
+
+/// Once a package of the dist was signed again, a checksum file the build
+/// wrote and this run does not write again stops the run, naming the file
+/// and the `skip` that kept the stage from writing it.
+#[test]
+fn a_stale_checksum_file_is_refused_once_a_package_was_signed_again_in_every_config_mode() {
+    use anodizer_core::config::{ChecksumConfig, Defaults, StringOrBool};
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+
+    for mode in SCOPE_MODES {
+        for per_crate in [false, true] {
+            let repo = two_family_repo();
+            let dist = repo.path().join("dist");
+            fs::create_dir_all(&dist).unwrap();
+            let mut config = scope_mode_config(mode, |_| {});
+            config.dist = dist.clone();
+            let first = config.crates[0].name.clone();
+            let skip = ChecksumConfig {
+                skip: Some(StringOrBool::Bool(true)),
+                ..Default::default()
+            };
+            let why = if per_crate {
+                config.crates[0].checksum = Some(skip);
+                format!("checksum.skip of crate '{first}' is true")
+            } else {
+                config.defaults = Some(Defaults {
+                    checksum: Some(skip),
+                    ..Default::default()
+                });
+                "defaults.checksum.skip is true".to_string()
+            };
+            let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            let package = dist.join(format!("{first}.deb"));
+            fs::write(&package, b"deb").unwrap();
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::LinuxPackage,
+                name: String::new(),
+                path: package.clone(),
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                crate_name: first.clone(),
+                metadata: Default::default(),
+                size: None,
+            });
+            let stale = dist.join(format!("{first}.deb.sha256"));
+            fs::write(&stale, b"0000  stale\n").unwrap();
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::Checksum,
+                name: String::new(),
+                path: stale.clone(),
+                target: None,
+                crate_name: first.clone(),
+                metadata: Default::default(),
+                size: None,
+            });
+
+            // No package was signed again: the build's file is still right.
+            ChecksumStage.run(&mut ctx).unwrap();
+
+            ctx.package_sign.rewritten = vec![package];
+            let err = format!("{:#}", ChecksumStage.run(&mut ctx).unwrap_err());
+            assert_eq!(
+                err,
+                format!(
+                    "checksum: {} still names the digests the build recorded, and this run \
+                     signed 1 package again and did not write it again: {why}. Let the publish \
+                     run write the checksums again, or remove the stale file from the dist.",
+                    anodizer_core::path_util::display_path(&stale)
+                ),
+                "{mode} per_crate={per_crate}"
+            );
+            assert_eq!(
+                super::run::skipped_by(&mut ctx, &first).unwrap(),
+                Some(why),
+                "{mode} per_crate={per_crate}"
+            );
+        }
+    }
+}
+
+/// A run that writes its checksum files again passes with a package signed
+/// again, and `skipped_by` names no skip.
+#[test]
+fn a_run_that_writes_its_checksums_again_passes_with_a_package_signed_again() {
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let dist = repo.path().join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.dist = dist.clone();
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+        let mut packages = Vec::new();
+        for krate in &crates {
+            let package = dist.join(format!("{krate}.deb"));
+            fs::write(&package, krate.as_bytes()).unwrap();
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::LinuxPackage,
+                name: String::new(),
+                path: package.clone(),
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                crate_name: krate.clone(),
+                metadata: Default::default(),
+                size: None,
+            });
+            packages.push(package);
+        }
+        ChecksumStage.run(&mut ctx).unwrap();
+        // The second run finds the first run's checksum files in the registry.
+        ctx.package_sign.rewritten = packages;
+        ChecksumStage.run(&mut ctx).unwrap();
+        for krate in &crates {
+            assert_eq!(
+                super::run::skipped_by(&mut ctx, krate).unwrap(),
+                None,
+                "{mode}"
+            );
+        }
+    }
+}

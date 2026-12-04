@@ -112,7 +112,7 @@ Not applicable — this is a local packaging stage with no remote to publish to.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `key_file` | string | The name of the GPG key to sign with, as `rpmbuild` reads `_gpg_name`: a fingerprint, key id or user id in the keyring of the machine that signs |
+| `key_file` | string | The name of the GPG key to sign with, as `rpmbuild` reads `_gpg_name`: a fingerprint, key id or user id in the keyring of the machine that signs. `anodizer release --publish-only` refuses a name that matches more than one secret key of that keyring; name the key by its fingerprint |
 | `key_passphrase` | string | GPG passphrase (falls back to `SRPM_PASSPHRASE` env var). |
 
 ### The signing key in a build-then-publish release
@@ -135,6 +135,19 @@ passphrase in `key_passphrase` or `SRPM_PASSPHRASE`. `anodizer release
 --publish-only --skip=sign` takes the signature out and needs no key. The
 rules are the ones [nfpm packages](@/docs/packages/nfpm.md#signatures-in-a-build-then-publish-release)
 follow, including the note on packages of earlier releases.
+
+The new signature goes where `rpmsign` would put it for the package format
+`rpmbuild` wrote, so the `rpm` that built the source rpm also verifies it:
+
+| Source rpm format | Written by | Header signature | Header and payload signature |
+|---|---|---|---|
+| version 4 | rpm 4.x, and rpm 6 asked for the old format | tag 268 for an RSA key, tag 267 for any other key | tag 1002 (RSA) or 1005, only when the package already carried one |
+| version 6 | rpm 6 by default (Fedora 43 and later) | tag 278, a list of OpenPGP signatures, whatever the key type | none; a version 6 package carries no such signature |
+
+The space `rpmbuild` reserves in the signature header shrinks or grows by
+what the new signature takes, so the rest of the package keeps its place.
+`rpm -Kv` on rpm 4.16 and on rpm 6.0 reports the header signature of a
+re-signed source rpm as `OK` once the key is imported.
 
 ## Prerequisites
 

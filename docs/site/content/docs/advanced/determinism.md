@@ -452,20 +452,24 @@ determinism → preserve-dist → `--publish-only` pattern.
 ### Package signatures in a preserved dist
 
 A deb, rpm, apk or source rpm in a preserved dist carries a signature made
-with the check's throwaway key. `anodizer release --publish-only` decides
-what to do with each package from its `signature:` block and the key on the
-publish runner:
+with the check's throwaway key when its `key_file` reads one of the variables
+the check sets (`GPG_KEY_PATH`, `APK_PRIVATE_KEY_PATH`; a source rpm's key
+name is the check's `GPG_FINGERPRINT`). A `key_file` that reads any other
+variable renders blank during the check, so that package is preserved
+unsigned. `anodizer release --publish-only` decides what to do with each
+package from its `signature:` block and the key on the publish runner:
 
 | The package and its config | What the publish run does |
 |---|---|
 | no `signature:` block for the format | leaves the package as it is |
 | the run has `--skip=sign` | takes the signature out of the package; no key is read |
-| the package is already signed by the configured key, and the signature verifies | leaves it untouched and prints `<package> already carries key <key>` |
-| any other package whose `key_file` renders (unsigned, or signed by another key) | signs it with the configured key, verifies the new signature, then writes the package |
+| the package is already signed by the configured key, the signature verifies, and the package holds no other signature | leaves it untouched and prints `<package> already carries key <key>` |
+| any other package whose `key_file` renders (unsigned, signed by another key, or holding a second signature beside the key's) | signs it with the configured key, which removes every other signature it held, verifies the new signature, then writes the package |
 | `key_file` renders blank and the package is unsigned | leaves it, which is what a build with a blank key produces |
 | `key_file` renders blank or does not render, and the package carries a signature | fails before any publisher runs, naming the package and the variable to set |
 | an msix built unsigned while its `signature.pfx_file` renders to a path | fails before any publisher runs; an msix is signed where it is built |
 | no selected publisher uploads a package | skips the step: `skipped package-sign — no selected publisher uploads a package` |
+| a dry run (`--dry-run`) | decides the same way, reads the key and signs in memory, and writes nothing: it prints `(dry-run) would re-sign N packages` or `(dry-run) would strip the embedded signature of N packages`, and a warning starting `a real run fails here:` for each package a real run stops at |
 
 A run counts as uploading a package when it selects a publisher that carries
 OS packages (the GitHub release, blob storage, Artifactory, a generic upload,
@@ -485,21 +489,42 @@ is uploaded:
 | release, docker, blob, publish, announce, verify-release | | upload and verify |
 
 `package-sign` is not a `--skip` word. A run that would write a package while
-`checksum` is in `--skip` stops before it writes anything, since the checksum
-files would name the old bytes. The key names, the passphrase variables and
+`checksum` or `attest` is in `--skip` stops before it writes anything, since
+the checksum files or the attestation would name the old bytes. A checksum
+or attestation file the config keeps the run from writing again
+(`checksum.skip`, `attestations.skip`, for the whole config or one crate)
+stops the run the same way, after the `checksum` or `attest` stage and before
+`sign` and every publisher; the error names the file and the setting:
+
+```text
+checksum: dist/checksums.txt still names the digests the build recorded, and this run signed 3 packages again and did not write it again: checksum.skip of crate 'app' is true. Let the publish run write the checksums again, or remove the stale file from the dist.
+```
+
+A run that skips `package-sign` because no selected publisher uploads a
+package leaves the packages out of its attestation subjects (`left N
+packages out of the attestation subjects — no selected publisher uploads a
+package`). The key names, the passphrase variables and
 the printed lines are on the
 [nfpm page](@/docs/packages/nfpm.md#signatures-in-a-build-then-publish-release).
 
 The signature time is `SOURCE_DATE_EPOCH` when the publish runner sets it,
 else the commit's timestamp (or the key's creation time when the key is
 newer), so a re-run on a fresh runner that downloads the same preserved dist
-signs at the same time. With an RSA key the package bytes are the same
-too.
+signs at the same time. The package bytes are then the same too: gpg gave
+identical signatures on a second signing with an RSA (`rsa2048`), an Ed25519
+and a NIST P-256 key (GnuPG 2.4.8), and openssl's RSA signature of an apk is
+the same every time. A key type whose signatures differ from run to run
+would still give the same package apart from its signature; the GitHub
+release then refuses the differing asset on a re-run from a fresh dist unless
+`release.replace_existing_artifacts` is set, and Cloudsmith refuses a package
+whose checksum differs from the one it holds, so re-run over the dist the
+first run wrote to, where each package already carries the key and is left
+as it is.
 
 #### The record and re-runs
 
-Before it writes the first package, the run records each one in
-`<dist>/embedded-signatures.json` (one file per dist root, so one per crate
+Before it writes a package, the run adds that package to
+`<dist>/embedded-signatures.json`, one entry at a time (one file per dist root, so one per crate
 under `dist/<crate>/`). The file is not uploaded:
 
 ```json
@@ -521,12 +546,22 @@ under `dist/<crate>/`). The file is not uploaded:
 `action` is `resigned` or `stripped`; a stripped package has no `key`.
 
 A second `release --publish-only` over the same dist converges. Each package
-that already carries the release key is left as it is. The hash check of the
-preserved dist accepts a recorded package whose content apart from the
-signature still has the recorded `unsigned_sha256`, and refuses one whose
-content changed. The checksum files, the attestation subjects and the
-statement are written again on every run, so the check does not compare them
-once the record lists a package.
+that already carries the release key is left as it is.
+
+The determinism check writes the digest of each package without its
+signature into `context.json` (`unsigned_sha256` on the package's entry),
+and `release --prepare` does the same. The hash check of the preserved dist
+accepts a package the record lists when the artifacts manifest names it as a
+deb, rpm, apk or source rpm of the recorded format and its content apart from
+the signature still has the digest `context.json` holds, so a record edited
+to match changed content is refused. A `context.json` written before that
+field existed has none; the check then compares with the record's own
+`unsigned_sha256`. An older anodizer ignores the field.
+
+The checksum files, the attestation subjects and the statement are written
+again on every run, so the check does not compare them once the record lists
+a package. A file its stage is configured not to write again is still
+compared.
 
 ### Preserved raw binaries layout
 

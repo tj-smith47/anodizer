@@ -142,6 +142,12 @@ impl EmbeddedSignatureRecord {
     }
 }
 
+/// `path`, a package's path below the dist root, as the record spells it:
+/// with `/` separators on every host.
+pub(super) fn recorded_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 /// Remove what a run that was ended while it wrote `path` left beside it:
 /// `fs_atomic::atomic_write` writes `<name>.<pid>.<nanos>.tmp` first and
 /// renames it, and a run killed between the two leaves that file in the

@@ -285,10 +285,7 @@ fn section_len(entries: &[Entry], region: bool) -> usize {
 /// The length is kept exactly when the reserve is the last entry, where
 /// rpmbuild writes it.
 fn fit_reserve(package: &Package<'_>, entries: &mut Vec<Entry>) -> Result<()> {
-    let Some(at) = entries
-        .iter()
-        .position(|entry| RESERVED_TAGS.contains(&entry.tag) && entry.kind == TYPE_BIN)
-    else {
+    let Some(at) = entries.iter().position(is_reserve) else {
         return Ok(());
     };
     if let Some(reserve) = entries.get_mut(at) {
@@ -356,6 +353,10 @@ fn as_u32(n: usize) -> Result<u32> {
     u32::try_from(n).context("rpm: the signature header is larger than 4 GiB")
 }
 
+fn is_reserve(entry: &Entry) -> bool {
+    RESERVED_TAGS.contains(&entry.tag) && entry.kind == TYPE_BIN
+}
+
 fn is_signature(entry: &Entry) -> bool {
     HEADER_TAGS.contains(&entry.tag) || PAYLOAD_TAGS.contains(&entry.tag)
 }
@@ -399,6 +400,23 @@ pub(super) fn messages(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
 
 pub(super) fn strip(bytes: &[u8]) -> Result<Vec<u8>> {
     replace(bytes, None, None)
+}
+
+/// The package with neither a signature nor its reserved space: the bytes
+/// the unsigned digest is taken over. A signature larger than the reserve
+/// takes the reserve out for good, so a form that kept it would differ
+/// before and after such a signature; this one is the same for the package
+/// as rpmbuild wrote it, signed, signed again and stripped. A package with
+/// no reserved space (every package nfpm builds) gives what [`strip`] gives.
+pub(super) fn signature_free(bytes: &[u8]) -> Result<Vec<u8>> {
+    let package = parse(bytes)?;
+    let entries = package
+        .entries
+        .iter()
+        .filter(|entry| !is_signature(entry) && !is_reserve(entry))
+        .cloned()
+        .collect();
+    serialize(&package, entries)
 }
 
 pub(super) fn replace(
@@ -479,4 +497,24 @@ fn encode_strings(signatures: &[u8]) -> Result<Entry> {
         count: as_u32(count)?,
         data,
     })
+}
+
+/// The package with one more binary entry, `tag` holding `data`, in its
+/// signature header, beside every entry it has: a package edited after it
+/// was signed, for a test.
+///
+/// # Errors
+///
+/// The bytes are not an rpm.
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn rpm_with_signature_tag(bytes: &[u8], tag: u32, data: &[u8]) -> Result<Vec<u8>> {
+    let package = parse(bytes)?;
+    let mut entries = package.entries.clone();
+    entries.push(Entry {
+        tag,
+        kind: TYPE_BIN,
+        count: as_u32(data.len())?,
+        data: data.to_vec(),
+    });
+    serialize(&package, entries)
 }

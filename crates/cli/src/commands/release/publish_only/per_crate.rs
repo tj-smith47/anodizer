@@ -456,7 +456,13 @@ pub(super) fn run_one_crate_dist(
     // mismatch means the dist is no longer the bytes the determinism check
     // compared. It runs once the registry is loaded because the registry
     // names the files this run's stages write again.
-    hash_verify_preserved_dist(&preserved, &dist, &regenerated_paths(ctx, &dist))?;
+    let regenerated = regenerated_paths(ctx, &dist)?;
+    hash_verify_preserved_dist(
+        &preserved,
+        &dist,
+        &regenerated,
+        &package_formats(ctx, &dist),
+    )?;
 
     // Strip ephemeral signatures / certificates
     // Defensive: the harness skips SignStage when production keys are
@@ -585,21 +591,63 @@ pub(super) fn run_one_crate_dist(
 
 /// The dist-relative paths (`/` separators) of the files this run's stages
 /// write again from the digests of the artifacts as they are when the
-/// stage runs: the checksum files unless `checksum` is skipped, and the
-/// attestation subjects manifest and statement unless `attest` is.
-pub(super) fn regenerated_paths(ctx: &Context, dist: &Path) -> std::collections::BTreeSet<String> {
+/// stage runs: the checksum files of each crate the checksum stage hashes,
+/// and the attestation subjects manifest and statement of each crate the
+/// attest stage attests.
+///
+/// A stage writes nothing for a crate when it is in `--skip` or when its
+/// config turns it off for that crate (`defaults.checksum.skip`, a crate's
+/// `checksum.skip`, `attestations.skip`, `attestations.enabled: false`), as
+/// the stages' own `anodizer_stage_checksum::skipped_by` and
+/// `anodizer_stage_attest::off_for` answer; such a file keeps its preserved
+/// bytes and is compared like any other.
+pub(super) fn regenerated_paths(
+    ctx: &mut Context,
+    dist: &Path,
+) -> Result<std::collections::BTreeSet<String>> {
     use anodizer_core::artifact::ArtifactKind;
+    use std::collections::BTreeMap;
+
     let checksum = !ctx.should_skip("checksum");
     let attest = !ctx.should_skip("attest");
-    ctx.artifacts
+    let candidates: Vec<(bool, String, String)> = ctx
+        .artifacts
         .all()
         .iter()
-        .filter(|a| {
-            (checksum && a.kind == ArtifactKind::Checksum)
-                || (attest && anodizer_stage_attest::is_attestation_output(a))
+        .filter_map(|a| {
+            let is_checksum = a.kind == ArtifactKind::Checksum;
+            ((checksum && is_checksum)
+                || (attest && anodizer_stage_attest::is_attestation_output(a)))
+            .then(|| {
+                (
+                    is_checksum,
+                    a.crate_name.clone(),
+                    anodizer_core::dist::dist_relative(&a.path, dist),
+                )
+            })
         })
-        .map(|a| anodizer_core::dist::dist_relative(&a.path, dist))
-        .collect()
+        .collect();
+    let mut written: BTreeMap<(bool, String), bool> = BTreeMap::new();
+    let mut paths = std::collections::BTreeSet::new();
+    for (is_checksum, crate_name, path) in candidates {
+        let key = (is_checksum, crate_name);
+        let writes = match written.get(&key) {
+            Some(writes) => *writes,
+            None => {
+                let off = if is_checksum {
+                    anodizer_stage_checksum::skipped_by(ctx, &key.1)?
+                } else {
+                    anodizer_stage_attest::off_for(ctx, &key.1)?
+                };
+                written.insert(key, off.is_none());
+                off.is_none()
+            }
+        };
+        if writes {
+            paths.insert(path);
+        }
+    }
+    Ok(paths)
 }
 
 /// Whether `a` is a raw binary the determinism harness did not preserve.

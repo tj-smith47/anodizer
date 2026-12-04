@@ -20,8 +20,8 @@ pub use kind::{
     release_uploadable_kinds, signable_subject_kinds, size_reportable_kinds, uploadable_kinds,
 };
 pub use registry::{
-    Artifact, ArtifactRegistry, PushedImage, SetAside, TargetVariantKey, binary_name_of, ext_of,
-    group_by_target_variant,
+    Artifact, ArtifactRegistry, METADATA_HASH_KEYS, PushedImage, SetAside, TargetVariantKey,
+    binary_name_of, ext_of, group_by_target_variant,
 };
 pub use sidecar::{SidecarSubject, sidecar_family, sidecar_subject};
 pub use size_report::{format_size, print_size_report};

@@ -1,5 +1,6 @@
 use super::*;
 use anodizer_core::log::StageLogger;
+use anodizer_core::package_signature::PackageFormat;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
@@ -27,10 +28,11 @@ pub(super) struct PreservedDistContext {
     pub(super) selection: Vec<String>,
 }
 
-/// Per-artifact entry in `context.json`: name + relative path,
-/// SHA256 (in `sha256:<hex>` form), and byte size. Consumed by
-/// [`hash_verify_preserved_dist`] to cross-check on-disk bytes
-/// against the determinism record before re-signing.
+/// Per-artifact entry in `context.json`: the file's name, its path under
+/// the dist root, its SHA256 (`sha256:<hex>`) and byte size as the
+/// determinism check recorded them, and for a deb, rpm, apk or source rpm
+/// the SHA256 of the package without its embedded signature. A dist
+/// preserved by a release before the last field existed carries none.
 #[derive(serde::Deserialize, Debug, Default, Clone)]
 pub(super) struct PreservedArtifact {
     #[serde(default)]
@@ -41,6 +43,8 @@ pub(super) struct PreservedArtifact {
     pub(super) sha256: String,
     #[serde(default)]
     pub(super) size: u64,
+    #[serde(default)]
+    pub(super) unsigned_sha256: Option<String>,
 }
 
 /// Find every `<base>` and `<stem>-*.json` entry at the dist root
@@ -111,8 +115,7 @@ pub(super) fn discover_preserved_contexts(
         anyhow::bail!(
             "publish-only: no context.json (or context-<shard>.json) found at {}. \
              Run `anodizer check determinism --preserve-dist=<dist-dir>` on a \
-             determinism check that passed first, or use `anodizer publish` (no sign step) if \
-             you only need the publisher pass.",
+             determinism check that passed first.",
             anodizer_core::path_util::display_path(dist)
         );
     }
@@ -245,6 +248,7 @@ pub(super) fn merge_preserved_contexts(
                 path: a.path.clone(),
                 sha256: a.sha256.clone(),
                 size: a.size,
+                unsigned_sha256: a.unsigned_sha256.clone(),
             });
         }
     }
@@ -307,8 +311,7 @@ pub(super) fn load_preserved_context(path: &Path) -> Result<PreservedDistContext
         // A literal placeholder is unambiguous.
         anyhow::bail!(
             "publish-only: missing {}. Run `anodizer check determinism \
-             --preserve-dist=<dist-dir>` on a determinism check that passed first, or use \
-             `anodizer publish` (no sign step) if you only need the publisher pass.",
+             --preserve-dist=<dist-dir>` on a determinism check that passed first.",
             anodizer_core::path_util::display_path(path),
         );
     }
@@ -359,16 +362,21 @@ pub(super) fn is_ephemeral_signature_path(path: &str) -> bool {
 /// |---|---|---|
 /// | `.sig`, `.asc`, `.pem` | every signer run writes other bytes, and the publish run removes them and signs again | nothing |
 /// | a run record under `run-<id>/` | each publish run rewrites it | nothing |
-/// | a package `embedded-signatures.json` lists | an earlier publish run over this dist replaced or removed the signature inside it | the digest of the package without its signature equals the recorded one, and the recorded preserved digest is one `context.json` holds |
+/// | a deb, rpm, apk or source rpm of `packages` that `embedded-signatures.json` lists | an earlier publish run over this dist replaced or removed the signature inside it | the digest of the package without its signature is the one `context.json` holds for it (the record's own value for a dist preserved before `context.json` carried one), and the recorded preserved digest is one `context.json` holds |
 /// | a path of `regenerated`, once `embedded-signatures.json` lists a package | the earlier run wrote it from the packages' new digests, and this run writes it again | nothing |
 ///
 /// `regenerated` holds the dist-relative paths of the files the stages of
 /// this run write again (the checksum files, the attestation outputs). On
 /// a dist no publish run has written to, they are compared like any file.
+///
+/// `packages` holds the format of every deb, rpm, apk and source rpm of the
+/// artifact registry by its dist-relative path ([`package_formats`]); the
+/// record exempts no other file, and names no format of its own.
 pub(super) fn hash_verify_preserved_dist(
     ctx: &PreservedDistContext,
     dist_root: &Path,
     regenerated: &std::collections::BTreeSet<String>,
+    packages: &std::collections::BTreeMap<String, PackageFormat>,
 ) -> Result<()> {
     use std::collections::BTreeMap;
 
@@ -384,6 +392,7 @@ pub(super) fn hash_verify_preserved_dist(
     // exactly ONE shard's bytes survive on disk for any given path, so
     // the disk file must match SOME shard's claim, not all of them
     // simultaneously.
+    let mut unsigned_by_path: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut by_path: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for artifact in &ctx.artifacts {
         // A dist preserved before run records were left out of the hash set
@@ -397,6 +406,12 @@ pub(super) fn hash_verify_preserved_dist(
             .entry(artifact.path.as_str())
             .or_default()
             .push(artifact.sha256.as_str());
+        if let Some(unsigned) = &artifact.unsigned_sha256 {
+            unsigned_by_path
+                .entry(artifact.path.as_str())
+                .or_default()
+                .push(sha256_prefixed(unsigned));
+        }
     }
 
     for (path_str, expected_hashes) in &by_path {
@@ -412,22 +427,23 @@ pub(super) fn hash_verify_preserved_dist(
         // Tolerate bare hex OR `sha256:<hex>` on the recorded side.
         // The harness writes the prefixed form today; accepting both
         // keeps the contract loose for future producers.
-        let expected_normalized: Vec<String> = expected_hashes
-            .iter()
-            .map(|h| {
-                if h.starts_with("sha256:") {
-                    (*h).to_string()
-                } else {
-                    format!("sha256:{h}")
-                }
-            })
-            .collect();
+        let expected_normalized: Vec<String> =
+            expected_hashes.iter().map(|h| sha256_prefixed(h)).collect();
         if expected_normalized.iter().any(|e| e == &actual) {
             continue;
         }
         if let Some(record) = &record {
             if let Some(recorded) = record.package(path_str) {
-                verify_rewritten_package(recorded, &path, &expected_normalized)?;
+                verify_rewritten_package(
+                    recorded,
+                    packages.get(*path_str).copied(),
+                    &path,
+                    &expected_normalized,
+                    unsigned_by_path
+                        .get(path_str)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                )?;
                 continue;
             }
             if regenerated.contains(*path_str) {
@@ -461,19 +477,71 @@ pub(super) fn hash_verify_preserved_dist(
     Ok(())
 }
 
+/// `hash` in the `sha256:<hex>` form `context.json` and the record write.
+fn sha256_prefixed(hash: &str) -> String {
+    if hash.starts_with("sha256:") {
+        hash.to_string()
+    } else {
+        format!("sha256:{hash}")
+    }
+}
+
+/// The format of every deb, rpm, apk and source rpm in the registry of
+/// `ctx`, by its path under `dist` with `/` separators: the files whose
+/// embedded signature a publish run may write again.
+pub(super) fn package_formats(
+    ctx: &Context,
+    dist: &Path,
+) -> std::collections::BTreeMap<String, PackageFormat> {
+    ctx.artifacts
+        .all()
+        .iter()
+        .filter_map(|artifact| {
+            let format = PackageFormat::of_artifact(artifact)?;
+            Some((
+                anodizer_core::dist::dist_relative(&artifact.path, dist),
+                format,
+            ))
+        })
+        .collect()
+}
+
 /// Check a package an earlier publish run over this dist wrote again: the
-/// digest it had when preserved is one `context.json` recorded, and the
-/// package without its embedded signature still has the digest the earlier
-/// run recorded, so only the signature differs from the preserved bytes.
+/// registry lists it as a package of `format`, the digest it had when
+/// preserved is one `context.json` recorded, and the package without its
+/// embedded signature still has the digest `context.json` holds for it
+/// (`preserved_unsigned`), so only the signature differs from the preserved
+/// bytes.
+///
+/// A dist preserved by a release that wrote no signature-free digest has an
+/// empty `preserved_unsigned`; the package is then compared with the
+/// record's own value, which holds only as long as nobody rewrote the
+/// record together with the package.
 fn verify_rewritten_package(
     recorded: &anodizer_stage_nfpm::RecordedPackage,
+    format: Option<PackageFormat>,
     path: &Path,
     preserved_hashes: &[String],
+    preserved_unsigned: &[String],
 ) -> Result<()> {
     use anodizer_core::dist::EMBEDDED_SIGNATURES_JSON;
-    use anodizer_core::package_signature::{PackageFormat, unsigned_sha256};
+    use anodizer_core::package_signature::unsigned_sha256;
 
     let shown = anodizer_core::path_util::display_path(path);
+    let Some(format) = format else {
+        anyhow::bail!(
+            "publish-only hash-verify: {EMBEDDED_SIGNATURES_JSON} lists {shown}, which the \
+             artifacts manifest does not name as a deb, rpm, apk or source rpm, so no publish \
+             run wrote a signature into it — refusing to ship."
+        );
+    };
+    if PackageFormat::from_packager(&recorded.format) != Some(format) {
+        anyhow::bail!(
+            "publish-only hash-verify: {EMBEDDED_SIGNATURES_JSON} names {shown} with the format \
+             '{}', and the artifacts manifest names it as {format} — refusing to ship.",
+            recorded.format
+        );
+    }
     if !preserved_hashes.contains(&recorded.preserved_sha256) {
         anyhow::bail!(
             "publish-only hash-verify: {EMBEDDED_SIGNATURES_JSON} records {shown} as preserved \
@@ -482,26 +550,23 @@ fn verify_rewritten_package(
             preserved_hashes.join(", "),
         );
     }
-    // A source rpm is named `src.rpm` by its artifact and is an rpm inside.
-    let format = PackageFormat::from_packager(&recorded.format)
-        .or_else(|| {
-            recorded
-                .format
-                .ends_with("rpm")
-                .then_some(PackageFormat::Rpm)
-        })
-        .with_context(|| {
-            format!(
-                "publish-only hash-verify: {EMBEDDED_SIGNATURES_JSON} names {shown} with the \
-                 format '{}', which holds no embedded signature",
-                recorded.format
-            )
-        })?;
     let bytes =
         std::fs::read(path).with_context(|| format!("publish-only hash-verify: read {shown}"))?;
     let unsigned = unsigned_sha256(format, &bytes)
         .with_context(|| format!("publish-only hash-verify: read the package {shown}"))?;
     let unsigned = format!("sha256:{unsigned}");
+    if !preserved_unsigned.is_empty() {
+        if !preserved_unsigned.contains(&unsigned) {
+            anyhow::bail!(
+                "publish-only hash-verify: {shown} was signed again by an earlier publish run, \
+                 and its content apart from the embedded signature is no longer the preserved \
+                 package's (without its signature: {unsigned}, context manifest: [{}]). The \
+                 dist tree was modified after the determinism check — refusing to ship.",
+                preserved_unsigned.join(", "),
+            );
+        }
+        return Ok(());
+    }
     if unsigned != recorded.unsigned_sha256 {
         anyhow::bail!(
             "publish-only hash-verify: {shown} was signed again by an earlier publish run, and \

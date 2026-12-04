@@ -893,3 +893,287 @@ fn a_written_apk_signature_member_is_stored_gzip_with_the_control_members_header
     );
     assert_eq!(apk_members(&written)[0], *tar);
 }
+
+/// Every rpm fixture: the three nfpm built and the five rpmbuild built.
+fn rpm_fixtures() -> Vec<(&'static str, &'static [u8])> {
+    vec![
+        ("unsigned.rpm", fixture("unsigned", PackageFormat::Rpm)),
+        ("signed.rpm", fixture("signed", PackageFormat::Rpm)),
+        ("signed2.rpm", fixture("signed2", PackageFormat::Rpm)),
+        (
+            "rpmbuild-v4.src.rpm",
+            include_bytes!("fixtures/rpmbuild-v4.src.rpm"),
+        ),
+        (
+            "rpmbuild-v4.rsa.src.rpm",
+            include_bytes!("fixtures/rpmbuild-v4.rsa.src.rpm"),
+        ),
+        (
+            "rpmbuild-v4.ed25519.src.rpm",
+            include_bytes!("fixtures/rpmbuild-v4.ed25519.src.rpm"),
+        ),
+        (
+            "rpmbuild-v6.src.rpm",
+            include_bytes!("fixtures/rpmbuild-v6.src.rpm"),
+        ),
+        (
+            "rpmbuild-v6.rsa.src.rpm",
+            include_bytes!("fixtures/rpmbuild-v6.rsa.src.rpm"),
+        ),
+    ]
+}
+
+/// A signature packet of `len` bytes that parses.
+fn rpm_packet(len: usize) -> Vec<u8> {
+    let body = u32::try_from(len - 6).unwrap().to_be_bytes();
+    let mut packet = vec![0xc2, 255, body[0], body[1], body[2], body[3]];
+    packet.extend_from_slice(&[4, 0, 1, 8, 0, 0, 0, 0]);
+    packet.resize(len, 0);
+    packet
+}
+
+#[test]
+fn the_unsigned_digest_of_an_rpm_is_the_same_whatever_its_signatures_did_to_the_reserve() {
+    let format = PackageFormat::Rpm;
+    let signed_with = |package: &[u8], len: usize| {
+        replace(
+            format,
+            package,
+            &EmbeddedSignature::Rpm {
+                header: Some(RpmSignature {
+                    tag: RPM_TAG_HEADER_RSA,
+                    packet: rpm_packet(len),
+                }),
+                header_and_payload: Some(RpmSignature {
+                    tag: RPM_TAG_PAYLOAD_RSA,
+                    packet: rpm_packet(len),
+                }),
+            },
+        )
+        .unwrap()
+    };
+    let mut reserve_used_up = 0;
+    for (name, preserved) in rpm_fixtures() {
+        let want = unsigned_sha256(format, preserved).unwrap();
+        // Two 100-byte signatures fit the 4128 reserved bytes of an
+        // rpmbuild package; two of 2064 or of 5000 bytes do not.
+        for len in [100, 2064, 5000] {
+            let resigned = signed_with(preserved, len);
+            let stripped = strip(format, &resigned).unwrap();
+            let resigned_again = signed_with(&resigned, 300);
+            let stripped_again = strip(format, &resigned_again).unwrap();
+            for (what, package) in [
+                ("re-signed", &resigned),
+                ("stripped", &stripped),
+                ("re-signed twice", &resigned_again),
+                ("stripped after two signatures", &stripped_again),
+            ] {
+                assert_eq!(
+                    unsigned_sha256(format, package).unwrap(),
+                    want,
+                    "{name}, {what}, a {len}-byte signature"
+                );
+            }
+            if name.starts_with("rpmbuild") && len >= 2064 {
+                // The case the digest is built for: strip no longer gives
+                // the package rpmbuild wrote.
+                assert_ne!(
+                    strip(format, &stripped).unwrap(),
+                    strip(format, preserved).unwrap(),
+                    "{name}: a {len}-byte signature left the reserve in place"
+                );
+                reserve_used_up += 1;
+            }
+        }
+    }
+    assert_eq!(
+        reserve_used_up, 10,
+        "five rpmbuild fixtures, two sizes each"
+    );
+
+    // A package nfpm built has no reserved space, so its digest is the
+    // sha256 of the unsigned package nfpm writes.
+    let unsigned = fixture("unsigned", format);
+    for name in ["unsigned", "signed", "signed2"] {
+        assert_eq!(
+            unsigned_sha256(format, fixture(name, format)).unwrap(),
+            package_sha256(unsigned),
+            "{name}.rpm"
+        );
+    }
+}
+
+#[test]
+fn writing_a_signature_removes_every_other_signature_the_package_held() {
+    // An rpm: junk under tag 267 beside the signature under tag 268.
+    let format = PackageFormat::Rpm;
+    let signed = fixture("signed", format);
+    let edited = rpm_with_signature_tag(signed, RPM_TAG_HEADER_DSA, b"junk").unwrap();
+    assert_ne!(edited, signed);
+    let carried = read(format, &edited).unwrap().unwrap();
+    assert_eq!(
+        carried,
+        signature_of("signed", format),
+        "tag 268 is read first"
+    );
+    assert!(replace(format, &edited, &carried).unwrap() == signed);
+    assert_eq!(
+        unsigned_sha256(format, &edited).unwrap(),
+        unsigned_sha256(format, signed).unwrap()
+    );
+
+    // A deb: a second signature member after the first.
+    let format = PackageFormat::Deb;
+    let signed = fixture("signed", format);
+    let edited = deb_with_member(signed, "_gpgmaint", b"junk").unwrap();
+    let carried = read(format, &edited).unwrap().unwrap();
+    assert_eq!(carried, signature_of("signed", format));
+    assert!(replace(format, &edited, &carried).unwrap() == signed);
+
+    // An apk: a second tar entry in the signature member.
+    let format = PackageFormat::Apk;
+    let signed = fixture("signed", format);
+    let edited =
+        apk_with_second_signature_entry(signed, ".SIGN.RSA.other.rsa.pub", b"junk").unwrap();
+    let carried = read(format, &edited).unwrap().unwrap();
+    assert_eq!(carried, signature_of("signed", format));
+    let written = replace(format, &edited, &carried).unwrap();
+    assert_ne!(written, edited);
+    assert_eq!(apk_members(&written), apk_members(signed));
+}
+
+/// `apk` with the size field of the first tar entry of its gzip member
+/// `member` (0 the signature, 1 the control archive) set to `size`.
+fn apk_with_entry_size(apk: &[u8], member: usize, size: &[u8; 12]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut out = Vec::new();
+    for (i, mut tar) in apk_members(apk).into_iter().enumerate() {
+        if i == member {
+            tar[124..136].copy_from_slice(size);
+        }
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&tar).unwrap();
+        out.extend(encoder.finish().unwrap());
+    }
+    out
+}
+
+#[test]
+fn a_tar_entry_size_that_overflows_an_offset_is_a_malformed_package() {
+    // No offset is formed past the end of the address space.
+    let tar = [0u8; 1024];
+    assert_eq!(apk::entry_body(&tar, 0, usize::MAX), None);
+    assert_eq!(apk::entry_body(&tar, 0, usize::MAX - 511), None);
+    assert_eq!(apk::entry_body(&tar, usize::MAX - 100, 4), None);
+    assert_eq!(apk::entry_body(&tar, 0, 512).map(<[u8]>::len), Some(512));
+    assert_eq!(apk::entry_body(&tar, 512, 513), None);
+
+    // The largest size a tar header can spell, 8^12 - 1, which is past
+    // usize on a 32-bit host and past any package on a 64-bit one.
+    let signed = fixture("signed", PackageFormat::Apk);
+    let huge = apk_with_entry_size(signed, 0, b"777777777777");
+    let error = read(PackageFormat::Apk, &huge).unwrap_err().to_string();
+    assert!(
+        error == "apk: the signature entry runs past the end of its member"
+            || error.contains("has a malformed size"),
+        "{error}"
+    );
+    // The control archive's first entry is .PKGINFO.
+    let huge = apk_with_entry_size(signed, 1, b"777777777777");
+    let error = apk_maintainer_address(&huge).unwrap_err().to_string();
+    assert!(
+        error == "apk: .PKGINFO runs past the end of the control archive"
+            || error.contains("has a malformed size"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_package_artifact_is_read_as_the_format_its_signature_uses() {
+    use crate::artifact::{Artifact, ArtifactKind};
+    let artifact = |kind, format: Option<&str>| Artifact {
+        kind,
+        name: String::new(),
+        path: "dist/app".into(),
+        target: None,
+        crate_name: "app".to_string(),
+        metadata: format
+            .map(|f| ("format".to_string(), f.to_string()))
+            .into_iter()
+            .collect(),
+        size: None,
+    };
+    for (kind, format, want) in [
+        (
+            ArtifactKind::LinuxPackage,
+            Some("deb"),
+            Some(PackageFormat::Deb),
+        ),
+        (
+            ArtifactKind::LinuxPackage,
+            Some("termux.deb"),
+            Some(PackageFormat::Deb),
+        ),
+        (
+            ArtifactKind::LinuxPackage,
+            Some("rpm"),
+            Some(PackageFormat::Rpm),
+        ),
+        (
+            ArtifactKind::LinuxPackage,
+            Some("apk"),
+            Some(PackageFormat::Apk),
+        ),
+        (ArtifactKind::LinuxPackage, Some("archlinux"), None),
+        (ArtifactKind::LinuxPackage, Some("ipk"), None),
+        (ArtifactKind::LinuxPackage, None, None),
+        (
+            ArtifactKind::SourceRpm,
+            Some("src.rpm"),
+            Some(PackageFormat::Rpm),
+        ),
+        (ArtifactKind::SourceRpm, None, Some(PackageFormat::Rpm)),
+        (ArtifactKind::Installer, Some("msix"), None),
+        (ArtifactKind::Archive, Some("deb"), None),
+    ] {
+        assert_eq!(
+            PackageFormat::of_artifact(&artifact(kind, format)),
+            want,
+            "{kind:?} {format:?}"
+        );
+    }
+    for (packager, want) in [
+        ("srpm", Some(PackageFormat::Rpm)),
+        ("src.rpm", Some(PackageFormat::Rpm)),
+        ("msix", None),
+    ] {
+        assert_eq!(PackageFormat::from_packager(packager), want, "{packager}");
+    }
+}
+
+#[test]
+fn the_key_a_signature_names_is_its_first_issuer_or_its_apk_key_file() {
+    assert_eq!(
+        signature_of("signed", PackageFormat::Deb)
+            .named_key()
+            .as_deref(),
+        Some(RSA_KEY_ID)
+    );
+    assert_eq!(
+        signature_of("signed2", PackageFormat::Rpm)
+            .named_key()
+            .as_deref(),
+        Some(ED25519_KEY_ID)
+    );
+    assert_eq!(
+        signature_of("signed", PackageFormat::Apk)
+            .named_key()
+            .as_deref(),
+        Some("fixture.rsa.pub")
+    );
+    let names_none = EmbeddedSignature::Deb {
+        member: "_gpgorigin".to_string(),
+        armored: b"not an armor".to_vec(),
+    };
+    assert_eq!(names_none.named_key(), None);
+}

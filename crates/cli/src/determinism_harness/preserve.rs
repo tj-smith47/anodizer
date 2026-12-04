@@ -27,6 +27,8 @@ use anyhow::{Context, Result};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
+use anodizer_core::package_signature::PackageFormat;
+
 /// One artifact entry in [`PreservedDistContext::artifacts`].
 ///
 /// Schema is a hybrid of the needed fields from
@@ -70,6 +72,13 @@ pub struct PreservedArtifact {
     pub sha256: String,
     /// File size in bytes.
     pub size: u64,
+    /// For a deb, rpm, apk or source rpm the artifacts manifest lists:
+    /// `sha256:<hex>` of the package without its embedded signature
+    /// (`anodizer_core::package_signature::unsigned_sha256`). A publish run
+    /// that signs the package again changes `sha256` and leaves this value,
+    /// so a later run over the same dist checks the package against it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsigned_sha256: Option<String>,
 }
 
 /// Manifest the `--preserve-dist=<path>` flag emits to
@@ -109,6 +118,13 @@ pub struct PreservedDistContext {
     /// `after:` lane to the run that carries the tag's owner.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selection: Vec<String>,
+    /// Set when `anodizer check determinism --preserve-dist` wrote this
+    /// file, absent when `anodizer release --prepare` did. The packages of
+    /// such a dist carry the check's throwaway signature, so `anodizer
+    /// publish` and `anodizer continue` refuse it until `anodizer release
+    /// --publish-only` has signed them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub determinism_build: bool,
 }
 
 /// Bail before wiping a `dest` that looks like real user data rather
@@ -555,9 +571,11 @@ pub(super) fn write_preserved_dist_context(
 ) -> Result<()> {
     write_dist_context(
         dest,
-        &inputs.report.artifacts,
+        Build::Determinism {
+            rows: &inputs.report.artifacts,
+            targets: inputs.harness_targets,
+        },
         &inputs.report.commit,
-        inputs.harness_targets,
         inputs.version_hint,
         inputs.selection,
         log,
@@ -575,21 +593,39 @@ pub(crate) fn write_prepared_dist_context(
     selection: &[String],
     log: &StageLogger,
 ) -> Result<()> {
-    write_dist_context(dest, &[], commit, None, version, selection, log)
+    write_dist_context(dest, Build::Prepared, commit, version, selection, log)
+}
+
+/// What built the dist a context is written for.
+#[derive(Clone, Copy)]
+enum Build<'a> {
+    /// `anodizer check determinism --preserve-dist`: `rows` are the hashes
+    /// the check already took, by dist-relative path, and `targets` its
+    /// `--targets` list.
+    Determinism {
+        rows: &'a [anodizer_core::ArtifactRow],
+        targets: Option<&'a [String]>,
+    },
+    /// `anodizer release --prepare`.
+    Prepared,
 }
 
 /// The writer behind [`write_preserved_dist_context`] and
-/// [`write_prepared_dist_context`]: `rows` are hashes already taken, by
-/// dist-relative path; a file none of them names is hashed here.
+/// [`write_prepared_dist_context`]. A file no row of `build` names is hashed
+/// here.
 fn write_dist_context(
     dest: &Path,
-    rows: &[anodizer_core::ArtifactRow],
+    build: Build<'_>,
     commit: &str,
-    harness_targets: Option<&[String]>,
     version_hint: &str,
     selection: &[String],
     log: &StageLogger,
 ) -> Result<()> {
+    let (rows, harness_targets, determinism_build): (&[anodizer_core::ArtifactRow], _, _) =
+        match build {
+            Build::Determinism { rows, targets } => (rows, targets, true),
+            Build::Prepared => (&[], None, false),
+        };
     // dist/artifacts.json: rich per-artifact metadata
     // Optional + tolerant of corruption — fall back to defaults so a
     // malformed sibling JSON can't kill the manifest write.
@@ -649,8 +685,9 @@ fn write_dist_context(
     let report_by_rel_path: HashMap<String, &anodizer_core::ArtifactRow> =
         rows.iter().map(|a| (a.name.clone(), a)).collect();
 
+    let packages = package_formats(dest, log);
     let mut entries: Vec<PreservedArtifact> = Vec::new();
-    collect_preserved_entries(dest, dest, &report_by_rel_path, &mut entries)?;
+    collect_preserved_entries(dest, dest, &report_by_rel_path, &packages, &mut entries)?;
     entries.sort_by(|a, b| a.name.cmp(&b.name));
 
     let ctx = PreservedDistContext {
@@ -659,6 +696,7 @@ fn write_dist_context(
         version,
         commit: commit.to_string(),
         selection: selection.to_vec(),
+        determinism_build,
     };
     let json =
         serde_json::to_string_pretty(&ctx).context("serializing PreservedDistContext to JSON")?;
@@ -721,10 +759,51 @@ fn read_optional_json(path: &Path, log: &StageLogger) -> Option<serde_json::Valu
     }
 }
 
+/// The format of every deb, rpm, apk and source rpm `<dest>/artifacts.json`
+/// lists, by its path under `dest` with `/` separators. Empty when the
+/// manifest is missing or does not parse, which the caller already warned
+/// about; the context then carries no signature-free digest and a publish
+/// run checks a package it signed again against its own record.
+fn package_formats(dest: &Path, log: &StageLogger) -> HashMap<String, PackageFormat> {
+    let path = dest.join(anodizer_core::dist::ARTIFACTS_JSON);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    let artifacts = match anodizer_core::artifact::ArtifactRegistry::from_artifacts_json(&text) {
+        Ok(artifacts) => artifacts,
+        Err(e) => {
+            log.warn(&format!(
+                "preserved-dist {} lists no readable artifact ({e:#}); recording no \
+                 signature-free package digest",
+                anodizer_core::path_util::display_path(&path)
+            ));
+            return HashMap::new();
+        }
+    };
+    artifacts
+        .iter()
+        .filter_map(|artifact| {
+            let format = PackageFormat::of_artifact(artifact)?;
+            // The manifest names a file as the build's dist held it
+            // (`./dist/<rel>`), or under `dest` once a publish run rewrote it.
+            let text = artifact.path.to_string_lossy();
+            let rel = match anodizer_core::dist::under_dist(&artifact.path, dest) {
+                Some(rel) => rel.to_string_lossy().into_owned(),
+                None => text
+                    .strip_prefix("./dist/")
+                    .or_else(|| text.strip_prefix("dist/"))?
+                    .to_string(),
+            };
+            Some((rel.replace('\\', "/"), format))
+        })
+        .collect()
+}
+
 fn collect_preserved_entries(
     root: &Path,
     dir: &Path,
     report_by_rel_path: &HashMap<String, &anodizer_core::ArtifactRow>,
+    packages: &HashMap<String, PackageFormat>,
     out: &mut Vec<PreservedArtifact>,
 ) -> Result<()> {
     for entry in std::fs::read_dir(dir).with_context(|| {
@@ -737,7 +816,7 @@ fn collect_preserved_entries(
         let path = entry.path();
         let ft = entry.file_type()?;
         if ft.is_dir() {
-            collect_preserved_entries(root, &path, report_by_rel_path, out)?;
+            collect_preserved_entries(root, &path, report_by_rel_path, packages, out)?;
             continue;
         }
         if !ft.is_file() {
@@ -805,11 +884,31 @@ fn collect_preserved_entries(
             // ship a complete manifest than skip the entry.
             hash_file_streaming(&path)?
         };
+        let unsigned_sha256 = match packages.get(rel.as_str()) {
+            Some(format) => {
+                let bytes = std::fs::read(&path).with_context(|| {
+                    format!(
+                        "reading preserved package {}",
+                        anodizer_core::path_util::display_path(&path)
+                    )
+                })?;
+                let unsigned = anodizer_core::package_signature::unsigned_sha256(*format, &bytes)
+                    .with_context(|| {
+                    format!(
+                        "reading preserved package {} as the {format} its artifact names",
+                        anodizer_core::path_util::display_path(&path)
+                    )
+                })?;
+                Some(format!("sha256:{unsigned}"))
+            }
+            None => None,
+        };
         out.push(PreservedArtifact {
             name,
             path: rel,
             sha256,
             size,
+            unsigned_sha256,
         });
     }
     Ok(())
@@ -1746,5 +1845,109 @@ mod tests {
             !dest.path().join("stale.tar.gz").exists(),
             "stale bytes from the prior preserve must be cleared"
         );
+    }
+
+    /// The context of a preserved dist and of a `--prepare` dist holds, for
+    /// each deb, rpm, apk and source rpm the artifacts manifest lists, the
+    /// digest of the package without its embedded signature, and no such
+    /// field for any other file.
+    #[test]
+    fn the_context_holds_the_signature_free_digest_of_each_listed_package() {
+        use anodizer_core::artifact::{Artifact, ArtifactKind, ArtifactRegistry};
+        use anodizer_core::package_signature::{PackageFormat, unsigned_sha256};
+        use anodizer_core::test_helpers::package_signing::package_fixture;
+
+        for prepared in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("dist");
+            std::fs::create_dir_all(dest.join("linux")).unwrap();
+            let files = [
+                (
+                    "linux/app.deb",
+                    "signed.deb",
+                    ArtifactKind::LinuxPackage,
+                    "deb",
+                    Some(PackageFormat::Deb),
+                ),
+                (
+                    "linux/app.rpm",
+                    "signed.rpm",
+                    ArtifactKind::LinuxPackage,
+                    "rpm",
+                    Some(PackageFormat::Rpm),
+                ),
+                (
+                    "linux/app.apk",
+                    "signed.apk",
+                    ArtifactKind::LinuxPackage,
+                    "apk",
+                    Some(PackageFormat::Apk),
+                ),
+                // A file that reads as a deb and is listed as a library.
+                (
+                    "linux/libapp.a",
+                    "signed.deb",
+                    ArtifactKind::Library,
+                    "deb",
+                    None,
+                ),
+            ];
+            let mut registry = ArtifactRegistry::new();
+            for (rel, fixture, kind, format, _) in &files {
+                std::fs::write(dest.join(rel), package_fixture(fixture)).unwrap();
+                registry.add(Artifact {
+                    kind: *kind,
+                    name: String::new(),
+                    // The build's manifest names its files under `./dist`.
+                    path: std::path::PathBuf::from("./dist").join(rel),
+                    target: Some("x86_64-unknown-linux-gnu".to_string()),
+                    crate_name: "app".to_string(),
+                    metadata: std::collections::HashMap::from([(
+                        "format".to_string(),
+                        format.to_string(),
+                    )]),
+                    size: None,
+                });
+            }
+            std::fs::write(
+                dest.join(anodizer_core::dist::ARTIFACTS_JSON),
+                serde_json::to_string(&registry.to_artifacts_json().unwrap()).unwrap(),
+            )
+            .unwrap();
+
+            let log = StageLogger::new("determinism", anodizer_core::log::Verbosity::Quiet);
+            if prepared {
+                write_prepared_dist_context(&dest, "abc", "1.0.0", &[], &log).unwrap();
+            } else {
+                let build = Build::Determinism {
+                    rows: &[],
+                    targets: None,
+                };
+                write_dist_context(&dest, build, "abc", "1.0.0", &[], &log).unwrap();
+            }
+            let text = std::fs::read_to_string(dest.join("context.json")).unwrap();
+            let ctx: PreservedDistContext = serde_json::from_str(&text).unwrap();
+            assert_eq!(ctx.determinism_build, !prepared);
+            assert_eq!(
+                text.contains("\"determinism_build\""),
+                !prepared,
+                "only a determinism build's context carries the marker: {text}"
+            );
+            for (rel, fixture, _, _, format) in &files {
+                let entry = ctx.artifacts.iter().find(|a| a.path == *rel).unwrap();
+                let want = format.map(|f| {
+                    format!(
+                        "sha256:{}",
+                        unsigned_sha256(f, &package_fixture(fixture)).unwrap()
+                    )
+                });
+                assert_eq!(entry.unsigned_sha256, want, "{rel} prepared={prepared}");
+            }
+            assert_eq!(
+                text.matches("\"unsigned_sha256\"").count(),
+                3,
+                "a file that is no package carries no such key: {text}"
+            );
+        }
     }
 }
