@@ -1177,3 +1177,57 @@ fn the_key_a_signature_names_is_its_first_issuer_or_its_apk_key_file() {
     };
     assert_eq!(names_none.named_key(), None);
 }
+
+/// The reserved space of a signature header is zeros in every rpmbuild and
+/// rpmsign fixture and in everything written here, and it is outside the
+/// unsigned digest. A reserve holding anything else is therefore not written
+/// back as it is: writing the package's own signature back zeroes it, which
+/// is how a publish run tells such a package from one that already carries
+/// the key and nothing else.
+#[test]
+fn the_reserve_of_an_rpm_is_zeros_and_other_bytes_in_it_are_not_written_back() {
+    use crate::test_helpers::package_signing::{package_fixture, rpm_reserve};
+    let format = PackageFormat::Rpm;
+    let mut with_reserve = 0;
+    for name in [
+        "rpmbuild-v4.src.rpm",
+        "rpmbuild-v4.rsa.src.rpm",
+        "rpmbuild-v4.ed25519.src.rpm",
+        "rpmbuild-v6.src.rpm",
+        "rpmbuild-v6.rsa.src.rpm",
+    ] {
+        let rpm = package_fixture(name);
+        let Some(reserve) = rpm_reserve(&rpm) else {
+            continue;
+        };
+        with_reserve += 1;
+        assert!(!reserve.is_empty(), "{name}");
+        assert!(
+            rpm[reserve.clone()].iter().all(|b| *b == 0),
+            "{name}: the reserve rpm wrote is zeros"
+        );
+
+        let mut filled = rpm.clone();
+        filled[reserve.clone()].fill(0xAA);
+        assert_eq!(
+            unsigned_sha256(format, &filled).unwrap(),
+            unsigned_sha256(format, &rpm).unwrap(),
+            "{name}: the reserve is outside the unsigned digest"
+        );
+        assert_eq!(
+            read(format, &filled).unwrap(),
+            read(format, &rpm).unwrap(),
+            "{name}"
+        );
+        let rewritten = match read(format, &filled).unwrap() {
+            Some(existing) => replace(format, &filled, &existing).unwrap(),
+            None => strip(format, &filled).unwrap(),
+        };
+        assert_ne!(rewritten, filled, "{name}: the filled reserve is not kept");
+        assert_eq!(rewritten, rpm, "{name}: the reserve is written as zeros");
+    }
+    assert_eq!(with_reserve, 5, "every rpmbuild fixture holds a reserve");
+    for name in ["signed.rpm", "signed2.rpm", "unsigned.rpm"] {
+        assert_eq!(rpm_reserve(&package_fixture(name)), None, "{name}");
+    }
+}

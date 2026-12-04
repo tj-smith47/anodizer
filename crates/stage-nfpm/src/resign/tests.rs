@@ -1689,6 +1689,56 @@ fn a_source_rpm_is_signed_with_the_named_key_of_the_runners_keyring() {
     }
 }
 
+/// A package the key already signed whose reserved space holds anything but
+/// zeros does not count as carrying the key and nothing else: the run signs
+/// it again, which writes the reserve as zeros, and the result is the
+/// package the first signing wrote.
+#[cfg(unix)]
+#[test]
+fn a_source_rpm_whose_reserve_holds_other_bytes_is_signed_again_with_the_reserve_zeroed() {
+    use anodizer_core::test_helpers::package_signing::rpm_reserve;
+    if !tools_present(&["gpg"]) {
+        return;
+    }
+    let key = GpgTestKey::new("srpm@example.com", "");
+    let tools = gpg_with_home(key.dir.path(), &key.home());
+    let mut f =
+        Fixture::new(TestContextBuilder::new().crates(vec![app_crate("- formats: [deb]\n")]));
+    f.ctx.config.srpms = Some(
+        serde_yaml_ng::from_str(
+            "enabled: true\nsignature: { key_file: \"{{ .Env.SRPM_KEY }}\" }\n",
+        )
+        .unwrap(),
+    );
+    f.ctx
+        .template_vars_mut()
+        .set_env("SRPM_KEY", "srpm@example.com");
+    let name = "app-1.0.0-1.src.rpm";
+    f.add("rpmbuild-v6.src.rpm", name, "src.rpm", "app", None);
+    run_with(&mut f.ctx, &tools).unwrap();
+    let signed = f.bytes(name);
+    let reserve = rpm_reserve(&signed).expect("the signature left some of the reserve");
+    assert!(signed[reserve.clone()].iter().all(|b| *b == 0));
+
+    let mut filled = signed.clone();
+    filled[reserve].fill(0xAA);
+    std::fs::write(f.path(name), &filled).unwrap();
+    f.recapture();
+    run_with(&mut f.ctx, &tools).unwrap();
+    let lines = f.lines();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with(&format!("re-signed {name} "))),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("already carries")),
+        "{lines:?}"
+    );
+    assert_eq!(f.bytes(name), signed, "the reserve is zeros again");
+}
+
 #[test]
 fn the_publish_requirements_name_the_signers_and_what_each_key_reads() {
     let config = signing_config("{{ .Env.GPG_KEY_PATH }}", "{{ .Env.APK_KEY_PATH }}");
@@ -2594,6 +2644,11 @@ fn the_packages_a_publish_run_has_still_to_sign_are_named_until_it_has_run() {
     let mut f = Fixture::new(builder("- id: pkgs\n  formats: [deb, rpm, apk]\n"));
     f.add_all("signed");
     assert!(awaiting(&mut f).is_empty());
+    // A package the build left unsigned, for a key this machine renders:
+    // the publish run signs it, so it is named too.
+    let mut f = Fixture::new(builder(&with_key));
+    f.add_all("unsigned");
+    assert_eq!(awaiting(&mut f), all);
 }
 
 /// A run ended after it wrote the record and before it wrote the package
@@ -2655,40 +2710,53 @@ fn a_signing_time_at_the_clocks_second_is_waited_out_before_gpg_is_asked() {
     assert_eq!(waited(5_000, 1_000), (0, 1_000), "a far time needs no wait");
 }
 
+/// gpg, the signer on this host, runs under a faked time handed as
+/// `--faked-system-time=<time>!` and prints `faked system time` when it
+/// holds one; what `sign_at` returns.
+fn gpg_holds_the_faked_time(key: &GpgTestKey, time: u64) -> bool {
+    let message = key.dir.path().join("m");
+    std::fs::write(&message, b"m").unwrap();
+    let output = Command::new("gpg")
+        .arg("--homedir")
+        .arg(key.home())
+        .args(["--batch", "--no-tty", "--yes"])
+        .arg(format!("--faked-system-time={time}!"))
+        .args(["--no-armor", "--detach-sign", "--output"])
+        .arg(key.dir.path().join("s"))
+        .arg(&message)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stderr).contains("faked system time")
+}
+
+fn clock_second() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// The signing time of a package is a time in the past (the source date or
+/// the commit time), and gpg holds such a time as its faked time.
 #[test]
+fn gpg_holds_a_past_signing_time_as_its_faked_time() {
+    if !tools_present(&["gpg"]) {
+        return;
+    }
+    let key = GpgTestKey::new("clock@example.com", "");
+    assert!(gpg_holds_the_faked_time(&key, clock_second() - 5));
+}
+
+/// GnuPG 2.4.8 reads a faked time equal to its clock's current second as no
+/// faked time. No behaviour of anodizer depends on a GnuPG release keeping
+/// that: `wait_out_the_second` waits either way.
+#[test]
+#[ignore = "evidence for gpg.rs wait_out_the_second, observed on GnuPG 2.4.8; another GnuPG release may differ with no defect in anodizer"]
 fn gpg_dates_a_signature_by_its_clock_when_asked_for_the_clocks_own_second() {
     if !tools_present(&["gpg"]) {
         return;
     }
     let key = GpgTestKey::new("clock@example.com", "");
-    let message = key.dir.path().join("m");
-    std::fs::write(&message, b"m").unwrap();
-    let sign_at = |time: u64| {
-        let output = Command::new("gpg")
-            .arg("--homedir")
-            .arg(key.home())
-            .args(["--batch", "--no-tty", "--yes"])
-            .arg(format!("--faked-system-time={time}!"))
-            .args(["--no-armor", "--detach-sign", "--output"])
-            .arg(key.dir.path().join("s"))
-            .arg(&message)
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&output.stderr).contains("faked system time")
-    };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    assert!(sign_at(now - 5), "a past time is held as the faked time");
-    // The reason `wait_out_the_second` exists: at least one of a few tries
-    // at the clock's own second is read as no faked time at all.
-    let ignored = (0..5).any(|_| {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        !sign_at(now)
-    });
+    let ignored = (0..5).any(|_| !gpg_holds_the_faked_time(&key, clock_second()));
     assert!(ignored, "gpg held its own current second as a faked time");
 }
