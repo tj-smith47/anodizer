@@ -425,7 +425,7 @@ fn a_package_that_cannot_be_downloaded_or_is_past_the_cap_is_not_passed_as_compa
     let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
     let (listener, addr) = bind();
     let mut release = Release::default();
-    release.asset(
+    let path = release.asset(
         &mut ctx,
         dir.path(),
         addr,
@@ -434,13 +434,45 @@ fn a_package_that_cannot_be_downloaded_or_is_past_the_cap_is_not_passed_as_compa
         "app",
         fixture("signed2", PackageFormat::Deb),
         fixture("signed", PackageFormat::Deb),
-        &[(FORMAT_META, "deb")],
+        &[
+            (FORMAT_META, "deb"),
+            // A key this leg's copy does not name: the signer is read from
+            // published bytes only, and this leg reads none of them.
+            (EMBEDDED_SIGNATURE_KEY_META, RELEASE_KEY),
+        ],
+    );
+    // The files made from the package are the uploading leg's: a split
+    // checksum file and a detached signature, each over its package bytes.
+    release.asset(
+        &mut ctx,
+        dir.path(),
+        addr,
+        ArtifactKind::Checksum,
+        "app_1.0.0_amd64.deb.sha256",
+        "app",
+        b"this leg's digest\n",
+        b"the uploading leg's digest\n",
+        &[("ChecksumOf", &path.to_string_lossy())],
+    );
+    release.asset(
+        &mut ctx,
+        dir.path(),
+        addr,
+        ArtifactKind::Signature,
+        "app_1.0.0_amd64.deb.sig",
+        "app",
+        b"signature over this leg's package",
+        b"signature over the uploading leg's package",
+        &[(SUBJECT_NAME_META, "app_1.0.0_amd64.deb")],
     );
     // No route: the release answers 404 for the package.
     serve(listener, Vec::new());
 
-    let (issues, _) = contents(&mut ctx, "app", &release, false);
+    // The package is the one finding: the files made from it are checked
+    // for presence only.
+    let (issues, summary) = contents(&mut ctx, "app", &release, false);
     assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(summary.signers_confirmed, 0);
     assert!(
         issues[0].starts_with(
             "could not download asset 'app_1.0.0_amd64.deb' of crate 'app' to compare it \
@@ -453,6 +485,68 @@ fn a_package_that_cannot_be_downloaded_or_is_past_the_cap_is_not_passed_as_compa
     let (issues, summary) = contents(&mut ctx, "app", &release, false);
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(summary.digest_unverified, 1);
+    assert_eq!(summary.signers_confirmed, 0);
+
+    // The leg that uploaded the release compares the same files whole.
+    release.published[0].size = fixture("signed", PackageFormat::Deb).len() as u64;
+    let (issues, _) = contents(&mut ctx, "app", &release, true);
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.contains("asset 'app_1.0.0_amd64.deb.sha256' of crate 'app'")),
+        "{issues:?}"
+    );
+}
+
+#[test]
+fn a_package_whose_content_does_not_match_is_not_counted_as_signed_by_the_release_key() {
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
+    let repo = two_family_repo();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = scope_mode_config("single", |c| c.release = Some(ReleaseConfig::default()));
+    let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+    let (listener, addr) = bind();
+    let mut release = Release::default();
+    // Both packages name the release key; the rpm on the release holds
+    // other bytes than the one this run signed.
+    let deb = fixture("signed", PackageFormat::Deb);
+    let rpm = fixture("signed", PackageFormat::Rpm);
+    let mut other_rpm = rpm.to_vec();
+    *other_rpm.last_mut().expect("bytes") ^= 0xff;
+    for (name, format, local, published) in [
+        ("app_1.0.0_amd64.deb", "deb", deb, deb),
+        ("app_1.0.0_amd64.rpm", "rpm", rpm, other_rpm.as_slice()),
+    ] {
+        release.asset(
+            &mut ctx,
+            dir.path(),
+            addr,
+            ArtifactKind::LinuxPackage,
+            name,
+            "app",
+            local,
+            published,
+            &[
+                (FORMAT_META, format),
+                (EMBEDDED_SIGNATURE_KEY_META, RELEASE_KEY),
+            ],
+        );
+    }
+    serve(listener, Vec::new());
+
+    let (issues, summary) = contents(&mut ctx, "app", &release, true);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(
+        issues[0].starts_with("asset 'app_1.0.0_amd64.rpm' of crate 'app' digest mismatch: "),
+        "{issues:?}"
+    );
+    assert_eq!(summary.signers_confirmed, 1, "the deb alone");
+
+    // A digest no source can confirm leaves the package uncounted too.
+    release.published[1].digest = None;
+    release.published[1].size = 65 * 1024 * 1024;
+    let (_, summary) = contents(&mut ctx, "app", &release, true);
+    assert_eq!(summary.signers_confirmed, 1, "the deb alone");
 }
 
 #[test]
@@ -498,7 +592,7 @@ fn a_published_package_is_checked_against_the_key_the_release_signed_it_with_in_
         // The record of every package now names a key the package was not
         // signed with.
         for artifact in ctx.artifacts.all_mut() {
-            let format = embedded::package_format(artifact).expect("a package");
+            let format = PackageFormat::of_artifact(artifact).expect("a package");
             artifact.metadata.insert(
                 EMBEDDED_SIGNATURE_KEY_META.to_string(),
                 key_of("signed2", format).to_string(),
@@ -634,7 +728,7 @@ fn a_source_rpm_and_a_termux_deb_are_read_as_the_format_their_signature_uses() {
             .collect(),
         size: None,
     };
-    let format = |kind, format, name| embedded::package_format(&artifact(kind, format, name));
+    let format = |kind, format, name| PackageFormat::of_artifact(&artifact(kind, format, name));
     assert_eq!(
         format(ArtifactKind::SourceRpm, None, "app-1.0.0-1.src.rpm"),
         Some(PackageFormat::Rpm)
@@ -644,9 +738,11 @@ fn a_source_rpm_and_a_termux_deb_are_read_as_the_format_their_signature_uses() {
         Some(PackageFormat::Deb)
     );
     assert_eq!(
-        format(ArtifactKind::LinuxPackage, None, "app.apk"),
+        format(ArtifactKind::LinuxPackage, Some("apk"), "app.apk"),
         Some(PackageFormat::Apk)
     );
+    // The format is the one nfpm recorded; a file name alone names none.
+    assert_eq!(format(ArtifactKind::LinuxPackage, None, "app.apk"), None);
     assert_eq!(
         format(
             ArtifactKind::LinuxPackage,
@@ -846,5 +942,65 @@ fn the_embedded_signature_lines_quoted_in_the_verify_release_docs_are_what_the_c
         page.lines().filter(|l| l.trim_start() == line).count(),
         1,
         "the page quotes {line:?} once"
+    );
+
+    // The asset line of a leg that uploads no package, over a release
+    // holding a package past the download cap and its checksum file.
+    let (listener, addr) = bind();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut ctx = tests::asset_ctx(addr, vec![tests::published_crate("myapp", None)]);
+    ctx.options.publisher_allowlist = vec!["cargo".to_string()];
+    let path = add(
+        &mut ctx,
+        dir.path(),
+        ArtifactKind::LinuxPackage,
+        NAME,
+        "myapp",
+        other_key,
+        &[(FORMAT_META, "deb")],
+    );
+    let checksum = format!("{NAME}.sha256");
+    add(
+        &mut ctx,
+        dir.path(),
+        ArtifactKind::Checksum,
+        &checksum,
+        "myapp",
+        b"this leg's digest\n",
+        &[("ChecksumOf", &path.to_string_lossy())],
+    );
+    let package_digest = format!("sha256:{}", sha256(b"the uploading leg's package"));
+    let checksum_digest = format!("sha256:{}", sha256(b"the uploading leg's digest\n"));
+    serve(
+        listener,
+        vec![(
+            "/repos/me/repo/releases/tags/v1.0.0".to_string(),
+            tests::release_json_with_multi_content_assets(
+                addr,
+                &[
+                    (NAME, 65 * 1024 * 1024, Some(&package_digest)),
+                    (&checksum, 27, Some(&checksum_digest)),
+                ],
+            )
+            .into_bytes(),
+        )],
+    );
+    let capture = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    assert!(run_asset_gate(&mut ctx).expect("the gate runs"));
+    let statuses: Vec<String> = capture
+        .all_messages()
+        .into_iter()
+        .filter(|(level, _)| *level == anodizer_core::log::LogLevel::Status)
+        .map(|(_, message)| format!("• {message}"))
+        .collect();
+    assert_eq!(statuses.len(), 1, "{statuses:?}");
+    assert_eq!(
+        page.lines()
+            .filter(|l| l.trim_start() == statuses[0])
+            .count(),
+        1,
+        "the page quotes {:?} once",
+        statuses[0]
     );
 }

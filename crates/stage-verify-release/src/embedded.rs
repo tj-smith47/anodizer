@@ -13,11 +13,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use anodizer_core::artifact::{Artifact, FORMAT_META, SUBJECT_NAME_META};
+use anodizer_core::artifact::{Artifact, SUBJECT_NAME_META};
 use anodizer_core::package_signature::{self as sig, EmbeddedSignature, PackageFormat};
 use anodizer_stage_nfpm::EMBEDDED_SIGNATURE_KEY_META;
 use anodizer_stage_release::PublishedAsset;
-use sha2::{Digest as _, Sha256};
 
 use super::*;
 
@@ -32,25 +31,6 @@ const ATTESTATION_STATEMENT_META: &str = "attestation_statement";
 /// `local_asset_index` builds it.
 pub(crate) type LocalAssets = BTreeMap<String, (PathBuf, Option<String>, ArtifactKind)>;
 
-/// The format of an artifact whose signature lives inside the file: a deb,
-/// rpm or apk nfpm built, or the source rpm. `None` for every other
-/// artifact.
-pub(crate) fn package_format(artifact: &Artifact) -> Option<PackageFormat> {
-    match artifact.kind {
-        ArtifactKind::SourceRpm => Some(PackageFormat::Rpm),
-        ArtifactKind::LinuxPackage => match artifact.metadata.get(FORMAT_META) {
-            Some(format) => PackageFormat::from_packager(format),
-            None => match artifact.path.extension()?.to_str()? {
-                "deb" => Some(PackageFormat::Deb),
-                "rpm" => Some(PackageFormat::Rpm),
-                "apk" => Some(PackageFormat::Apk),
-                _ => None,
-            },
-        },
-        _ => None,
-    }
-}
-
 /// The crate's artifact registered at `path`.
 fn artifact_at<'a>(ctx: &'a Context, crate_name: &str, path: &Path) -> Option<&'a Artifact> {
     ctx.artifacts
@@ -59,13 +39,24 @@ fn artifact_at<'a>(ctx: &'a Context, crate_name: &str, path: &Path) -> Option<&'
         .find(|a| a.crate_name == crate_name && a.path == path)
 }
 
-/// The key a signature names: the public key file name of an apk, the
-/// OpenPGP issuers of a deb or rpm.
+/// Every key a signature names: the public key file name of an apk, each
+/// OpenPGP issuer of a deb or rpm. An rpm carries two signatures, so a
+/// finding lists every issuer where
+/// [`EmbeddedSignature::named_key`] gives the first.
 fn named_keys(signature: &EmbeddedSignature) -> Vec<String> {
     match signature.apk_key_name() {
         Some(name) => vec![name.to_string()],
         None => signature.issuer_key_ids(),
     }
+}
+
+/// The keys the signature inside a package names; empty for a package that
+/// carries none.
+fn signers_in(format: PackageFormat, bytes: &[u8]) -> Result<Vec<String>> {
+    Ok(sig::read(format, bytes)?
+        .as_ref()
+        .map(named_keys)
+        .unwrap_or_default())
 }
 
 /// What [`packages_signed_by_another_leg`] found.
@@ -74,14 +65,20 @@ pub(crate) struct SignedElsewhere {
     /// Asset names of packages the comparison settled, with an issue pushed
     /// where one applies; the byte comparison leaves these alone.
     pub(crate) settled: BTreeSet<String>,
-    /// Asset names of files made from a package whose signature differs: its
-    /// checksum file, its detached signature and certificate, the
-    /// attestation statement naming it, and the signatures of those. The
-    /// leg that uploaded them made them from its own package bytes.
+    /// Asset names of files made from a package whose signature differs, or
+    /// from one this leg could not compare (past the download cap, or the
+    /// download failed): its checksum file, its detached signature and
+    /// certificate, the attestation statement naming it, and the signatures
+    /// of those. The leg that uploaded them made them from its own package
+    /// bytes, which this leg does not hold.
     pub(crate) derived: BTreeSet<String>,
-    /// The published bytes of each package that differs only in its
-    /// signature, by asset name.
-    pub(crate) published_bytes: BTreeMap<String, Vec<u8>>,
+    /// Asset names of the settled packages whose published content equals
+    /// this leg's, whole or apart from the signature.
+    pub(crate) matched: BTreeSet<String>,
+    /// The keys named inside the published bytes of each package that
+    /// differs only in its signature and whose artifact records a signing
+    /// key, by asset name.
+    pub(crate) signers: BTreeMap<String, Result<Vec<String>>>,
     /// Issues pushed.
     pub(crate) issue_count: usize,
     /// Packages past the download cap, compared by nothing.
@@ -97,7 +94,10 @@ pub(crate) struct SignedElsewhere {
 /// match is left to the byte comparison. Any other is downloaded (up to
 /// `cap` bytes) and compared by
 /// [`unsigned_sha256`](anodizer_core::package_signature::unsigned_sha256):
-/// equal content passes, different content is an issue.
+/// equal content passes, different content is an issue. A package past the
+/// cap is counted unverified, and one whose download fails is an issue; the
+/// files made from either are left to the presence check, as are those of a
+/// package that differs only in its signature.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn packages_signed_by_another_leg(
     ctx: &Context,
@@ -110,7 +110,8 @@ pub(crate) fn packages_signed_by_another_leg(
     issues: &mut Vec<String>,
 ) -> SignedElsewhere {
     let mut found = SignedElsewhere::default();
-    let mut differing: Vec<&Artifact> = Vec::new();
+    // The packages whose derived files name bytes this leg does not hold.
+    let mut sources: Vec<&Artifact> = Vec::new();
     for name in expected {
         let Some(asset) = published.iter().find(|p| &p.name == name) else {
             continue;
@@ -121,14 +122,14 @@ pub(crate) fn packages_signed_by_another_leg(
         let Some(artifact) = artifact_at(ctx, crate_name, path) else {
             continue;
         };
-        let Some(format) = package_format(artifact) else {
+        let Some(format) = PackageFormat::of_artifact(artifact) else {
             continue;
         };
         let Ok(local_bytes) = std::fs::read(path) else {
             // The byte comparison reports an unreadable local file.
             continue;
         };
-        let local_sha = anodizer_core::hashing::hex_lower(&Sha256::digest(&local_bytes));
+        let local_sha = sig::package_sha256(&local_bytes);
         if check_asset_content(
             local_bytes.len() as u64,
             &local_sha,
@@ -145,6 +146,7 @@ pub(crate) fn packages_signed_by_another_leg(
                  — its content apart from the embedded signature was not compared"
             ));
             found.unverified += 1;
+            sources.push(artifact);
             continue;
         }
         let mut report = |issue: String| {
@@ -159,6 +161,7 @@ pub(crate) fn packages_signed_by_another_leg(
                         "could not download asset '{name}' of crate '{crate_name}' to compare \
                          it without its embedded signature: {e:#}"
                     ));
+                    sources.push(artifact);
                     continue;
                 }
             };
@@ -166,6 +169,7 @@ pub(crate) fn packages_signed_by_another_leg(
             log.verbose(&format!(
                 "asset '{name}' digest verified via download (no digest field)"
             ));
+            found.matched.insert(name.clone());
             continue;
         }
         let unsigned = |bytes: &[u8]| sig::unsigned_sha256(format, bytes);
@@ -175,8 +179,13 @@ pub(crate) fn packages_signed_by_another_leg(
                     "asset '{name}' differs from this run's copy only in its embedded \
                      signature, which the run that uploaded it made"
                 ));
-                differing.push(artifact);
-                found.published_bytes.insert(name.clone(), published_bytes);
+                sources.push(artifact);
+                found.matched.insert(name.clone());
+                if artifact.metadata.contains_key(EMBEDDED_SIGNATURE_KEY_META) {
+                    found
+                        .signers
+                        .insert(name.clone(), signers_in(format, &published_bytes));
+                }
             }
             (Ok(ours), Ok(theirs)) => report(format!(
                 "asset '{name}' of crate '{crate_name}' content mismatch apart from its \
@@ -190,8 +199,8 @@ pub(crate) fn packages_signed_by_another_leg(
             )),
         }
     }
-    if !differing.is_empty() {
-        let derived = derived_from(ctx, crate_name, &differing);
+    if !sources.is_empty() {
+        let derived = derived_from(ctx, crate_name, &sources);
         found.derived = local
             .iter()
             .filter(|(_, (path, _, _))| derived.contains(path))
@@ -255,33 +264,33 @@ pub(crate) enum SignerCheck {
 /// Whether the package at `path` names the key this run signed it with.
 ///
 /// The key is the artifact's `embedded_signature_key` metadata, which the
-/// package-sign stage sets in the run that signed the package. `bytes` are
-/// the published bytes when the caller holds them; otherwise the local
-/// file is read, which the size and digest comparison holds equal to the
-/// published asset.
+/// package-sign stage sets in the run that signed the package. `published`
+/// is what the published bytes name when the caller read them; otherwise
+/// the local file is read, which the size and digest comparison holds equal
+/// to the published asset.
 pub(crate) fn check_recorded_signer(
     ctx: &Context,
     crate_name: &str,
     name: &str,
     path: &Path,
-    bytes: Option<&[u8]>,
+    published: Option<&Result<Vec<String>>>,
 ) -> SignerCheck {
     let Some(artifact) = artifact_at(ctx, crate_name, path) else {
         return SignerCheck::NotRecorded;
     };
     let (Some(recorded), Some(format)) = (
         artifact.metadata.get(EMBEDDED_SIGNATURE_KEY_META),
-        package_format(artifact),
+        PackageFormat::of_artifact(artifact),
     ) else {
         return SignerCheck::NotRecorded;
     };
-    let read;
-    let bytes = match bytes {
-        Some(bytes) => bytes,
+    let local;
+    let read = match published {
+        Some(read) => read,
         None => match std::fs::read(path) {
             Ok(bytes) => {
-                read = bytes;
-                &read
+                local = signers_in(format, &bytes);
+                &local
             }
             Err(e) => {
                 return SignerCheck::Issue(format!(
@@ -292,8 +301,8 @@ pub(crate) fn check_recorded_signer(
             }
         },
     };
-    let found = match sig::read(format, bytes) {
-        Ok(signature) => signature.as_ref().map(named_keys).unwrap_or_default(),
+    let found = match read {
+        Ok(found) => found,
         Err(e) => {
             return SignerCheck::Issue(format!(
                 "could not read the signature inside asset '{name}' of crate \

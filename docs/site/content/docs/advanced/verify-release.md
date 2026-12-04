@@ -124,9 +124,13 @@ A package that names another key, or none, is reported:
   756E1671132663A9 — the published package does not carry the release key's signature
 ```
 
-The check runs for the packages the run signed itself, on the GitHub asset
-check. A run that built and signed its packages in one go records no key, and
-prints no line.
+The check runs on the GitHub asset check, on the leg whose packages carry
+the recorded key: the run that signed the packages and uploaded them. A leg
+that uploads no package holds no recorded key and checks no signer, so in a
+release split across CI jobs the job that publishes the GitHub release is the
+one that checks it. A package is counted once its size and digest match the
+published asset. A run that built and signed its packages in one go records
+no key, and prints no line.
 
 ### A leg that uploads no package
 
@@ -147,6 +151,14 @@ signature is reported:
   3d74f93f2aae660af4c38eba1adabea233b2d24b69fd5cf409bc67fc36470efd vs published sha256
   dbca4b0e113f467f6ad35f9a5e936b40275af5a427c4e6eb4decfc12cc6c7876 (each of the package without its signature) — the
   uploaded package does not match the produced artifact
+```
+
+A published package larger than 64 MiB is left where it is: this leg counts
+it as unverified in the asset line, and the files made from it are checked
+for presence only.
+
+```
+     • github: crate 'myapp' 2/2 assets present, sizes match (1 digest unverifiable)
 ```
 
 ### Config-derived signature / SBOM expectations

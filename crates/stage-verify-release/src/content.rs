@@ -20,10 +20,12 @@ const DIGEST_DOWNLOAD_CAP: u64 = 64 * 1024 * 1024;
 /// cross-leg byte comparison — see [`publisher_dependent_asset_names`].
 /// In that leg a deb, rpm, apk or source rpm is compared without the
 /// signature inside it, and the files made from a package whose signature
-/// differs are exempt too — see [`embedded::packages_signed_by_another_leg`].
+/// differs, or that the leg could not compare, are exempt too — see
+/// [`embedded::packages_signed_by_another_leg`].
 ///
 /// A package whose artifact records the key this run signed it with is also
-/// read for its signer — see [`embedded::check_recorded_signer`].
+/// read for its signer — see [`embedded::check_recorded_signer`] — and
+/// counted once its content matches.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn verify_published_contents(
     ctx: &Context,
@@ -140,13 +142,13 @@ pub(crate) fn verify_published_contents(
                 ));
                 continue;
             }
-            // The uploading leg signed the package again and made this
-            // signature over its own bytes, which this leg does not hold.
+            // The uploading leg made this signature over its own package
+            // bytes, which this leg does not hold or could not compare.
             if signed_elsewhere.derived.contains(name) {
                 log.verbose(&format!(
-                    "asset '{name}' signs a file made from a package the run that \
-                     uploaded it signed again — cryptographic re-check exempted \
-                     (present and non-empty)"
+                    "asset '{name}' signs a file made from a package this run did not \
+                     compare whole — cryptographic re-check exempted (present and \
+                     non-empty)"
                 ));
                 continue;
             }
@@ -233,8 +235,9 @@ pub(crate) fn verify_published_contents(
         }
         if signed_elsewhere.derived.contains(name) {
             log.verbose(&format!(
-                "asset '{name}' is made from a package the run that uploaded it signed \
-                 again — byte comparison exempted (it names that run's package bytes)"
+                "asset '{name}' is made from a package this run did not compare whole \
+                 — byte comparison exempted (it names the package bytes of the run that \
+                 uploaded it)"
             ));
             continue;
         }
@@ -244,24 +247,33 @@ pub(crate) fn verify_published_contents(
             ));
             continue;
         };
-        match embedded::check_recorded_signer(
+        // A package the cross-leg comparison settled without a match (a
+        // finding, a failed download, past the cap) has no published bytes
+        // this run read, so its signer is not checked.
+        let settled = signed_elsewhere.settled.contains(name);
+        if settled && !signed_elsewhere.matched.contains(name) {
+            continue;
+        }
+        // A confirmed signer is counted only once the content is known to
+        // match, so the result line leaves out a package another finding or
+        // an unverified digest covers.
+        let signer_confirmed = match embedded::check_recorded_signer(
             ctx,
             &crate_cfg.name,
             name,
             path,
-            signed_elsewhere
-                .published_bytes
-                .get(name)
-                .map(Vec::as_slice),
+            signed_elsewhere.signers.get(name),
         ) {
-            embedded::SignerCheck::NotRecorded => {}
-            embedded::SignerCheck::Confirmed => summary.signers_confirmed += 1,
+            embedded::SignerCheck::NotRecorded => false,
+            embedded::SignerCheck::Confirmed => true,
             embedded::SignerCheck::Issue(issue) => {
                 issues.push(issue);
                 summary.issue_count += 1;
+                false
             }
-        }
-        if signed_elsewhere.settled.contains(name) {
+        };
+        if settled {
+            summary.signers_confirmed += usize::from(signer_confirmed);
             continue;
         }
         let local_size = match std::fs::metadata(path) {
@@ -294,6 +306,7 @@ pub(crate) fn verify_published_contents(
         match check_asset_content(local_size, &local_sha, asset.size, asset.digest.as_deref()) {
             ContentVerdict::Match => {
                 log.verbose(&format!("asset '{name}' size+digest match"));
+                summary.signers_confirmed += usize::from(signer_confirmed);
             }
             ContentVerdict::SizeMismatch { local, published } => {
                 issues.push(format!(
@@ -334,6 +347,7 @@ pub(crate) fn verify_published_contents(
                         log.verbose(&format!(
                             "asset '{name}' digest verified via download (no digest field)"
                         ));
+                        summary.signers_confirmed += usize::from(signer_confirmed);
                     }
                     Ok(remote_sha) => {
                         issues.push(format!(
