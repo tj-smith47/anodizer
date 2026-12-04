@@ -8,6 +8,8 @@
 //! - `generate` — the public `generate_nfpm_yaml{,_with_env}` entry points
 //! - `command`  — `nfpm` CLI argv composition + format/architecture validation
 //! - `run`      — `NfpmStage` + per-job pipeline (`Stage::run` body)
+//! - `resign`   — `PackageSignStage`: the signature inside a built package set
+//!   to the release key's at publish
 //! - `filename` — per-packager conventional filename derivation
 //! - `tests`    — externalized unit tests
 #![cfg_attr(
@@ -22,6 +24,7 @@ mod builders;
 mod command;
 mod filename;
 mod generate;
+mod resign;
 mod run;
 mod yaml;
 
@@ -29,6 +32,11 @@ pub use command::nfpm_command;
 pub use filename::control_arch;
 pub use generate::{
     NfpmLibraryPaths, NfpmRenderTarget, generate_nfpm_yaml, generate_nfpm_yaml_with_env,
+};
+pub use resign::{
+    EMBEDDED_SIGNATURE_KEY_META, EmbeddedSignatureRecord, PackageSignStage, RecordedPackage,
+    SKIPPED_NO_CONSUMER, SignatureAction, package_consumers, packages_fully_deselected,
+    publish_env_requirements,
 };
 pub use run::{NfpmRenderedConfig, NfpmStage, nfpm_yaml_configs_for_crate};
 

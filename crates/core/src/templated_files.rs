@@ -614,6 +614,24 @@ mod tests {
             DETERMINISM,
         ),
         (
+            "core/src/harness_signing.rs",
+            "",
+            "new_gnupg_home",
+            "writes into a scratch directory of its own, outside the project and the dist, that is removed when the key is dropped; a dry run that reads a key leaves nothing behind",
+        ),
+        (
+            "stage-nfpm/src/resign/gpg.rs",
+            "GpgKey",
+            "work_file",
+            "writes into a scratch directory of its own, outside the project and the dist, that is removed when the key is dropped; a dry run that reads a key leaves nothing behind",
+        ),
+        (
+            "stage-nfpm/src/resign/openssl.rs",
+            "ApkKey",
+            "work_file",
+            "writes into a scratch directory of its own, outside the project and the dist, that is removed when the key is dropped; a dry run that reads a key leaves nothing behind",
+        ),
+        (
             "stage-publish/src/rollback.rs",
             "",
             "pass_for_crates",

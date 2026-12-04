@@ -448,6 +448,81 @@ fn provision_apk(tmpdir: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(key_path))
 }
 
+/// Create `<tmpdir>/gnupg` as a GnuPG home that signs without a terminal,
+/// and return the guard that ends its gpg-agent. `what` opens every error.
+fn new_gnupg_home(tmpdir: &Path, what: &str) -> Result<AgentGuard> {
+    let gnupg_home = tmpdir.join("gnupg");
+    std::fs::create_dir(&gnupg_home).with_context(|| format!("{what}: create GNUPGHOME"))?;
+    let agent = AgentGuard::new(gnupg_home.clone());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&gnupg_home)
+            .with_context(|| format!("{what}: stat GNUPGHOME"))?
+            .permissions();
+        perms.set_mode(0o700);
+        std::fs::set_permissions(&gnupg_home, perms)
+            .with_context(|| format!("{what}: chmod 0700 GNUPGHOME"))?;
+    }
+
+    // A fresh GNUPGHOME on a macOS runner fails with `agent_genkey failed: No
+    // agent running` unless the agent it starts accepts loopback pinentry,
+    // and a secret key imported here is unlocked through the same pragma.
+    std::fs::write(
+        gnupg_home.join("gpg-agent.conf"),
+        "allow-loopback-pinentry\n",
+    )
+    .with_context(|| format!("{what}: write gpg-agent.conf"))?;
+    std::fs::write(gnupg_home.join("gpg.conf"), "pinentry-mode loopback\n")
+        .with_context(|| format!("{what}: write gpg.conf"))?;
+    Ok(agent)
+}
+
+/// A temporary GnuPG home for one run's signing keys. Dropping it ends the
+/// home's gpg-agent and removes the directory with every key imported into
+/// it; an exit that runs no destructor ends the agent through
+/// [`end_open_agents`].
+///
+/// ```no_run
+/// # fn main() -> anyhow::Result<()> {
+/// let keyring = anodizer_core::harness_signing::TempKeyring::create("package-sign")?;
+/// let mut gpg = std::process::Command::new("gpg");
+/// gpg.arg("--homedir").arg(keyring.home()).args(["--batch", "--import", "release.asc"]);
+/// # Ok(()) }
+/// ```
+pub struct TempKeyring {
+    /// Declared before `tmpdir` so the agent is ended while its home exists.
+    agent: AgentGuard,
+    _tmpdir: TempDir,
+}
+
+impl TempKeyring {
+    /// Create an empty home that accepts a passphrase without a terminal.
+    /// `what` opens every error (`package-sign: create GNUPGHOME`).
+    ///
+    /// # Errors
+    ///
+    /// The temporary directory or one of its files cannot be written.
+    pub fn create(what: &str) -> Result<Self> {
+        let tmpdir = keyring_tempdir().with_context(|| format!("{what}: create tempdir"))?;
+        let agent = new_gnupg_home(tmpdir.path(), what)?;
+        Ok(Self {
+            agent,
+            _tmpdir: tmpdir,
+        })
+    }
+
+    /// The GnuPG home, for `gpg --homedir`.
+    pub fn home(&self) -> &Path {
+        &self.agent.home
+    }
+
+    /// Report through `log` (at verbose) a gpg-agent the drop could not end.
+    pub fn log_to(&mut self, log: crate::log::StageLogger) {
+        self.agent.log = log;
+    }
+}
+
 fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(AgentGuard, String, PathBuf)> {
     if Command::new("gpg")
         .arg("--version")
@@ -464,32 +539,8 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(AgentGuard, String, PathBuf
         );
     }
 
-    let gnupg_home = tmpdir.join("gnupg");
-    std::fs::create_dir(&gnupg_home).context("harness signing: create GNUPGHOME")?;
-    let agent = AgentGuard::new(gnupg_home.clone());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&gnupg_home)
-            .context("harness signing: stat GNUPGHOME")?
-            .permissions();
-        perms.set_mode(0o700);
-        std::fs::set_permissions(&gnupg_home, perms)
-            .context("harness signing: chmod 0700 GNUPGHOME")?;
-    }
-
-    // Pre-write gpg-agent + gpg config so the agent that gets spawned
-    // for keygen accepts non-interactive operation. Without this, fresh
-    // GNUPGHOMEs on macOS runners fail with `agent_genkey failed: No
-    // agent running` because the auto-spawned agent can't establish its
-    // IPC socket without the loopback-pinentry pragma.
-    std::fs::write(
-        gnupg_home.join("gpg-agent.conf"),
-        "allow-loopback-pinentry\n",
-    )
-    .context("harness signing: write gpg-agent.conf")?;
-    std::fs::write(gnupg_home.join("gpg.conf"), "pinentry-mode loopback\n")
-        .context("harness signing: write gpg.conf")?;
+    let agent = new_gnupg_home(tmpdir, "harness signing")?;
+    let gnupg_home = agent.home.clone();
 
     // Explicitly launch the agent before keygen so the socket exists
     // by the time `gpg --gen-key` attempts to talk to it.

@@ -888,6 +888,8 @@ mod tests {
                 "wix, candle, light",
             ),
             ("stage-nfpm/src/run/job.rs", "execute_nfpm_jobs", "nfpm"),
+            ("stage-nfpm/src/resign/gpg.rs", "run", "gpg"),
+            ("stage-nfpm/src/resign/openssl.rs", "run", "openssl"),
             (
                 "stage-notarize/src/retry.rs",
                 "run_status_with_retry",

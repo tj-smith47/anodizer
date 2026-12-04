@@ -43,19 +43,23 @@ pub(super) fn resolve_passphrase_from_env(
             .as_deref()
             .and_then(anodizer_core::git::non_blank_token)
     };
+    passphrase_env_names(nfpm_id, format)
+        .iter()
+        .find_map(|name| lookup(name))
+}
+
+/// The variables a signing passphrase is read from, first match wins:
+/// `NFPM_{ID}_{format}_PASSPHRASE` (when a format is given, spelled as the
+/// config spells it), `NFPM_{ID}_PASSPHRASE`, `NFPM_PASSPHRASE`.
+pub(super) fn passphrase_env_names(nfpm_id: &str, format: Option<&str>) -> Vec<String> {
     let id_upper = nfpm_id.to_uppercase();
-    // Level 1: NFPM_{ID}_{format}_PASSPHRASE (format preserved as-is)
-    if let Some(fmt) = format
-        && let Some(val) = lookup(&format!("NFPM_{id_upper}_{fmt}_PASSPHRASE"))
-    {
-        return Some(val);
+    let mut names = Vec::new();
+    if let Some(fmt) = format {
+        names.push(format!("NFPM_{id_upper}_{fmt}_PASSPHRASE"));
     }
-    // Level 2: NFPM_{ID}_PASSPHRASE
-    if let Some(val) = lookup(&format!("NFPM_{id_upper}_PASSPHRASE")) {
-        return Some(val);
-    }
-    // Level 3: NFPM_PASSPHRASE
-    lookup("NFPM_PASSPHRASE")
+    names.push(format!("NFPM_{id_upper}_PASSPHRASE"));
+    names.push("NFPM_PASSPHRASE".to_string());
+    names
 }
 
 pub(super) fn build_yaml_signature(

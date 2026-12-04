@@ -20,6 +20,33 @@ use anodizer_core::stage::Stage;
 
 pub struct SrpmStage;
 
+/// The `srpms.signature` block as the source RPM is signed with it, or
+/// `None` when the config has no `srpms:` block or the block has no
+/// `signature:`.
+///
+/// `key_file` (the name of a key in the runner's GnuPG keyring) and
+/// `key_passphrase` are rendered in the scope `ctx` is in; a passphrase the
+/// block leaves unset or blank is read from `SRPM_PASSPHRASE`.
+///
+/// # Errors
+///
+/// A field of the block does not render; the error names the field.
+pub fn rendered_signature(
+    ctx: &Context,
+) -> Result<Option<anodizer_core::config::NfpmSignatureConfig>> {
+    let Some(sig) = ctx.config.srpms.as_ref().and_then(|c| c.signature.as_ref()) else {
+        return Ok(None);
+    };
+    let mut sig = sig.render("srpm.signature", &|s| ctx.render_template(s))?;
+    if sig.key_passphrase.is_none() {
+        sig.key_passphrase = ctx
+            .env_var("SRPM_PASSPHRASE")
+            .as_deref()
+            .and_then(anodizer_core::git::non_blank_token);
+    }
+    Ok(Some(sig))
+}
+
 impl Stage for SrpmStage {
     fn name(&self) -> &str {
         "srpm"
@@ -313,11 +340,7 @@ impl Stage for SrpmStage {
         let effective_signature = if skip_sign {
             None
         } else {
-            srpm_cfg
-                .signature
-                .as_ref()
-                .map(|sig| sig.render("srpm.signature", &|s| ctx.render_template(s)))
-                .transpose()?
+            rendered_signature(ctx)?
         };
 
         // Run rpmbuild
@@ -353,16 +376,8 @@ impl Stage for SrpmStage {
                 .arg(format!("_gpg_name {}", key_file));
             rpmbuild_cmd.arg("--sign");
 
-            // read SRPM_PASSPHRASE env var when no
-            // passphrase is configured inline.
             if let Some(ref passphrase) = sig.key_passphrase {
                 rpmbuild_cmd.env("GPG_PASSPHRASE", passphrase);
-            } else if let Some(passphrase) = ctx
-                .env_var("SRPM_PASSPHRASE")
-                .as_deref()
-                .and_then(anodizer_core::git::non_blank_token)
-            {
-                rpmbuild_cmd.env("GPG_PASSPHRASE", &passphrase);
             }
         }
 

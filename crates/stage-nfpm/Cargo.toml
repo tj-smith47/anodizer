@@ -14,6 +14,7 @@ readme = "README.md"
 
 [dependencies]
 anodizer-core.workspace = true
+anodizer-stage-srpm.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
