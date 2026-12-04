@@ -21,8 +21,10 @@ pub const ENV_VAR: &str = "GITHUB_STEP_SUMMARY";
 /// Append `lines` as markdown bullets to the file `env(ENV_VAR)` names.
 ///
 /// Nothing is written when the variable is unset or `lines` is empty. Each
-/// line is masked through `log.redact` first. A write failure is a warning:
-/// the summary is an observability extra, never a release gate.
+/// line is masked through `log.redact` first and written as one line, its
+/// line breaks read as spaces, so a multi-line value stays inside its
+/// bullet. A write failure is a warning: the summary is an observability
+/// extra, never a release gate.
 pub fn append_lines(env: impl Fn(&str) -> Option<String>, lines: &[String], log: &StageLogger) {
     let Some(path) = env(ENV_VAR).filter(|p| !p.is_empty()) else {
         return;
@@ -32,7 +34,7 @@ pub fn append_lines(env: impl Fn(&str) -> Option<String>, lines: &[String], log:
     }
     let body: String = lines
         .iter()
-        .map(|line| format!("- {}\n", log.redact(line)))
+        .map(|line| format!("- {}\n", on_one_line(&log.redact(line))))
         .collect();
     let written = std::fs::OpenOptions::new()
         .append(true)
@@ -42,6 +44,33 @@ pub fn append_lines(env: impl Fn(&str) -> Option<String>, lines: &[String], log:
     if let Err(err) = written {
         log.warn(&format!("failed to write the job summary to {path}: {err}"));
     }
+}
+
+/// `text` with every run of whitespace, line breaks included, read as one
+/// space.
+fn on_one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `text` as GitHub renders it literally in a Markdown bullet: on one line,
+/// with a backslash before each character Markdown or HTML reads as markup
+/// (`` \ ` * _ [ ] < > | ~ & ``).
+///
+/// For text anodizer did not write, such as a registry's error: an XML body
+/// would otherwise be read as HTML and dropped, a backtick would open a code
+/// span and a `|` a table cell.
+fn literal_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in on_one_line(text).chars() {
+        if matches!(
+            c,
+            '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '|' | '~' | '&'
+        ) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Write the run's job summary: nothing on a dry run or a snapshot, else
@@ -85,6 +114,10 @@ pub fn summary_lines(report: Option<&PublishReport>, ctx: &Context) -> Vec<Strin
 
 /// The post-publish checks' outcome, then one line per issue and one per
 /// landing warning. Empty when the checks recorded no verdict.
+///
+/// A finding ends in the text of a registry or store error, so each is
+/// masked through `ctx.redact` and then written through
+/// [`literal_markdown`].
 fn verify_release_lines(ctx: &Context) -> Vec<String> {
     let Some(verdict) = ctx.verify_release.as_ref() else {
         return Vec::new();
@@ -101,13 +134,21 @@ fn verify_release_lines(ctx: &Context) -> Vec<String> {
         (false, true) => format!("Post-publish checks failed ({issues})"),
         (false, false) => format!("Post-publish checks failed ({issues}, {warnings})"),
     };
+    // Masked before the escape: a backslash put inside a secret would keep
+    // the later mask from matching it.
+    let finding = |text: &str| literal_markdown(&ctx.redact(text));
     std::iter::once(outcome)
-        .chain(verdict.issues.iter().map(|i| format!("Issue: {i}")))
+        .chain(
+            verdict
+                .issues
+                .iter()
+                .map(|i| format!("Issue: {}", finding(i))),
+        )
         .chain(
             verdict
                 .warnings
                 .iter()
-                .map(|w| format!("Landing warning: {w}")),
+                .map(|w| format!("Landing warning: {}", finding(w))),
         )
         .collect()
 }
@@ -1184,6 +1225,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A finding carries a registry's own error text. It is written as one
+    /// bullet that renders literally: line breaks become spaces and the
+    /// characters Markdown and HTML read as markup are escaped, after the
+    /// secret in it is masked. A line anodizer builds keeps its backticks.
+    #[test]
+    fn a_findings_error_text_is_written_as_one_literal_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("summary.md");
+        let mut ctx = TestContextBuilder::new()
+            .env(ENV_VAR, path.display().to_string())
+            .env("UPLOAD_TOKEN", "hunter2_hunter2")
+            .build();
+        ctx.publish_report = Some(report(vec![row(
+            "blob",
+            PublisherOutcome::Succeeded,
+            blob(1),
+        )]));
+        let error = "blob: could not confirm s3://b/app_1.tar.gz: <?xml version=\"1.0\"?>\r\n\
+                     <Error><Code>AccessDenied</Code>\n  <Message>key hunter2_hunter2 | `x` \
+                     refused</Message></Error>";
+        ctx.verify_release = Some(crate::VerifyReleaseSummary {
+            issues: vec![error.to_string()],
+            warnings: vec![error.to_string()],
+        });
+        write(&ctx, test_logger());
+        let finding = "blob: could not confirm s3://b/app\\_1.tar.gz: \\<?xml version=\"1.0\"?\\> \
+                       \\<Error\\>\\<Code\\>AccessDenied\\</Code\\> \\<Message\\>key $UPLOAD\\_TOKEN \
+                       \\| \\`x\\` refused\\</Message\\>\\</Error\\>";
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!(
+                "- Uploaded 1 object to `s3://my-bucket`\n\
+                 - Post-publish checks failed (1 issue, 1 landing warning)\n\
+                 - Issue: {finding}\n\
+                 - Landing warning: {finding}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_line_break_in_any_line_is_written_as_a_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("summary.md");
+        append_lines(
+            |_| Some(path.display().to_string()),
+            &["Pushed `app`\r\n  to `x`".into()],
+            test_logger(),
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "- Pushed `app` to `x`\n"
+        );
     }
 
     #[test]

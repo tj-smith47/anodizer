@@ -1585,11 +1585,17 @@ fn the_ladder_stops_at_the_sweep_deadline() {
     let ctx = Context::new(Config::default(), ContextOptions::default());
     let log = test_logger(&ctx);
     let asks = Cell::new(0usize);
+    let started = std::time::Instant::now();
     let outcome = probe_with_propagation("t", "nowhere", &retry, &log, || {
         asks.set(asks.get() + 1);
         Ok(false)
     });
     assert!(matches!(outcome.landed, Landed::No));
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "the ladder slept a backoff the window had no room for: {:?}",
+        started.elapsed()
+    );
     assert!(
         !outcome.waited,
         "a target that never became visible did not arrive late"
@@ -1968,8 +1974,8 @@ fn the_snapcraft_result_line_counts_what_it_confirmed_beside_what_it_did_not() {
 fn the_docker_result_line_counts_what_it_confirmed_beside_what_it_did_not() {
     assert_result_lines_count_the_unconfirmed(
         "docker",
-        "docker: 1/2 pushed images visible on ghcr.io (1 not confirmed)",
-        "docker: 0/1 pushed image visible on ghcr.io (1 not confirmed)",
+        "docker: 1/2 pushed images visible on ghcr.io (1 not visible)",
+        "docker: 0/1 pushed image visible on ghcr.io (1 not visible)",
     );
 }
 
@@ -2120,6 +2126,111 @@ fn a_recorded_url_that_does_not_render_is_an_issue_under_either_setting() {
             }
         }
     }
+}
+
+/// A result line names only the registries it asked: a target whose recorded
+/// URL does not render is not probed, so its host stays off the line of the
+/// target beside it that was.
+#[test]
+fn a_result_line_leaves_out_the_host_of_a_target_it_did_not_probe() {
+    const UNSET: &str = "ANODIZER_TEST_LANDING_HOST_NEVER_SET";
+    let template = format!("https://{{{{ Env.{UNSET} }}}}/");
+    let mut npm = npm_extra(&[("app", "1.0.0"), ("app-linux-x64", "1.0.0")]);
+    if let PublishEvidenceExtra::Npm(extra) = &mut npm {
+        extra.npm_targets[1].registry = template.clone();
+        extra.npm_targets[1].registry_carries_secret = true;
+    }
+    let mut pypi = pypi_extra(&["app-1.0.0.tar.gz", "app-1.0.0-py3-none-any.whl"]);
+    if let PublishEvidenceExtra::Pypi(extra) = &mut pypi {
+        extra.pypi_files[1].repository = template.clone();
+        extra.pypi_files[1].repository_carries_secret = true;
+    }
+    for (publisher, extra, line, fault) in [
+        (
+            "npm",
+            npm,
+            "npm: app@1.0.0 visible on registry.npmjs.org",
+            "npm: cannot probe app-linux-x64@1.0.0: ",
+        ),
+        (
+            "pypi",
+            pypi,
+            "pypi: app-1.0.0.tar.gz listed on pypi.org",
+            "pypi: cannot probe app-1.0.0-py3-none-any.whl: ",
+        ),
+    ] {
+        let (ctx, capture) = ctx_capturing(PublishReport {
+            results: vec![result_with(publisher, PublisherOutcome::Succeeded, extra)],
+            ..Default::default()
+        });
+        let probes = LandingProbes {
+            npm_registry: &|_, _, _| Ok(true),
+            pypi_index: &|_, _| Ok(true),
+            ..panicking_probes()
+        };
+        let mut issues = Vec::new();
+        let probed = run_landing_checks(
+            &ctx,
+            &test_logger(&ctx),
+            &probes,
+            &mut issues,
+            &mut Vec::new(),
+        );
+        assert_eq!(probed, 1, "{publisher}: only the rendered target is probed");
+        assert_eq!(issues.len(), 1, "{publisher}: {issues:?}");
+        assert!(issues[0].starts_with(fault), "{publisher}: {issues:?}");
+        let lines: Vec<String> = statuses(&capture)
+            .into_iter()
+            .filter(|m| m.starts_with(&format!("{publisher}: ")))
+            .collect();
+        assert_eq!(lines, vec![line.to_string()], "{publisher}");
+    }
+}
+
+/// The docker line counts an image the registry did not show, a registry
+/// that could not be asked and a tag served at another digest apart, in one
+/// trailing clause.
+#[test]
+fn the_docker_result_line_counts_each_other_answer_apart() {
+    let (ctx, capture) = ctx_with_pushed_images(&[
+        ("ghcr.io/owner/app:1.0.0", Some("sha256:aa"), true),
+        ("ghcr.io/owner/app:absent", Some("sha256:aa"), true),
+        ("ghcr.io/owner/app:refused", Some("sha256:aa"), true),
+        ("ghcr.io/owner/app:latest", Some("sha256:aa"), true),
+    ]);
+    let manifest = |reference: &str| {
+        if reference.ends_with(":absent") {
+            Ok(None)
+        } else if reference.ends_with(":refused") {
+            Err(anyhow::anyhow!("401 Unauthorized"))
+        } else if reference.ends_with(":latest") {
+            Ok(Some("sha256:bb".to_string()))
+        } else {
+            Ok(Some("sha256:aa".to_string()))
+        }
+    };
+    let probes = LandingProbes {
+        docker_manifest: &manifest,
+        ..panicking_probes()
+    };
+    let mut issues = Vec::new();
+    let mut warnings = Vec::new();
+    run_landing_checks(
+        &ctx,
+        &test_logger(&ctx),
+        &probes,
+        &mut issues,
+        &mut warnings,
+    );
+    assert_eq!(issues.len(), 1, "the digest mismatch alone: {issues:?}");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        statuses(&capture).iter().any(|m| m
+            == "docker: 1/4 pushed images visible on ghcr.io \
+                (1 not visible, 1 unverifiable, 1 at another digest)"),
+        "{:?}",
+        statuses(&capture)
+    );
 }
 
 /// Every landing result line follows one grammar. Asked of the check

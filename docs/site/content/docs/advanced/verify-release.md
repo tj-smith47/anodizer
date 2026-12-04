@@ -212,10 +212,11 @@ an issue still says what it confirmed:
 ```
 
 `not confirmed` counts a target the registry did not show when the window
-closed and one whose registry could not be asked. The docker line counts a
-registry that could not be asked as `unverifiable` and a tag served at a digest
-other than the one pushed as `at another digest`. A single target that was not
-confirmed reads `0/1`.
+closed and one whose registry could not be asked. The docker line counts the
+two apart, because only the first follows `not_visible`: an image the registry
+did not show is `not visible`, a registry that could not be asked is
+`unverifiable`, and a tag served at a digest other than the one pushed is
+`at another digest`. A single target that was not confirmed reads `0/1`.
 
 ### Registry propagation
 

@@ -256,6 +256,19 @@ Each published thing becomes one bullet, with a link when there is one:
 - Ran custom publisher `mirror` on 8 artifacts
 ```
 
+When [post-publish verification](@/docs/advanced/verify-release.md) recorded a verdict, its outcome follows the published things, then one bullet per issue and one per landing warning:
+
+```text
+- Post-publish checks passed
+- Post-publish checks passed (1 landing warning)
+- Post-publish checks failed (1 issue)
+- Post-publish checks failed (1 issue, 1 landing warning)
+- Issue: crate 'app': missing asset app.tar.gz
+- Landing warning: npm: app@1.0.0 reported published but is not visible on registry.npmjs.org
+```
+
+A finding often ends in a registry's own error text. It is written on one line, and the characters Markdown and HTML read as markup (`` \ ` * _ [ ] < > | ~ & ``) are written with a backslash before them, so an XML error body shows as text.
+
 A tap publisher (homebrew, scoop, nix) that pushed straight to its repository reports `Updated <kind> <name> in <repo>`, where the kind is `homebrew` for a tap push whether it carried a formula, a cask or both, `scoop manifest` or `nix package`; one that opened a pull request reports the upstream repository and the pull request's URL. The winget, krew, homebrew-core and SchemaStore publishers always open a pull request and append its URL when the transport named one (`gh pr create` prints it; the REST API returns it). An image is listed as signed only after `docker_signs:` attached its signature and, where `verify:` is on, verified it.
 
 A bullet is written only for an action that completed, read off the same run report `anodizer tag rollback` consumes: the forge release (with its asset count and URL), pull requests opened and taps updated by the package-manager publishers, packages pushed to npm, crates.io, PyPI, Chocolatey, the Snap Store, GemFury and Cloudsmith, container images pushed, files uploaded to blob storage, Artifactory and HTTP upload targets, MCP registry entries, SchemaStore registrations, Docker Hub descriptions, Custom Apps created or updated on Iru (and those found already holding the release's file) and every custom `publishers:` entry that ran. A publisher that failed after pushing part of its work still lists the part that is live.

@@ -85,14 +85,17 @@ pub struct VerifyReleaseConfig {
     /// window (npm has held one for about 25 minutes). `fail` reports it as
     /// an issue that fails the run when the publisher is required; an
     /// optional publisher's stays a warning. A docker tag served at a digest
-    /// other than the one pushed, and a required publisher that failed, fail
-    /// the run under either value.
+    /// other than the one pushed, a required publisher that failed, and a
+    /// required publisher's target whose recorded registry URL does not
+    /// render in this run (so it cannot be probed) fail the run under either
+    /// value. An empty or `null` value reads as the default.
     ///
     /// ```yaml
     /// verify_release:
     ///   enabled: true
     ///   not_visible: fail   # default: warn
     /// ```
+    #[serde(deserialize_with = "null_as_default")]
     pub not_visible: NotVisibleConfig,
     /// Per-package install smoke-test images. When unset, smoke-testing is
     /// off. When present, each package type that produced an artifact is
@@ -105,6 +108,16 @@ pub struct VerifyReleaseConfig {
     /// binaries have no glibc requirement and are skipped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glibc_ceiling: Option<String>,
+}
+
+/// Read a field whose key is written with no value (`not_visible:`) or with
+/// `null` as its default, as an `Option` field beside it reads.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl Default for VerifyReleaseConfig {
@@ -262,6 +275,19 @@ mod tests {
         let bad: Result<VerifyReleaseConfig, _> =
             serde_yaml_ng::from_str("enabled: true\nnot_visible: ignore\n");
         assert!(bad.is_err(), "only warn and fail are accepted");
+    }
+
+    #[test]
+    fn an_empty_or_null_not_visible_reads_as_the_default() {
+        for yaml in [
+            "enabled: true\nnot_visible:\n",
+            "enabled: true\nnot_visible: null\n",
+            "enabled: true\nnot_visible: ~\ninstall_smoke: null\n",
+        ] {
+            let c: VerifyReleaseConfig = serde_yaml_ng::from_str(yaml).unwrap();
+            assert_eq!(c.not_visible, NotVisibleConfig::Warn, "{yaml:?}");
+            assert_eq!(c.install_smoke, None, "{yaml:?}");
+        }
     }
 
     #[test]

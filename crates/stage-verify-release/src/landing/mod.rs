@@ -321,6 +321,11 @@ fn result_tail(waited: usize, probed: usize, extra: Option<String>) -> String {
 /// confirmed (`"1 not confirmed"`), whether the registry answered that the
 /// target is absent or could not be asked. `None` when every probed target is
 /// visible.
+///
+/// The docker line does not use it: it treats the two answers differently (an
+/// absence follows `not_visible`, a registry that could not be asked is always
+/// a warning), so it counts them apart as `not visible` and `unverifiable`,
+/// beside `at another digest`.
 fn not_confirmed(probed: usize, visible: usize) -> Option<String> {
     (visible < probed).then(|| format!("{} not confirmed", probed - visible))
 }
@@ -589,6 +594,7 @@ fn check_npm_landing(
     let mut visible: Vec<String> = Vec::new();
     let mut probed = 0usize;
     let mut waited = 0usize;
+    let mut hosts: Vec<String> = Vec::new();
     for t in targets {
         let coords = format!("npm: {}@{}", t.package, t.version);
         let shown = t.shown_registry();
@@ -604,6 +610,7 @@ fn check_npm_landing(
             }
         };
         probed += 1;
+        hosts.push(host.to_string());
         let outcome = probe_with_propagation(&coords, host, &probes.propagation, log, || {
             (probes.npm_registry)(registry.as_str(), &t.package, &t.version)
         });
@@ -630,11 +637,8 @@ fn check_npm_landing(
     if probed > 0 {
         let tail = result_tail(waited, probed, not_confirmed(probed, visible.len()));
         // One npm family can span a public and a private registry, so naming
-        // only the first would credit another registry's packages to it.
-        let mut hosts: Vec<String> = targets
-            .iter()
-            .map(|t| registry_host(&t.shown_registry()).to_string())
-            .collect();
+        // only the first would credit another registry's packages to it. A
+        // target that was not probed adds no host: its registry was not asked.
         hosts.sort();
         hosts.dedup();
         let host = hosts.join(", ");
@@ -685,6 +689,7 @@ fn check_pypi_landing(
     let mut visible: Vec<&str> = Vec::new();
     let mut probed = 0usize;
     let mut waited = 0usize;
+    let mut indexes: Vec<String> = Vec::new();
     for t in targets {
         let coords = format!("pypi: {}", t.filename);
         let index = index_host(&t.shown_repository());
@@ -696,6 +701,7 @@ fn check_pypi_landing(
             }
         };
         probed += 1;
+        indexes.push(index.clone());
         let outcome = probe_with_propagation(&coords, &index, &probes.propagation, log, || {
             (probes.pypi_index)(repository.as_str(), &t.filename)
         });
@@ -720,11 +726,8 @@ fn check_pypi_landing(
         let tail = result_tail(waited, probed, not_confirmed(probed, visible.len()));
         // A run can upload to more than one index (a TestPyPI leg beside
         // pypi.org), so naming only the first index would credit files from
-        // another index to it.
-        let mut indexes: Vec<String> = targets
-            .iter()
-            .map(|t| index_host(&t.shown_repository()))
-            .collect();
+        // another index to it. A file that was not probed adds no index: its
+        // index was not asked.
         indexes.sort();
         indexes.dedup();
         let index = indexes.join(", ");

@@ -149,9 +149,11 @@ pub(super) fn check_docker_landing(
         }
     }
     // The images that verified are reported whatever the others answered, with
-    // each other answer counted in the one trailing clause.
+    // each other answer counted in the one trailing clause. `not confirmed`,
+    // the other lines' word for absent or unaskable, is left out here: the
+    // two are counted apart.
     let notes: Vec<String> = [
-        (absent, "not confirmed"),
+        (absent, "not visible"),
         (unverifiable, "unverifiable"),
         (served_other, "at another digest"),
     ]
