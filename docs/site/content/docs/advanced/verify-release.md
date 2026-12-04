@@ -9,7 +9,9 @@ The `verify_release:` gate runs **last** in the release pipeline — after the
 release is created and every publisher has run — and **reports** post-publish
 defects. Because it runs *after* the irreversible publish, it never blocks or
 undoes anything: a failed check reports the problem and exits non-zero so CI
-flags it, but **the release is already published**.
+flags it, but **the release is already published**. A publish the landing
+checks could not confirm is a warning by default and does not fail the run
+([`not_visible`](#a-landing-that-could-not-be-confirmed)).
 
 It is distinct from per-publisher [`post_publish_poll`](@/docs/publish/_index.md) (which
 waits on Chocolatey/WinGet moderation queues): `verify_release` is a broader,
@@ -199,12 +201,21 @@ A single object, package or image reads in the singular, with no counter:
      • blob: v1/app.tar.gz visible in s3://my-bucket
 ```
 
-Anything that qualifies the count arrives in ONE trailing clause — how many
-needed a propagation wait, and how many could not be reached at all:
+Anything that qualifies the count arrives in ONE trailing clause: how many
+needed a propagation wait, and how many were not confirmed. The line prints
+whenever at least one target was probed, so a run that ends with a warning or
+an issue still says what it confirmed:
 
 ```
+     • npm: 8/9 published packages visible on registry.npmjs.org (2/9 needed a propagation wait, 1 not confirmed)
      • docker: 3/4 pushed images visible on ghcr.io (1/4 needed a propagation wait, 1 unverifiable)
 ```
+
+`not confirmed` counts a target the registry did not show when the window
+closed and one whose registry could not be asked. The docker line counts a
+registry that could not be asked as `unverifiable` and a tag served at a digest
+other than the one pushed as `at another digest`. A single target that was not
+confirmed reads `0/1`.
 
 ### Registry propagation
 
@@ -285,16 +296,19 @@ has held one package of a release about 25 minutes while the others took one to
 four.
 
 By default each such target is a warning. The run prints one line per target,
-counts it on the stage's closing line, and passes:
+counts it on the publisher's result line and on the stage's closing line, and
+passes:
 
 ```
+     • npm: 0/1 published package visible on registry.npmjs.org (1 not confirmed)
      Warning not failing the release (verify_release.not_visible: warn) — npm: myapp@1.0.0 reported published but is not visible on registry.npmjs.org (npm may still be staging it; a re-run converges once `npm view myapp@1.0.0` shows it)
      • post-publish checks passed (1 landing warning)
 ```
 
 The run summary's `verify-release` row reads `passed (1 landing warning)` and
-lists each warning under it, and `summary.json` carries them in
-`verify_release.warnings`. A release with nothing to report still prints
+lists each warning under it, `summary.json` carries them in
+`verify_release.warnings`, and in GitHub Actions the job summary lists the
+outcome and one bullet per warning. A release with nothing to report still prints
 `all post-publish checks passed` and no warning.
 
 Set `not_visible: fail` to fail the run on these findings:
@@ -330,11 +344,20 @@ other than the one pushed names content this release did not build:
 - docker: ghcr.io/owner/myapp:latest was pushed as sha256:9f2c… but ghcr.io serves sha256:04ab…
 ```
 
+A recorded npm registry or PyPI repository URL that reads an environment
+variable this run does not set cannot be asked at all. That is a fault in the
+run's configuration, so it is an issue for a required publisher under either
+value (a warning for an optional one).
+
 A docker registry the probe could not ask is a warning under either value:
 
 ```
-! unverifiable docker landing not gating the release — docker: could not confirm ghcr.io/owner/myapp:1.0.0 on ghcr.io: registry returned 401 Unauthorized
+     Warning unverifiable docker landing not gating the release — docker: could not confirm ghcr.io/owner/myapp:1.0.0 on ghcr.io: registry returned 401 Unauthorized
 ```
+
+When no check ran (every selected publisher was skipped, or the only finding
+is an optional publisher that failed), the gate prints its warnings and
+records no verdict: the run summary has no `verify-release` row.
 
 ## (c) install smoke-test
 
@@ -413,6 +436,10 @@ to be meaningful.
 
 - A detected defect is reported with the specific artifact / package / version,
   and the gate exits **non-zero** so CI fails the job.
+- A landing the checks could not confirm (not visible when the window closed,
+  or a registry that could not be asked) is a **warning** by default: the gate
+  exits zero, counts it on its closing line and lists it in the run summary.
+  `not_visible: fail` makes it a defect for a required publisher.
 - The wording is always explicit: **the release IS published** — the gate never
   implies the publish failed and never attempts to undo it.
 - Each check is **best-effort and independent**: Docker-unavailable skips only

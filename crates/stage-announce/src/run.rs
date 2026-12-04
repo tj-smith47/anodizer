@@ -1283,6 +1283,62 @@ mod summary_tests {
         );
     }
 
+    /// A run whose post-publish checks left a landing unconfirmed says so on
+    /// the job summary: the outcome, then one bullet per warning.
+    #[test]
+    fn emit_summary_lists_the_landing_warnings_in_the_job_summary() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let step_summary = tmp.path().join("step-summary.md");
+        let mut ctx = ctx_with(
+            tmp.path(),
+            opts_with_summary_path(tmp.path().join("summary.json")),
+            None,
+            Some(PublishReport::default()),
+        );
+        ctx.set_env_source(
+            anodizer_core::MapEnvSource::new()
+                .with("GITHUB_STEP_SUMMARY", step_summary.display().to_string()),
+        );
+        let absent = "npm: app@1.0.0 reported published but is not visible on registry.npmjs.org";
+        let unasked = "cargo: could not probe the crates.io index for app@1.0.0: 503";
+        ctx.verify_release = Some(anodizer_core::VerifyReleaseSummary {
+            issues: Vec::new(),
+            warnings: vec![absent.to_string(), unasked.to_string()],
+        });
+        emit_summary(&mut ctx);
+        assert_eq!(
+            fs::read_to_string(&step_summary).unwrap(),
+            format!(
+                "- Post-publish checks passed (2 landing warnings)\n\
+                 - Landing warning: {absent}\n\
+                 - Landing warning: {unasked}\n"
+            )
+        );
+
+        fs::remove_file(&step_summary).unwrap();
+        ctx.verify_release = Some(anodizer_core::VerifyReleaseSummary {
+            issues: vec!["crate 'app': missing asset app.tar.gz".to_string()],
+            warnings: vec![absent.to_string()],
+        });
+        emit_summary(&mut ctx);
+        assert_eq!(
+            fs::read_to_string(&step_summary).unwrap(),
+            format!(
+                "- Post-publish checks failed (1 issue, 1 landing warning)\n\
+                 - Issue: crate 'app': missing asset app.tar.gz\n\
+                 - Landing warning: {absent}\n"
+            )
+        );
+
+        fs::remove_file(&step_summary).unwrap();
+        ctx.verify_release = Some(anodizer_core::VerifyReleaseSummary::default());
+        emit_summary(&mut ctx);
+        assert_eq!(
+            fs::read_to_string(&step_summary).unwrap(),
+            "- Post-publish checks passed\n"
+        );
+    }
+
     #[test]
     fn emit_summary_does_not_panic_when_write_fails() {
         // Path points at a directory — `fs::write` will fail with EISDIR.

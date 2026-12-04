@@ -4,7 +4,9 @@
 //! step appends there renders on the run's summary page. At pipeline end
 //! anodizer appends one bullet per notable publish action the run completed —
 //! a release published, a pull request opened, a package pushed, images
-//! pushed, files uploaded — read off the run report and the stage outputs.
+//! pushed, files uploaded — read off the run report and the stage outputs,
+//! followed by the post-publish checks' outcome with each issue and each
+//! landing warning.
 //! Outside GitHub Actions, and on a dry run or a snapshot, nothing is written.
 
 use crate::context::Context;
@@ -53,7 +55,8 @@ pub fn write(ctx: &Context, log: &StageLogger) {
 }
 
 /// One line per thing the run published: the report's rows that stand for
-/// published work, every pushed image, every custom publisher that ran.
+/// published work, every pushed image, every custom publisher that ran, then
+/// what the post-publish checks concluded.
 pub fn summary_lines(report: Option<&PublishReport>, ctx: &Context) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(report) = report {
@@ -76,7 +79,37 @@ pub fn summary_lines(report: Option<&PublishReport>, ctx: &Context) -> Vec<Strin
             count(run.artifacts, "artifact")
         ));
     }
+    lines.extend(verify_release_lines(ctx));
     lines
+}
+
+/// The post-publish checks' outcome, then one line per issue and one per
+/// landing warning. Empty when the checks recorded no verdict.
+fn verify_release_lines(ctx: &Context) -> Vec<String> {
+    let Some(verdict) = ctx.verify_release.as_ref() else {
+        return Vec::new();
+    };
+    let warnings = crate::text::count_noun(
+        verdict.warnings.len(),
+        "landing warning",
+        "landing warnings",
+    );
+    let issues = crate::text::count_noun(verdict.issues.len(), "issue", "issues");
+    let outcome = match (verdict.issues.is_empty(), verdict.warnings.is_empty()) {
+        (true, true) => "Post-publish checks passed".to_string(),
+        (true, false) => format!("Post-publish checks passed ({warnings})"),
+        (false, true) => format!("Post-publish checks failed ({issues})"),
+        (false, false) => format!("Post-publish checks failed ({issues}, {warnings})"),
+    };
+    std::iter::once(outcome)
+        .chain(verdict.issues.iter().map(|i| format!("Issue: {i}")))
+        .chain(
+            verdict
+                .warnings
+                .iter()
+                .map(|w| format!("Landing warning: {w}")),
+        )
+        .collect()
 }
 
 /// The evidence of a row whose outcome means the work it names is live.

@@ -169,8 +169,10 @@ but never as delivered:
 
 The hold is also recorded in the run's publish evidence, and the
 [verify-release gate](@/docs/advanced/verify-release.md) probes the store's
-public channel map — a held (or otherwise absent) version fails the gate with
-the dashboard URL, so the unresolved state cannot ride a passing pipeline.
+public channel map. A held (or otherwise absent) version is a landing warning
+naming the dashboard URL: the run passes, the warning is counted on the
+gate's closing line and listed in the run summary. Set
+`verify_release.not_visible: fail` to fail the run on it.
 
 ## Full example
 

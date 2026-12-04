@@ -482,7 +482,7 @@ fn test_logger(ctx: &Context) -> StageLogger {
 /// The same context under `verify_release.not_visible: fail`, where a
 /// required publisher's unconfirmed landing is an issue.
 fn failing_on_not_visible(mut ctx: Context) -> Context {
-    ctx.config.verify_release.not_visible = Some(anodizer_core::config::NotVisibleConfig::Fail);
+    ctx.config.verify_release.not_visible = anodizer_core::config::NotVisibleConfig::Fail;
     ctx
 }
 
@@ -561,9 +561,9 @@ fn an_unconfirmed_landing_of_a_succeeded_publisher_is_a_warning_by_default() {
             let finding = &filed.warnings[0];
             assert!(finding.starts_with(&format!("{publisher}: ")), "{case}");
             let why = if publisher == "docker" && visible.is_none() {
-                "unverifiable docker landing not gating the release"
+                "unverifiable docker landing not gating the release".to_string()
             } else {
-                NOT_VISIBLE_WARNS
+                not_visible_warns()
             };
             assert_eq!(
                 filed.warn_lines,
@@ -649,7 +649,7 @@ fn the_landing_warning_quoted_in_the_verify_release_docs_is_what_the_check_print
         .collect();
     // The first is the asset warning, held by
     // `the_findings_quoted_in_the_verify_release_docs_are_what_the_gate_produces`.
-    assert_eq!(quoted.len(), 2, "the warnings the page quotes");
+    assert_eq!(quoted.len(), 3, "the warnings the page quotes");
 
     let (ctx, capture) = ctx_capturing(PublishReport {
         results: vec![result_with(
@@ -672,14 +672,45 @@ fn the_landing_warning_quoted_in_the_verify_release_docs_is_what_the_check_print
         &mut Vec::new(),
         &mut warnings,
     );
-    assert_eq!(quoted[1..], capture.warn_messages());
+    let npm_warning = capture.warn_messages();
+    assert_eq!(npm_warning.len(), 1, "{npm_warning:?}");
 
-    let closing: Vec<&str> = page
-        .lines()
-        .filter_map(|line| line.trim_start().strip_prefix("• "))
-        .filter(|line| line.starts_with("post-publish checks passed"))
+    let status_lines = |opening: &str| -> Vec<&str> {
+        page.lines()
+            .filter_map(|line| line.trim_start().strip_prefix("• "))
+            .filter(|line| line.starts_with(opening))
+            .collect()
+    };
+    assert_eq!(
+        status_lines("post-publish checks passed"),
+        vec![crate::passed_line(warnings.len())]
+    );
+    // The result line of the same run, printed above its warning.
+    let result: Vec<String> = statuses(&capture)
+        .into_iter()
+        .filter(|m| m.starts_with("npm: "))
         .collect();
-    assert_eq!(closing, vec![crate::passed_line(warnings.len())]);
+    assert_eq!(status_lines("npm: 0/1 "), result);
+
+    // The page's docker warning: a registry that refuses the probe's
+    // credential for the page's image.
+    let (ctx, capture) = ctx_with_pushed_images(&[("ghcr.io/owner/myapp:1.0.0", None, true)]);
+    let probes = LandingProbes {
+        docker_manifest: &|_| anyhow::bail!("registry returned 401 Unauthorized"),
+        ..panicking_probes()
+    };
+    run_landing_checks(
+        &ctx,
+        &test_logger(&ctx),
+        &probes,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
+    let produced: Vec<String> = npm_warning
+        .into_iter()
+        .chain(capture.warn_messages())
+        .collect();
+    assert_eq!(quoted[1..], produced);
 }
 
 #[test]
@@ -1558,7 +1589,10 @@ fn the_ladder_stops_at_the_sweep_deadline() {
     });
     let spent = started.elapsed();
     assert!(matches!(outcome.landed, Landed::No));
-    assert!(outcome.waited, "more than one ask happened");
+    assert!(
+        !outcome.waited,
+        "a target that never became visible did not arrive late"
+    );
     // 25ms of window at a flat 10ms backoff: two sleeps fit, the third
     // would fall past the deadline, so the ladder stops with the
     // remaining window shorter than one base delay. A loaded runner can
@@ -1582,8 +1616,8 @@ fn the_ladder_stops_at_the_sweep_deadline() {
 fn a_non_retriable_probe_failure_breaks_without_re_asking() {
     /// Drive every probe of one run with a 403 and assert the ladder
     /// asked exactly once. `finding` reads the recorded finding back out
-    /// of the run: a required publisher under `not_visible: fail` records an issue, docker's
-    /// unverifiable landing a warning.
+    /// of the run: a required publisher under `not_visible: fail` records
+    /// an issue, docker's unverifiable landing a warning.
     fn assert_one_ask(publisher: &str, ctx: &Context, finding: impl Fn(&[String]) -> Vec<String>) {
         let log = test_logger(ctx);
         let asks = Cell::new(0usize);
@@ -1817,6 +1851,283 @@ fn the_blob_result_line_is_singular_for_one_object_and_names_every_bucket() {
         "{:?}",
         statuses(&capture)
     );
+}
+
+/// The result line of a run over `targets` published targets of `publisher`
+/// where only the first is visible (none when there is one target), under
+/// `not_visible: fail` when `fail` is set.
+fn result_line(publisher: &str, targets: usize, fail: bool) -> String {
+    let asks = Cell::new(0usize);
+    let answer = || -> anyhow::Result<bool> {
+        asks.set(asks.get() + 1);
+        Ok(targets > 1 && asks.get() == 1)
+    };
+    let (ctx, capture) = if publisher == "docker" {
+        ctx_with_pushed_images(
+            &[
+                ("ghcr.io/owner/app:1.0.0", None, true),
+                ("ghcr.io/owner/app:latest", None, true),
+            ][..targets],
+        )
+    } else {
+        let extra = match publisher {
+            "cargo" => cargo_extra(&[("app", "1.0.0"), ("lib", "1.0.0")][..targets]),
+            "npm" => npm_extra(&[("app", "1.0.0"), ("app-linux-x64", "1.0.0")][..targets]),
+            "pypi" => pypi_extra(&["app-1.0.0-py3-none-any.whl", "app-1.0.0.tar.gz"][..targets]),
+            "blob" => blob_extra(&["v1/app.tar.gz", "v1/app.zip"][..targets]),
+            "snapcraft" => snapcraft_extra(
+                &[
+                    ("app", "1.0.0", Some("stable"), false),
+                    ("tool", "1.0.0", Some("stable"), false),
+                ][..targets],
+            ),
+            other => panic!("no landing probe for {other}"),
+        };
+        ctx_capturing(PublishReport {
+            results: vec![result_with(publisher, PublisherOutcome::Succeeded, extra)],
+            ..Default::default()
+        })
+    };
+    let ctx = if fail {
+        failing_on_not_visible(ctx)
+    } else {
+        ctx
+    };
+    let probes = LandingProbes {
+        propagation: PropagationRetry::IMMEDIATE,
+        cargo_index: &|_, _| answer(),
+        npm_registry: &|_, _, _| answer(),
+        pypi_index: &|_, _| answer(),
+        blob_head: &|_| answer(),
+        snap_channel_map: &|_, _, _| answer(),
+        docker_manifest: &|_| answer().map(|seen| seen.then(|| "sha256:aa".to_string())),
+    };
+    run_landing_checks(
+        &ctx,
+        &test_logger(&ctx),
+        &probes,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
+    let prefix = format!("{publisher}: ");
+    let lines: Vec<String> = statuses(&capture)
+        .into_iter()
+        .filter(|m| m.starts_with(&prefix))
+        .collect();
+    assert_eq!(lines.len(), 1, "one result line for {publisher}: {lines:?}");
+    lines.into_iter().next().unwrap()
+}
+
+/// Assert `publisher`'s result line with one of two targets absent and with
+/// its only target absent, under both `not_visible` values.
+fn assert_result_lines_count_the_unconfirmed(publisher: &str, one_of_two: &str, none_of_one: &str) {
+    for fail in [false, true] {
+        assert_eq!(result_line(publisher, 2, fail), one_of_two, "fail: {fail}");
+        assert_eq!(result_line(publisher, 1, fail), none_of_one, "fail: {fail}");
+    }
+}
+
+#[test]
+fn the_cargo_result_line_counts_what_it_confirmed_beside_what_it_did_not() {
+    assert_result_lines_count_the_unconfirmed(
+        "cargo",
+        "cargo: 1/2 published crates visible on crates.io index (1 not confirmed)",
+        "cargo: 0/1 published crate visible on crates.io index (1 not confirmed)",
+    );
+}
+
+#[test]
+fn the_npm_result_line_counts_what_it_confirmed_beside_what_it_did_not() {
+    assert_result_lines_count_the_unconfirmed(
+        "npm",
+        "npm: 1/2 published packages visible on registry.npmjs.org (1 not confirmed)",
+        "npm: 0/1 published package visible on registry.npmjs.org (1 not confirmed)",
+    );
+}
+
+#[test]
+fn the_pypi_result_line_counts_what_it_confirmed_beside_what_it_did_not() {
+    assert_result_lines_count_the_unconfirmed(
+        "pypi",
+        "pypi: 1/2 uploaded files listed on pypi.org (1 not confirmed)",
+        "pypi: 0/1 uploaded file listed on pypi.org (1 not confirmed)",
+    );
+}
+
+#[test]
+fn the_blob_result_line_counts_what_it_confirmed_beside_what_it_did_not() {
+    assert_result_lines_count_the_unconfirmed(
+        "blob",
+        "blob: 1/2 uploaded objects visible in s3://bkt (1 not confirmed)",
+        "blob: 0/1 uploaded object visible in s3://bkt (1 not confirmed)",
+    );
+}
+
+#[test]
+fn the_snapcraft_result_line_counts_what_it_confirmed_beside_what_it_did_not() {
+    assert_result_lines_count_the_unconfirmed(
+        "snapcraft",
+        "snapcraft: 1/2 uploaded snaps live in the Snap Store channel map (1 not confirmed)",
+        "snapcraft: 0/1 uploaded snap live in the Snap Store channel map (1 not confirmed)",
+    );
+}
+
+#[test]
+fn the_docker_result_line_counts_what_it_confirmed_beside_what_it_did_not() {
+    assert_result_lines_count_the_unconfirmed(
+        "docker",
+        "docker: 1/2 pushed images visible on ghcr.io (1 not confirmed)",
+        "docker: 0/1 pushed image visible on ghcr.io (1 not confirmed)",
+    );
+}
+
+/// A target that became visible after a wait and one that never answered
+/// share one trailing clause, and only the first counts as having waited.
+#[test]
+fn a_waited_run_with_an_unconfirmed_target_prints_one_trailing_clause() {
+    let (ctx, capture) = ctx_capturing(PublishReport {
+        results: vec![result_with(
+            "npm",
+            PublisherOutcome::Succeeded,
+            npm_extra(&[("app", "1.0.0"), ("app-linux-x64", "1.0.0")]),
+        )],
+        ..Default::default()
+    });
+    let asks = Cell::new(0usize);
+    let npm = |_: &str, package: &str, _: &str| {
+        asks.set(asks.get() + 1);
+        Ok(package == "app" && asks.get() > 1)
+    };
+    let probes = LandingProbes {
+        propagation: FLAKY,
+        npm_registry: &npm,
+        ..panicking_probes()
+    };
+    run_landing_checks(
+        &ctx,
+        &test_logger(&ctx),
+        &probes,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
+    assert!(
+        statuses(&capture).iter().any(|m| m
+            == "npm: 1/2 published packages visible on registry.npmjs.org \
+                (1/2 needed a propagation wait, 1 not confirmed)"),
+        "{:?}",
+        statuses(&capture)
+    );
+}
+
+/// A docker tag served at another digest is counted on the result line
+/// beside the images that verified.
+#[test]
+fn the_docker_result_line_counts_a_tag_served_at_another_digest() {
+    let (ctx, capture) = ctx_with_pushed_images(&[
+        ("ghcr.io/owner/app:1.0.0", Some("sha256:aa"), true),
+        ("ghcr.io/owner/app:latest", Some("sha256:aa"), true),
+    ]);
+    let manifest = |reference: &str| {
+        Ok(Some(
+            if reference.ends_with(":latest") {
+                "sha256:bb"
+            } else {
+                "sha256:aa"
+            }
+            .to_string(),
+        ))
+    };
+    let probes = LandingProbes {
+        docker_manifest: &manifest,
+        ..panicking_probes()
+    };
+    let mut issues = Vec::new();
+    run_landing_checks(
+        &ctx,
+        &test_logger(&ctx),
+        &probes,
+        &mut issues,
+        &mut Vec::new(),
+    );
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(
+        statuses(&capture)
+            .iter()
+            .any(|m| m == "docker: 1/2 pushed images visible on ghcr.io (1 at another digest)"),
+        "{:?}",
+        statuses(&capture)
+    );
+}
+
+/// A recorded npm registry or PyPI repository whose template does not render
+/// in this run is a config fault: the target is not probed, a required
+/// publisher's is an issue under either `not_visible` value, and an optional
+/// publisher's is a warning.
+#[test]
+fn a_recorded_url_that_does_not_render_is_an_issue_under_either_setting() {
+    const UNSET: &str = "ANODIZER_TEST_LANDING_HOST_NEVER_SET";
+    let template = format!("https://{{{{ Env.{UNSET} }}}}/");
+    let extras = || {
+        let mut npm = npm_extra(&[("app", "1.0.0")]);
+        if let PublishEvidenceExtra::Npm(extra) = &mut npm {
+            extra.npm_targets[0].registry = template.clone();
+            extra.npm_targets[0].registry_carries_secret = true;
+        }
+        let mut pypi = pypi_extra(&["app-1.0.0.tar.gz"]);
+        if let PublishEvidenceExtra::Pypi(extra) = &mut pypi {
+            extra.pypi_files[0].repository = template.clone();
+            extra.pypi_files[0].repository_carries_secret = true;
+        }
+        [
+            ("npm", npm, "npm: cannot probe app@1.0.0: "),
+            ("pypi", pypi, "pypi: cannot probe app-1.0.0.tar.gz: "),
+        ]
+    };
+    for fail in [false, true] {
+        for required in [true, false] {
+            for (publisher, extra, opening) in extras() {
+                let mut result = result_with(publisher, PublisherOutcome::Succeeded, extra);
+                result.required = required;
+                let (ctx, capture) = ctx_capturing(PublishReport {
+                    results: vec![result],
+                    ..Default::default()
+                });
+                let ctx = if fail {
+                    failing_on_not_visible(ctx)
+                } else {
+                    ctx
+                };
+                let mut issues = Vec::new();
+                let mut warnings = Vec::new();
+                let probed = run_landing_checks(
+                    &ctx,
+                    &test_logger(&ctx),
+                    &panicking_probes(),
+                    &mut issues,
+                    &mut warnings,
+                );
+                let case = format!("{publisher}, fail: {fail}, required: {required}");
+                assert_eq!(probed, 0, "{case}: a target with no URL is not probed");
+                let (filed, other) = if required {
+                    (&issues, &warnings)
+                } else {
+                    (&warnings, &issues)
+                };
+                assert!(other.is_empty(), "{case}: {other:?}");
+                assert_eq!(filed.len(), 1, "{case}: {filed:?}");
+                assert!(
+                    filed[0].starts_with(opening) && filed[0].contains(UNSET),
+                    "{case}: {filed:?}"
+                );
+                assert!(
+                    !statuses(&capture)
+                        .iter()
+                        .any(|m| m.starts_with(&format!("{publisher}: "))),
+                    "{case}: no result line for a publisher with nothing probed"
+                );
+            }
+        }
+    }
 }
 
 /// Every landing result line follows one grammar. Asked of the check

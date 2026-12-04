@@ -93,8 +93,7 @@ pub struct VerifyReleaseConfig {
     ///   enabled: true
     ///   not_visible: fail   # default: warn
     /// ```
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub not_visible: Option<NotVisibleConfig>,
+    pub not_visible: NotVisibleConfig,
     /// Per-package install smoke-test images. When unset, smoke-testing is
     /// off. When present, each package type that produced an artifact is
     /// installed in its (configured or default) container and `<bin>
@@ -114,7 +113,7 @@ impl Default for VerifyReleaseConfig {
             enabled: false,
             assert_assets: true,
             assert_landing: true,
-            not_visible: None,
+            not_visible: NotVisibleConfig::Warn,
             install_smoke: None,
             glibc_ceiling: None,
         }
@@ -143,7 +142,7 @@ impl VerifyReleaseConfig {
     /// Whether a published target the landing checks could not confirm fails
     /// the run: only under `not_visible: fail`.
     pub fn not_visible_fails(&self) -> bool {
-        self.not_visible == Some(NotVisibleConfig::Fail)
+        self.not_visible == NotVisibleConfig::Fail
     }
 }
 
@@ -250,7 +249,7 @@ mod tests {
     #[test]
     fn not_visible_defaults_to_warn_and_fail_is_opt_in() {
         let c: VerifyReleaseConfig = serde_yaml_ng::from_str("enabled: true\n").unwrap();
-        assert_eq!(c.not_visible, None);
+        assert_eq!(c.not_visible, NotVisibleConfig::Warn);
         assert!(!c.not_visible_fails(), "the default lets the release pass");
         let c: VerifyReleaseConfig =
             serde_yaml_ng::from_str("enabled: true\nnot_visible: warn\n").unwrap();

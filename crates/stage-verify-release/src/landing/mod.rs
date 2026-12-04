@@ -61,6 +61,15 @@
 //! release workflow a failed verify-release skips the downstream OIDC leg, so
 //! a fatal optional landing finding would block crates.io / npm / PyPI.
 //!
+//! A recorded npm registry or PyPI repository whose template does not render
+//! in this run is a config fault: the target is never asked, and the fault is
+//! routed like a failed publish, whatever `not_visible` says.
+//!
+//! Every check prints one result line when it probed at least one target,
+//! counting what it confirmed and what it did not
+//! (`npm: 8/9 published packages visible on registry.npmjs.org (1 not
+//! confirmed)`), so a run that passes with a warning still says what it confirmed.
+//!
 //! This `required`-routing governs PUBLISHER landing findings only. The
 //! artifact-quality / integrity gates the operator opts into elsewhere in
 //! verify-release (asset-existence, install-smoke, glibc-ceiling, signature
@@ -277,19 +286,22 @@ fn probe_with_propagation(
             }
         },
     );
+    let landed = match outcome {
+        Ok(()) => Landed::Yes,
+        Err(ProbeMiss::Absent) => Landed::No,
+        Err(ProbeMiss::Failed(e)) => Landed::Unknown(e),
+    };
     ProbeOutcome {
-        landed: match outcome {
-            Ok(()) => Landed::Yes,
-            Err(ProbeMiss::Absent) => Landed::No,
-            Err(ProbeMiss::Failed(e)) => Landed::Unknown(e),
-        },
-        waited: asks > 1,
+        // A target that never answered did not arrive late, so only one that
+        // became visible counts as having waited.
+        waited: asks > 1 && matches!(landed, Landed::Yes),
+        landed,
     }
 }
 
 /// The one trailing clause a per-publisher result line carries: how many of
 /// its targets arrived late, plus whatever else that publisher has to add
-/// (`" (2/9 needed a propagation wait, 1 unverifiable)"`). Empty when there is
+/// (`" (2/9 needed a propagation wait, 1 not confirmed)"`). Empty when there is
 /// nothing to add, so a clean sweep says nothing extra. One clause rather than
 /// one per note — two parentheticals in a row read as two separate results.
 fn result_tail(waited: usize, probed: usize, extra: Option<String>) -> String {
@@ -303,6 +315,14 @@ fn result_tail(waited: usize, probed: usize, extra: Option<String>) -> String {
     } else {
         format!(" ({})", notes.join(", "))
     }
+}
+
+/// The note a result line carries when some of the targets it probed were not
+/// confirmed (`"1 not confirmed"`), whether the registry answered that the
+/// target is absent or could not be asked. `None` when every probed target is
+/// visible.
+fn not_confirmed(probed: usize, visible: usize) -> Option<String> {
+    (visible < probed).then(|| format!("{} not confirmed", probed - visible))
 }
 
 /// The landing probes, injected so tests can drive the orchestration without
@@ -342,8 +362,12 @@ pub struct LandingProbes<'a> {
 
 /// What a warning line says before the finding when a required publisher's
 /// landing could not be confirmed and `verify_release.not_visible` is `warn`.
-pub(crate) const NOT_VISIBLE_WARNS: &str =
-    "not failing the release (verify_release.not_visible: warn)";
+pub(crate) fn not_visible_warns() -> String {
+    format!(
+        "not failing the release (verify_release.not_visible: {})",
+        anodizer_core::config::NotVisibleConfig::Warn
+    )
+}
 
 /// What a warning line says before an optional publisher's landing finding.
 const OPTIONAL_WARNS: &str = "optional publisher not gating the release (required: false)";
@@ -379,12 +403,13 @@ pub(crate) fn run_landing_checks(
     };
     for result in &report.results {
         let mut findings: Vec<String> = Vec::new();
+        let mut faults: Vec<String> = Vec::new();
         let failed = matches!(result.outcome, PublisherOutcome::Failed(_));
         let probed = if let PublisherOutcome::Succeeded = result.outcome {
             match result.name.as_str() {
                 "cargo" => check_cargo_landing(result, log, probes, &mut findings),
-                "npm" => check_npm_landing(ctx, result, log, probes, &mut findings),
-                "pypi" => check_pypi_landing(ctx, result, log, probes, &mut findings),
+                "npm" => check_npm_landing(ctx, result, log, probes, &mut findings, &mut faults),
+                "pypi" => check_pypi_landing(ctx, result, log, probes, &mut findings, &mut faults),
                 "blob" => check_blob_landing(result, log, probes, &mut findings),
                 "snapcraft" => check_snapcraft_landing(result, log, probes, &mut findings),
                 _ => false,
@@ -422,7 +447,16 @@ pub(crate) fn run_landing_checks(
             } else if failed || not_visible_fails {
                 issues.push(finding);
             } else {
-                warn_landing(log, warnings, NOT_VISIBLE_WARNS, finding);
+                warn_landing(log, warnings, &not_visible_warns(), finding);
+            }
+        }
+        // A recorded target that cannot be turned into a request was never
+        // asked, so nothing suggests it arrived: `not_visible` does not apply.
+        for fault in faults {
+            if result.required {
+                issues.push(fault);
+            } else {
+                warn_landing(log, warnings, OPTIONAL_WARNS, fault);
             }
         }
         if probed {
@@ -506,16 +540,17 @@ fn check_cargo_landing(
             )),
         }
     }
-    if probed > 0 && visible.len() == probed {
-        let tail = result_tail(waited, probed, None);
-        if probed == 1 {
+    if probed > 0 {
+        let tail = result_tail(waited, probed, not_confirmed(probed, visible.len()));
+        if probed == 1 && visible.len() == 1 {
             log.status(&format!(
                 "cargo: {} visible on crates.io index{tail}",
                 visible[0]
             ));
         } else {
             log.status(&format!(
-                "cargo: {probed}/{} visible on crates.io index{tail}",
+                "cargo: {}/{} visible on crates.io index{tail}",
+                visible.len(),
                 anodizer_core::text::count_noun(probed, "published crate", "published crates")
             ));
         }
@@ -534,12 +569,17 @@ fn registry_host(registry: &str) -> &str {
 
 /// Probe every package version the npm publisher recorded.
 /// Returns whether at least one target was probed.
+///
+/// A target whose recorded registry template does not render goes to `faults`
+/// and is not probed: the config is at fault, so it is reported whatever
+/// `verify_release.not_visible` says.
 fn check_npm_landing(
     ctx: &Context,
     result: &PublisherResult,
     log: &StageLogger,
     probes: &LandingProbes<'_>,
     findings: &mut Vec<String>,
+    faults: &mut Vec<String>,
 ) -> bool {
     let targets = npm_targets(result);
     if targets.is_empty() {
@@ -547,6 +587,7 @@ fn check_npm_landing(
         return false;
     }
     let mut visible: Vec<String> = Vec::new();
+    let mut probed = 0usize;
     let mut waited = 0usize;
     for t in targets {
         let coords = format!("npm: {}@{}", t.package, t.version);
@@ -555,13 +596,14 @@ fn check_npm_landing(
         let registry = match t.registry_url(ctx.template_vars()) {
             Ok(registry) => registry,
             Err(e) => {
-                findings.push(format!(
-                    "npm: could not confirm {}@{} on {host}: {e:#}",
+                faults.push(format!(
+                    "npm: cannot probe {}@{}: {e:#}",
                     t.package, t.version
                 ));
                 continue;
             }
         };
+        probed += 1;
         let outcome = probe_with_propagation(&coords, host, &probes.propagation, log, || {
             (probes.npm_registry)(registry.as_str(), &t.package, &t.version)
         });
@@ -585,8 +627,8 @@ fn check_npm_landing(
             )),
         }
     }
-    if visible.len() == targets.len() {
-        let tail = result_tail(waited, targets.len(), None);
+    if probed > 0 {
+        let tail = result_tail(waited, probed, not_confirmed(probed, visible.len()));
         // One npm family can span a public and a private registry, so naming
         // only the first would credit another registry's packages to it.
         let mut hosts: Vec<String> = targets
@@ -596,21 +638,17 @@ fn check_npm_landing(
         hosts.sort();
         hosts.dedup();
         let host = hosts.join(", ");
-        if targets.len() == 1 {
+        if probed == 1 && visible.len() == 1 {
             log.status(&format!("npm: {} visible on {host}{tail}", visible[0]));
         } else {
             log.status(&format!(
                 "npm: {}/{} visible on {host}{tail}",
-                targets.len(),
-                anodizer_core::text::count_noun(
-                    targets.len(),
-                    "published package",
-                    "published packages"
-                )
+                visible.len(),
+                anodizer_core::text::count_noun(probed, "published package", "published packages")
             ));
         }
     }
-    true
+    probed > 0
 }
 
 /// Decode the pypi publisher's recorded uploaded files.
@@ -628,19 +666,24 @@ fn pypi_targets(result: &PublisherResult) -> &[PypiFileSnapshot] {
 /// and the index accepts them one at a time, so a partial upload leaves the
 /// version present and one platform's wheel missing — which a version-level
 /// question would report as complete.
+///
+/// A file whose recorded repository template does not render goes to `faults`
+/// and is not probed, as an npm target's does.
 fn check_pypi_landing(
     ctx: &Context,
     result: &PublisherResult,
     log: &StageLogger,
     probes: &LandingProbes<'_>,
     findings: &mut Vec<String>,
+    faults: &mut Vec<String>,
 ) -> bool {
     let targets = pypi_targets(result);
     if targets.is_empty() {
         log.verbose("pypi succeeded but recorded no uploaded files — nothing to probe");
         return false;
     }
-    let mut visible = 0usize;
+    let mut visible: Vec<&str> = Vec::new();
+    let mut probed = 0usize;
     let mut waited = 0usize;
     for t in targets {
         let coords = format!("pypi: {}", t.filename);
@@ -648,19 +691,17 @@ fn check_pypi_landing(
         let repository = match t.repository_url(ctx.template_vars()) {
             Ok(repository) => repository,
             Err(e) => {
-                findings.push(format!(
-                    "pypi: could not confirm {} on {index}: {e:#}",
-                    t.filename
-                ));
+                faults.push(format!("pypi: cannot probe {}: {e:#}", t.filename));
                 continue;
             }
         };
+        probed += 1;
         let outcome = probe_with_propagation(&coords, &index, &probes.propagation, log, || {
             (probes.pypi_index)(repository.as_str(), &t.filename)
         });
         waited += usize::from(outcome.waited);
         match outcome.landed {
-            Landed::Yes => visible += 1,
+            Landed::Yes => visible.push(&t.filename),
             Landed::No => findings.push(format!(
                 "pypi: {} reported uploaded but is not listed on {index}",
                 t.filename
@@ -675,8 +716,8 @@ fn check_pypi_landing(
             )),
         }
     }
-    if visible == targets.len() {
-        let tail = result_tail(waited, targets.len(), None);
+    if probed > 0 {
+        let tail = result_tail(waited, probed, not_confirmed(probed, visible.len()));
         // A run can upload to more than one index (a TestPyPI leg beside
         // pypi.org), so naming only the first index would credit files from
         // another index to it.
@@ -687,19 +728,17 @@ fn check_pypi_landing(
         indexes.sort();
         indexes.dedup();
         let index = indexes.join(", ");
-        if targets.len() == 1 {
-            log.status(&format!(
-                "pypi: {} listed on {index}{tail}",
-                targets[0].filename
-            ));
+        if probed == 1 && visible.len() == 1 {
+            log.status(&format!("pypi: {} listed on {index}{tail}", visible[0]));
         } else {
             log.status(&format!(
-                "pypi: {visible}/{} listed on {index}{tail}",
-                anodizer_core::text::count_noun(targets.len(), "uploaded file", "uploaded files")
+                "pypi: {}/{} listed on {index}{tail}",
+                visible.len(),
+                anodizer_core::text::count_noun(probed, "uploaded file", "uploaded files")
             ));
         }
     }
-    true
+    probed > 0
 }
 
 /// Name the index a pypi upload endpoint belongs to, read from the form a
@@ -750,34 +789,28 @@ fn check_blob_landing(
             Landed::Unknown(e) => findings.push(format!("blob: could not verify {url}: {e:#}")),
         }
     }
-    if present == targets.len() {
-        let tail = result_tail(waited, targets.len(), None);
-        // A run can upload to more than one bucket, so naming only the first
-        // would credit another bucket's objects to it. The bucket is the host
-        // half of the line, so the subject half names the key alone rather
-        // than repeating it.
-        let mut buckets: Vec<String> = targets
-            .iter()
-            .map(|t| format!("{}://{}", t.provider, t.bucket))
-            .collect();
-        buckets.sort();
-        buckets.dedup();
-        let buckets = buckets.join(", ");
-        if targets.len() == 1 {
-            log.status(&format!(
-                "blob: {} visible in {buckets}{tail}",
-                targets[0].key
-            ));
-        } else {
-            log.status(&format!(
-                "blob: {present}/{} visible in {buckets}{tail}",
-                anodizer_core::text::count_noun(
-                    targets.len(),
-                    "uploaded object",
-                    "uploaded objects"
-                )
-            ));
-        }
+    let tail = result_tail(waited, targets.len(), not_confirmed(targets.len(), present));
+    // A run can upload to more than one bucket, so naming only the first
+    // would credit another bucket's objects to it. The bucket is the host
+    // half of the line, so the subject half names the key alone rather
+    // than repeating it.
+    let mut buckets: Vec<String> = targets
+        .iter()
+        .map(|t| format!("{}://{}", t.provider, t.bucket))
+        .collect();
+    buckets.sort();
+    buckets.dedup();
+    let buckets = buckets.join(", ");
+    if targets.len() == 1 && present == 1 {
+        log.status(&format!(
+            "blob: {} visible in {buckets}{tail}",
+            targets[0].key
+        ));
+    } else {
+        log.status(&format!(
+            "blob: {present}/{} visible in {buckets}{tail}",
+            anodizer_core::text::count_noun(targets.len(), "uploaded object", "uploaded objects")
+        ));
     }
     true
 }
@@ -867,17 +900,18 @@ fn check_snapcraft_landing(
             )),
         }
     }
-    if probed > 0 && visible.len() == probed {
-        let tail = result_tail(waited, probed, None);
-        if probed == 1 {
+    if probed > 0 {
+        let tail = result_tail(waited, probed, not_confirmed(probed, visible.len()));
+        if probed == 1 && visible.len() == 1 {
             log.status(&format!(
                 "snapcraft: {} live in the Snap Store channel map{tail}",
                 visible[0]
             ));
         } else {
             log.status(&format!(
-                "snapcraft: {probed}/{} live in the Snap Store \
+                "snapcraft: {}/{} live in the Snap Store \
                  channel map{tail}",
+                visible.len(),
                 anodizer_core::text::count_noun(probed, "uploaded snap", "uploaded snaps")
             ));
         }

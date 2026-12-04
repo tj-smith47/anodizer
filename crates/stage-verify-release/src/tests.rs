@@ -775,7 +775,7 @@ fn asset_ctx(addr: SocketAddr, crates: Vec<CrateConfig>) -> Context {
         assert_assets: true,
         glibc_ceiling: None,
         install_smoke: None,
-        not_visible: None,
+        not_visible: Default::default(),
     };
     ctx
 }
@@ -1268,7 +1268,7 @@ fn libc_ctx(ceiling: &str) -> Context {
         assert_assets: false,
         glibc_ceiling: Some(ceiling.to_string()),
         install_smoke: None,
-        not_visible: None,
+        not_visible: Default::default(),
     };
     ctx
 }
@@ -1456,7 +1456,7 @@ fn libc_check_off_does_not_inspect_debs() {
         assert_assets: false,
         glibc_ceiling: None,
         install_smoke: None,
-        not_visible: None,
+        not_visible: Default::default(),
     };
     register_package(&mut ctx, tmp.path(), "app_amd64.deb", &deb);
 
@@ -2120,7 +2120,7 @@ fn live_v080_real_release_fails_missing_signature_assets() {
         assert_assets: true,
         glibc_ceiling: None,
         install_smoke: None,
-        not_visible: None,
+        not_visible: Default::default(),
     };
     ctx.config.signs = vec![checksum_gpg_sign()];
     ctx.config.sboms = real_sboms_config();
@@ -2957,7 +2957,7 @@ fn npm_landing_missing_version_bails_naming_the_package_under_not_visible_fail()
     let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
     let (addr, _log) = spawn_scripted_responder(Vec::new());
     let mut ctx = landing_ctx();
-    ctx.config.verify_release.not_visible = Some(anodizer_core::config::NotVisibleConfig::Fail);
+    ctx.config.verify_release.not_visible = anodizer_core::config::NotVisibleConfig::Fail;
     ctx.set_publish_report(npm_report(&format!("http://{addr}")));
     let err = VerifyReleaseStage
         .run(&mut ctx)
@@ -3014,6 +3014,44 @@ fn npm_landing_missing_version_passes_with_a_counted_warning_by_default() {
     let verdict = ctx.verify_release.as_ref().expect("the gate ran");
     assert!(verdict.issues.is_empty());
     assert_eq!(verdict.warnings, vec![finding]);
+}
+
+/// A run whose only landing finding is an optional publisher that failed
+/// probed nothing: the warning is printed and no verdict is recorded.
+#[test]
+fn an_optional_publisher_that_failed_with_nothing_probed_records_no_verdict() {
+    let mut ctx = landing_ctx();
+    let capture = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    ctx.options.publisher_allowlist = vec!["npm".to_string()];
+    let mut report = npm_report("http://127.0.0.1:9");
+    report.results[0].required = false;
+    report.results[0].outcome =
+        anodizer_core::publish_report::PublisherOutcome::Failed("E403 forbidden".to_string());
+    ctx.set_publish_report(report);
+    VerifyReleaseStage
+        .run(&mut ctx)
+        .expect("an optional publisher's failure does not fail the release");
+
+    assert!(
+        capture.warn_messages().iter().any(|m| m
+            == "optional publisher not gating the release (required: false) — npm: publish \
+                attempt failed this run — E403 forbidden"),
+        "{:?}",
+        capture.warn_messages()
+    );
+    assert!(
+        ctx.verify_release.is_none(),
+        "no check ran, so no verdict may be recorded"
+    );
+    assert!(
+        !capture
+            .all_messages()
+            .iter()
+            .any(|(_, m)| m.contains("post-publish checks passed")),
+        "a run that checked nothing prints no passing line: {:?}",
+        capture.all_messages()
+    );
 }
 
 #[test]
@@ -4480,9 +4518,9 @@ fn the_findings_quoted_in_the_verify_release_docs_are_what_the_gate_produces() {
     let bail = format!("{err:#}");
     let first_line = bail.lines().next().expect("the bail has a first line");
 
-    // The page's second Warning line is the landing warning, held by
+    // The page's other Warning lines are the landing warnings, held by
     // `the_landing_warning_quoted_in_the_verify_release_docs_is_what_the_check_prints`.
-    assert_eq!(warnings.len(), 2, "the warnings the page quotes");
+    assert_eq!(warnings.len(), 3, "the warnings the page quotes");
     assert_eq!(
         warnings[..1],
         capture.warn_messages(),

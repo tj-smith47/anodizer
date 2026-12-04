@@ -5,7 +5,7 @@ use anodizer_core::context::Context;
 use anodizer_core::log::StageLogger;
 
 use super::{
-    Landed, LandingProbes, NOT_VISIBLE_WARNS, probe_with_propagation, result_tail, warn_landing,
+    Landed, LandingProbes, not_visible_warns, probe_with_propagation, result_tail, warn_landing,
 };
 
 /// How many asks a digest mismatch gets before the ladder ends. One re-ask
@@ -50,6 +50,8 @@ pub(super) fn check_docker_landing(
         return false;
     }
     let mut visible: Vec<String> = Vec::new();
+    let mut absent = 0usize;
+    let mut served_other = 0usize;
     let mut unverifiable = 0usize;
     let mut waited = 0usize;
     for image in &pushed {
@@ -106,13 +108,17 @@ pub(super) fn check_docker_landing(
             Landed::Yes => visible.push(image.reference.clone()),
             // The tag this release named now resolves to an image the release
             // did not build — definitive whichever way the ladder ended.
-            _ if mismatched => issues.push(format!(
-                "docker: {} was pushed as {} but {registry} serves {}",
-                image.reference,
-                want.unwrap_or_default(),
-                got.as_deref().unwrap_or_default()
-            )),
+            _ if mismatched => {
+                served_other += 1;
+                issues.push(format!(
+                    "docker: {} was pushed as {} but {registry} serves {}",
+                    image.reference,
+                    want.unwrap_or_default(),
+                    got.as_deref().unwrap_or_default()
+                ));
+            }
             Landed::No => {
+                absent += 1;
                 let finding = format!(
                     "docker: {} reported pushed but is not visible on {registry}",
                     image.reference
@@ -120,7 +126,7 @@ pub(super) fn check_docker_landing(
                 if ctx.config.verify_release.not_visible_fails() {
                     issues.push(finding);
                 } else {
-                    warn_landing(log, warnings, NOT_VISIBLE_WARNS, finding);
+                    warn_landing(log, warnings, &not_visible_warns(), finding);
                 }
             }
             // A registry that could not be consulted is not an absence: the
@@ -142,35 +148,42 @@ pub(super) fn check_docker_landing(
             }
         }
     }
-    // An image the probe could not reach is a warning, so the run passes, and
-    // the images that DID verify must still be reported.
-    if visible.len() + unverifiable == pushed.len() {
-        let tail = result_tail(
-            waited,
-            pushed.len(),
-            (unverifiable > 0).then(|| format!("{unverifiable} unverifiable")),
-        );
-        // A run can push to more than one registry, so naming only the first
-        // would credit another registry's images to it.
-        let mut registries: Vec<String> = pushed
-            .iter()
-            .map(|i| crate::registry::image_registry(&i.reference))
-            .collect();
-        registries.sort();
-        registries.dedup();
-        let registries = registries.join(", ");
-        if pushed.len() == 1 && unverifiable == 0 {
-            log.status(&format!(
-                "docker: {} visible on {registries}{tail}",
-                visible[0]
-            ));
-        } else {
-            log.status(&format!(
-                "docker: {}/{} visible on {registries}{tail}",
-                visible.len(),
-                anodizer_core::text::count_noun(pushed.len(), "pushed image", "pushed images")
-            ));
-        }
+    // The images that verified are reported whatever the others answered, with
+    // each other answer counted in the one trailing clause.
+    let notes: Vec<String> = [
+        (absent, "not confirmed"),
+        (unverifiable, "unverifiable"),
+        (served_other, "at another digest"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{n} {what}"))
+    .collect();
+    let tail = result_tail(
+        waited,
+        pushed.len(),
+        (!notes.is_empty()).then(|| notes.join(", ")),
+    );
+    // A run can push to more than one registry, so naming only the first
+    // would credit another registry's images to it.
+    let mut registries: Vec<String> = pushed
+        .iter()
+        .map(|i| crate::registry::image_registry(&i.reference))
+        .collect();
+    registries.sort();
+    registries.dedup();
+    let registries = registries.join(", ");
+    if pushed.len() == 1 && visible.len() == 1 {
+        log.status(&format!(
+            "docker: {} visible on {registries}{tail}",
+            visible[0]
+        ));
+    } else {
+        log.status(&format!(
+            "docker: {}/{} visible on {registries}{tail}",
+            visible.len(),
+            anodizer_core::text::count_noun(pushed.len(), "pushed image", "pushed images")
+        ));
     }
     true
 }

@@ -961,6 +961,13 @@ one-way-door publisher, by evidence strength:
    passed refuses that crate's tag alone. A summary written before rows
    named their crate refuses every tag the run cut.
 
+Run `tag rollback` with an anodizer at least as new as the one that made the
+release. `summary.json` is read strictly, so an older anodizer does not
+recognize a field a newer one added (`verify_release.warnings`, which releases
+after 0.31.1 write when a landing could not be confirmed). It then prints `ignoring
+unreadable run summary <path>`, loses that run's record, and decides from the
+registry and GitHub release probes alone.
+
 `--force` overrides the whole guard for genuinely-offline recovery.
 
 **Safety check:** under the default `--mode=revert`, anodizer hard-fails when

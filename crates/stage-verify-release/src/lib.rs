@@ -432,9 +432,11 @@ impl Stage for VerifyReleaseStage {
 
         // Distinguish "everything verified" from "nothing was in scope to
         // verify": stamping a passing verdict when no check actually ran
-        // would fabricate passing evidence for a run that proved nothing.
+        // would fabricate passing evidence for a run that proved nothing. A
+        // warning filed without a probe (an optional publisher that failed)
+        // is already printed and checks nothing.
         let any_check_ran = totals.any_inspected() || landing_probed > 0;
-        if !any_check_ran && issues.is_empty() && warnings.is_empty() {
+        if !any_check_ran && issues.is_empty() {
             log.verbose("no check ran against the selected publishers — no verdict recorded");
             return Ok(());
         }
