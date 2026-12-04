@@ -400,6 +400,12 @@ tasks:
     desc: "Run the instrumented suite and fail below the coverage minimum."
     deps: [_check:tmp-headroom]
     cmds:
+      # Each instrumented anodizer the determinism harness starts writes a
+      # profile file here (LLVM_PROFILE_FILE in determinism_harness/env.rs),
+      # about 1.4 GB a run, that nothing reads. /tmp is memory-backed on a
+      # systemd host, and the leftovers of earlier runs took `task doc` under
+      # its 8 GB minimum.
+      - defer: rm -rf "${TMPDIR:-/tmp}/anodizer-harness-llvm"
       # The instrumented run spews thousands of compile/test lines; keep the
       # terminal to percent + verdict and park the rest in a logfile.
       - mkdir -p target
