@@ -140,14 +140,26 @@ fn open_agent_homes() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
     OPEN_AGENT_HOMES.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// The temporary directories of the keyrings still open, each holding the
+/// secret keys imported into its home. [`end_open_agents`] removes them when
+/// anodizer exits without running destructors.
+static OPEN_KEYRING_ROOTS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn open_keyring_roots() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    OPEN_KEYRING_ROOTS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// Ends the gpg-agent of a harness keyring's home when dropped, from the
 /// moment the home exists: a provisioning step that fails after the launch
 /// would otherwise leave the agent running with handles into the removed
 /// home. While it lives the home is recorded, so an exit that runs no
 /// destructor (Ctrl+C, `--timeout`) ends the agent through
-/// [`end_open_agents`].
+/// [`end_open_agents`], which also removes the keyring's directory when the
+/// guard records one ([`AgentGuard::owning`]).
 struct AgentGuard {
     home: PathBuf,
+    /// The temporary directory holding the home, recorded for the exit path.
+    root: Option<PathBuf>,
     /// Where the drop reports an agent it could not end.
     log: crate::log::StageLogger,
 }
@@ -157,8 +169,20 @@ impl AgentGuard {
         open_agent_homes().push(home.clone());
         Self {
             home,
+            root: None,
             log: crate::log::StageLogger::new("harness-signing", crate::log::Verbosity::Quiet),
         }
+    }
+}
+
+impl AgentGuard {
+    /// A guard for `home` that also records `root`, the temporary directory
+    /// holding it, so an exit that runs no destructor removes the keys.
+    fn owning(home: PathBuf, root: &Path) -> Self {
+        open_keyring_roots().push(root.to_path_buf());
+        let mut guard = Self::new(home);
+        guard.root = Some(root.to_path_buf());
+        guard
     }
 }
 
@@ -180,13 +204,18 @@ impl Drop for AgentGuard {
             ));
         }
         open_agent_homes().retain(|h| h != &self.home);
+        if let Some(root) = &self.root {
+            open_keyring_roots().retain(|r| r != root);
+        }
     }
 }
 
-/// End the gpg-agent of every harness keyring still open, each kill held to
-/// `GPGCONF_LIMIT`. Run by [`crate::run::end_children_and_restore_console`]
-/// on its way out, where no destructor runs; the agent left the run's
-/// process tree at its launch, so ending the children does not reach it.
+/// End the gpg-agent of every keyring still open, each kill held to
+/// `GPGCONF_LIMIT`, then remove every keyring's temporary directory, so no
+/// secret key imported into one stays on disk. Run by
+/// [`crate::run::end_children_and_restore_console`] on its way out, where no
+/// destructor runs; the agent left the run's process tree at its launch, so
+/// ending the children does not reach it.
 pub fn end_open_agents() {
     let homes = std::mem::take(&mut *open_agent_homes());
     for home in homes.iter().filter(|h| h.is_dir()) {
@@ -194,6 +223,10 @@ pub fn end_open_agents() {
         cmd.args([AgentAction::Kill.flag(), "gpg-agent"])
             .env("GNUPGHOME", path_for_subprocess_env(home));
         let _ = crate::run::ending_tool_within(&mut cmd, crate::run::fixed_limit(GPGCONF_LIMIT));
+    }
+    // After the kills: an agent still running would write into its home.
+    for root in std::mem::take(&mut *open_keyring_roots()) {
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -266,7 +299,31 @@ fn keyring_tempdir() -> std::io::Result<TempDir> {
     } else {
         std::env::temp_dir()
     };
-    tempfile::Builder::new().prefix("agpg-").tempdir_in(&root)
+    private(tempfile::Builder::new().prefix("agpg-")).tempdir_in(&root)
+}
+
+/// Make the directory `builder` creates readable by its owner alone, from
+/// the moment it exists.
+fn private<'b, 'a>(
+    builder: &'b mut tempfile::Builder<'a, 'a>,
+) -> &'b mut tempfile::Builder<'a, 'a> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder
+}
+
+/// A new temporary directory only its owner can read, for the files a
+/// signer is handed (the bytes to sign, the signature it writes). Removed
+/// when the value is dropped.
+///
+/// # Errors
+///
+/// The directory cannot be created.
+pub fn private_work_dir() -> std::io::Result<TempDir> {
+    private(tempfile::Builder::new().prefix("asign-")).tempdir()
 }
 
 /// Render `path` as the string handed to gpg's subprocess env vars
@@ -452,18 +509,19 @@ fn provision_apk(tmpdir: &Path) -> Result<Option<PathBuf>> {
 /// and return the guard that ends its gpg-agent. `what` opens every error.
 fn new_gnupg_home(tmpdir: &Path, what: &str) -> Result<AgentGuard> {
     let gnupg_home = tmpdir.join("gnupg");
-    std::fs::create_dir(&gnupg_home).with_context(|| format!("{what}: create GNUPGHOME"))?;
-    let agent = AgentGuard::new(gnupg_home.clone());
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "only Unix sets a mode"))]
+    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&gnupg_home)
-            .with_context(|| format!("{what}: stat GNUPGHOME"))?
-            .permissions();
-        perms.set_mode(0o700);
-        std::fs::set_permissions(&gnupg_home, perms)
-            .with_context(|| format!("{what}: chmod 0700 GNUPGHOME"))?;
+        use std::os::unix::fs::DirBuilderExt;
+        // gpg refuses a home others can read, and the mode is set at the
+        // creation so the home is never open to them.
+        builder.mode(0o700);
     }
+    builder
+        .create(&gnupg_home)
+        .with_context(|| format!("{what}: create GNUPGHOME"))?;
+    let agent = AgentGuard::owning(gnupg_home.clone(), tmpdir);
 
     // A fresh GNUPGHOME on a macOS runner fails with `agent_genkey failed: No
     // agent running` unless the agent it starts accepts loopback pinentry,
@@ -928,6 +986,63 @@ mod provision_tests {
                 .any(|h| path_for_subprocess_env(h) == home),
             "the failed provisioning left its home for the exit path"
         );
+    }
+
+    /// A signer's work directory is closed to other users from its creation.
+    #[cfg(unix)]
+    #[test]
+    fn a_work_directory_is_readable_by_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_work_dir().unwrap();
+        let mode = std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+
+    /// The exit path, which runs no destructor, removes the directory of a
+    /// keyring still open, so a secret key imported into it does not stay on
+    /// disk after Ctrl+C, SIGTERM or `--timeout`.
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn the_exit_path_removes_an_open_keyring_and_the_secret_key_in_it() {
+        let tools = FakeToolDir::new();
+        let record = tempfile::tempdir().unwrap();
+        let calls = recording_gpgconf(&tools, record.path());
+        let _g = tools.activate();
+        let keyring = TempKeyring::create("package-sign").unwrap();
+        let home = keyring.home().to_path_buf();
+        let root = home.parent().unwrap().to_path_buf();
+        #[cfg(unix)]
+        for dir in [&root, &home] {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{} is open to others", dir.display());
+        }
+        let secret = home.join("private-keys-v1.d").join("release.key");
+        std::fs::create_dir(secret.parent().unwrap()).unwrap();
+        std::fs::write(&secret, "secret key material").unwrap();
+        assert!(open_keyring_roots().contains(&root));
+
+        crate::run::on_a_thread_holding_the_spawn_gate_for_good(end_open_agents);
+
+        assert!(
+            !secret.exists(),
+            "the exit path left the secret key on disk"
+        );
+        assert!(!root.exists(), "the exit path left the keyring directory");
+        assert!(open_keyring_roots().is_empty());
+        // The agent is asked to end while its home still exists.
+        assert_eq!(
+            std::fs::read_to_string(&calls).unwrap().trim_end(),
+            format!("--kill gpg-agent {}", path_for_subprocess_env(&home)),
+        );
+        drop(keyring);
+
+        // A keyring dropped in the ordinary way leaves nothing for the exit path.
+        let keyring = TempKeyring::create("package-sign").unwrap();
+        let root = keyring.home().parent().unwrap().to_path_buf();
+        drop(keyring);
+        assert!(!root.exists());
+        assert!(open_keyring_roots().is_empty());
     }
 
     /// The exit path, which runs no destructor, ends the agent of a keyring

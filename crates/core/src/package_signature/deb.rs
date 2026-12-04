@@ -146,13 +146,18 @@ pub(super) fn message(bytes: &[u8]) -> Result<Vec<u8>> {
             }
         );
     };
-    Ok(signed.iter().flat_map(|m| m.body).copied().collect())
+    Ok(signed.iter().map(|m| m.body).collect::<Vec<_>>().concat())
 }
 
 pub(super) fn strip(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut out = AR_MAGIC.to_vec();
     for member in members(bytes)?.iter().filter(|m| !is_signature(m)) {
         out.extend_from_slice(bytes.get(member.start..member.end).unwrap_or_default());
+        // A last member of odd size may come without its padding byte; the
+        // member written after it has to start at an even offset.
+        if out.len() % 2 == 1 {
+            out.push(b'\n');
+        }
     }
     Ok(out)
 }

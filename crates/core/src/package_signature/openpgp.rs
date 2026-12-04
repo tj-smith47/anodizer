@@ -105,10 +105,11 @@ pub fn dearmor_signature(armored: &[u8]) -> Result<Vec<u8>> {
 /// The key ids named as the issuer of every signature packet in `signature`,
 /// as 16 upper-case hex digits, each id once, in the order found.
 ///
-/// Reads version 4 packets (the issuer subpacket 16 and the issuer
+/// Reads version 4, 5 and 6 packets (the issuer subpacket 16 and the issuer
 /// fingerprint subpacket 33, hashed or unhashed) and version 3 packets (the
 /// fixed key id field), in the old and the new packet length format. Bytes
-/// that are not OpenPGP packets give an empty list.
+/// that are not OpenPGP packets give an empty list; [`sole_signature_issuers`]
+/// says why instead.
 pub fn issuer_key_ids(signature: &[u8]) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     let mut add = |id: &[u8]| {
@@ -124,8 +125,8 @@ pub fn issuer_key_ids(signature: &[u8]) -> Vec<String> {
                     add(id);
                 }
             }
-            Some(4) => {
-                for (kind, data) in v4_subpackets(body) {
+            Some(version @ 4..=6) => {
+                for (kind, data) in subpackets(body, area_length_octets(*version)) {
                     match (kind, data.first(), data.len()) {
                         (16, _, 8) => add(data),
                         // A version 4 fingerprint ends in the key id; later
@@ -144,14 +145,61 @@ pub fn issuer_key_ids(signature: &[u8]) -> Vec<String> {
 
 /// The OpenPGP public-key algorithm id of the first signature packet in
 /// `signature` (1 and 3 are RSA, 17 DSA, 19 ECDSA, 22 EdDSA), or `None`
-/// when the bytes hold no version 3 or 4 signature packet.
+/// when the bytes hold no version 3, 4, 5 or 6 signature packet.
 pub fn public_key_algorithm(signature: &[u8]) -> Option<u8> {
     let body = signature_packets(signature).into_iter().next()?;
     match body.first()? {
         3 => body.get(15).copied(),
-        4 => body.get(2).copied(),
+        4..=6 => body.get(2).copied(),
         _ => None,
     }
+}
+
+/// The issuer key ids of `signature` when it is exactly one binary OpenPGP
+/// signature packet that names its issuer: what a signer must hand back
+/// before its output is written into a package.
+///
+/// # Errors
+///
+/// The bytes are ASCII armor, are not one whole signature packet (the error
+/// says which), carry a packet version other than 3 to 6, or name no issuer.
+///
+/// ```
+/// use anodizer_core::package_signature::sole_signature_issuers;
+/// let armor = b"-----BEGIN PGP SIGNATURE-----\n\niQEz\n-----END PGP SIGNATURE-----";
+/// let error = sole_signature_issuers(armor).unwrap_err().to_string();
+/// assert_eq!(error, "OpenPGP signature: the bytes are ASCII armor where a binary packet is expected");
+/// ```
+pub fn sole_signature_issuers(signature: &[u8]) -> Result<Vec<String>> {
+    if signature.starts_with(b"-----BEGIN") {
+        bail!("OpenPGP signature: the bytes are ASCII armor where a binary packet is expected");
+    }
+    let Some((tag, body, rest)) = next_packet(signature) else {
+        bail!("OpenPGP signature: the bytes do not start with a whole OpenPGP packet");
+    };
+    if tag != 2 {
+        bail!(
+            "OpenPGP signature: the first packet has tag {tag} where a signature packet (tag 2) is expected"
+        );
+    }
+    if !rest.is_empty() {
+        bail!(
+            "OpenPGP signature: {} follow the signature packet",
+            crate::text::count_noun(rest.len(), "byte", "bytes")
+        );
+    }
+    match body.first() {
+        Some(3..=6) => {}
+        Some(version) => {
+            bail!("OpenPGP signature: packet version {version} is not one of 3, 4, 5 and 6")
+        }
+        None => bail!("OpenPGP signature: the signature packet is empty"),
+    }
+    let ids = issuer_key_ids(signature);
+    if ids.is_empty() {
+        bail!("OpenPGP signature: the packet names no issuer key");
+    }
+    Ok(ids)
 }
 
 /// The bodies of the signature packets (tag 2) in a packet sequence, up to
@@ -162,6 +210,17 @@ fn signature_packets(mut bytes: &[u8]) -> Vec<&[u8]> {
         if tag == 2 {
             found.push(body);
         }
+        bytes = rest;
+    }
+    found
+}
+
+/// Every whole packet of a packet sequence, header included, up to the
+/// first byte that does not start one.
+pub(super) fn packets(mut bytes: &[u8]) -> Vec<&[u8]> {
+    let mut found = Vec::new();
+    while let Some((_, _, rest)) = next_packet(bytes) {
+        found.push(bytes.get(..bytes.len() - rest.len()).unwrap_or_default());
         bytes = rest;
     }
     found
@@ -199,22 +258,32 @@ fn next_packet(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     Some((tag, rest.get(..len)?, rest.get(len..)?))
 }
 
+/// How many octets hold the length of a subpacket area: two in a version 4
+/// or 5 signature packet, four in a version 6 one.
+fn area_length_octets(version: u8) -> usize {
+    if version == 6 { 4 } else { 2 }
+}
+
 /// Every subpacket (type with the critical bit cleared, data) of a version
-/// 4 signature packet body, hashed area first.
-fn v4_subpackets(body: &[u8]) -> Vec<(u8, &[u8])> {
+/// 4, 5 or 6 signature packet body, hashed area first. `octets` is the
+/// width of each area's length ([`area_length_octets`]).
+fn subpackets(body: &[u8], octets: usize) -> Vec<(u8, &[u8])> {
     let mut found = Vec::new();
     let mut rest = body.get(4..).unwrap_or_default();
     for _ in 0..2 {
         let Some(len) = rest
-            .get(..2)
+            .get(..octets)
             .map(|l| l.iter().fold(0usize, |n, &o| (n << 8) | usize::from(o)))
         else {
             break;
         };
-        let Some(mut area) = rest.get(2..2 + len) else {
+        let Some(mut area) = octets
+            .checked_add(len)
+            .and_then(|end| rest.get(octets..end))
+        else {
             break;
         };
-        rest = rest.get(2 + len..).unwrap_or_default();
+        rest = rest.get(octets + len..).unwrap_or_default();
         while let Some((&o1, after)) = area.split_first() {
             let (len, after) = match o1 {
                 0..=191 => (usize::from(o1), after),

@@ -618,3 +618,278 @@ fn every_truncation_of_a_package_is_read_without_a_panic() {
     }
     let _ = apk_maintainer_address(&fixture("signed", PackageFormat::Apk)[..500]);
 }
+
+/// Source rpms rpm 6.0.1 built with `rpmbuild -bs` under
+/// `SOURCE_DATE_EPOCH=1600000000` (`rpmbuild-v6`, and `rpmbuild-v4` with
+/// `_rpmformat 4`), each beside the copy `rpm --addsign` signed with an RSA
+/// or an Ed25519 key. Returns the unsigned package, the signed one and the
+/// tag `rpm --addsign` wrote the signature under.
+fn rpmbuild_fixtures() -> [(&'static [u8], &'static [u8], u32, &'static str); 3] {
+    [
+        (
+            include_bytes!("fixtures/rpmbuild-v4.src.rpm"),
+            include_bytes!("fixtures/rpmbuild-v4.rsa.src.rpm"),
+            RPM_TAG_HEADER_RSA,
+            "79AEFD646B41BC7C",
+        ),
+        (
+            include_bytes!("fixtures/rpmbuild-v4.src.rpm"),
+            include_bytes!("fixtures/rpmbuild-v4.ed25519.src.rpm"),
+            RPM_TAG_HEADER_DSA,
+            "593D33E23B63BC2F",
+        ),
+        (
+            include_bytes!("fixtures/rpmbuild-v6.src.rpm"),
+            include_bytes!("fixtures/rpmbuild-v6.rsa.src.rpm"),
+            RPM_TAG_OPENPGP,
+            "79AEFD646B41BC7C",
+        ),
+    ]
+}
+
+#[test]
+fn a_source_rpm_rpmbuild_built_is_signed_and_stripped_as_rpmsign_writes_it() {
+    let format = PackageFormat::Rpm;
+    for (unsigned, signed, tag, key) in rpmbuild_fixtures() {
+        assert_eq!(read(format, unsigned).unwrap(), None, "tag {tag}");
+        let Some(EmbeddedSignature::Rpm {
+            header: Some(header),
+            header_and_payload: None,
+        }) = read(format, signed).unwrap()
+        else {
+            panic!("tag {tag}: rpm --addsign writes a header signature alone");
+        };
+        assert_eq!(header.tag, tag);
+        assert_eq!(issuer_key_ids(&header.packet), [key], "tag {tag}");
+
+        // The tag this module picks for the packet is the one rpm picked.
+        let style = RpmTagStyle::of_rpmbuild_package(unsigned).unwrap();
+        assert_eq!(
+            style,
+            if tag == RPM_TAG_OPENPGP {
+                RpmTagStyle::RpmV6
+            } else {
+                RpmTagStyle::Rpmbuild
+            }
+        );
+        assert_eq!(RpmTagStyle::of_rpmbuild_package(signed).unwrap(), style);
+        let wanted = RpmSignature::header(header.packet.clone(), style);
+        assert_eq!(wanted.tag, tag);
+
+        // Written into the unsigned package, the signature gives rpm's own
+        // bytes: the reserved space shrinks by what the signature takes.
+        let written = replace(
+            format,
+            unsigned,
+            &EmbeddedSignature::Rpm {
+                header: Some(wanted),
+                header_and_payload: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            written == signed,
+            "tag {tag}: not the bytes rpm --addsign wrote"
+        );
+        assert_eq!(written.len(), unsigned.len(), "tag {tag}");
+        // Taken out again, the package is the one rpmbuild wrote.
+        assert!(strip(format, signed).unwrap() == unsigned, "tag {tag}");
+        assert!(strip(format, unsigned).unwrap() == unsigned, "tag {tag}");
+        assert_eq!(
+            messages(format, signed).unwrap(),
+            messages(format, unsigned).unwrap()
+        );
+    }
+    // A package nfpm built is no version 6 package.
+    assert_eq!(
+        RpmTagStyle::of_rpmbuild_package(fixture("signed", format)).unwrap(),
+        RpmTagStyle::Rpmbuild
+    );
+}
+
+#[test]
+fn a_signature_larger_than_the_reserved_space_takes_the_reserve_out() {
+    let format = PackageFormat::Rpm;
+    let (unsigned, ..) = rpmbuild_fixtures()[0];
+    // A packet that parses and is larger than the 4128 reserved bytes.
+    let mut packet = vec![0xc2, 255, 0, 0, 0x13, 0x88];
+    packet.extend_from_slice(&[4, 0, 1, 8, 0, 0, 0, 0]);
+    packet.resize(6 + 5000, 0);
+    let written = replace(
+        format,
+        unsigned,
+        &EmbeddedSignature::Rpm {
+            header: Some(RpmSignature {
+                tag: RPM_TAG_HEADER_RSA,
+                packet: packet.clone(),
+            }),
+            header_and_payload: None,
+        },
+    )
+    .unwrap();
+    assert!(written.len() > unsigned.len());
+    assert_eq!(
+        read(format, &written).unwrap(),
+        Some(EmbeddedSignature::Rpm {
+            header: Some(RpmSignature {
+                tag: RPM_TAG_HEADER_RSA,
+                packet
+            }),
+            header_and_payload: None,
+        })
+    );
+    assert_eq!(
+        messages(format, &written).unwrap(),
+        messages(format, unsigned).unwrap()
+    );
+}
+
+#[test]
+fn the_issuer_of_a_version_5_or_6_signature_packet_is_read() {
+    let id = [0xA0, 0x29, 0x67, 0xE6, 0x7A, 0x0C, 0x46, 0x70];
+    let want = ["A02967E67A0C4670"];
+    // Version 5: two-octet area lengths, a 32-byte fingerprint that starts
+    // with the key id.
+    let mut v5 = vec![5, 0, 1, 8, 0, 35, 34, 33, 5];
+    v5.extend_from_slice(&id);
+    v5.extend_from_slice(&[0x22; 24]);
+    v5.extend_from_slice(&[0, 0]);
+    // Version 6: four-octet area lengths.
+    let mut v6 = vec![6, 0, 22, 8, 0, 0, 0, 35, 34, 33, 6];
+    v6.extend_from_slice(&id);
+    v6.extend_from_slice(&[0x22; 24]);
+    v6.extend_from_slice(&[0, 0, 0, 0]);
+    for (body, algorithm) in [(&v5, 1), (&v6, 22)] {
+        let packet = [&[0xc2, u8::try_from(body.len()).unwrap()][..], body].concat();
+        assert_eq!(issuer_key_ids(&packet), want, "{packet:02x?}");
+        assert_eq!(public_key_algorithm(&packet), Some(algorithm));
+        assert_eq!(sole_signature_issuers(&packet).unwrap(), want);
+        // A version 5 RSA packet goes under the RSA tag rpmbuild picks.
+        let tag = RpmSignature::header(packet, RpmTagStyle::Rpmbuild).tag;
+        assert_eq!(tag, if algorithm == 1 { 268 } else { 267 });
+    }
+}
+
+#[test]
+fn a_signers_output_that_is_not_one_binary_packet_naming_its_key_is_refused() {
+    let Some(EmbeddedSignature::Rpm {
+        header: Some(header),
+        ..
+    }) = read(PackageFormat::Rpm, fixture("signed", PackageFormat::Rpm)).unwrap()
+    else {
+        panic!("signed.rpm carries a header signature");
+    };
+    let packet = header.packet;
+    assert_eq!(sole_signature_issuers(&packet).unwrap(), [RSA_KEY_ID]);
+
+    let error = |bytes: &[u8]| sole_signature_issuers(bytes).unwrap_err().to_string();
+    assert_eq!(
+        error(armor_signature(&packet).as_bytes()),
+        "OpenPGP signature: the bytes are ASCII armor where a binary packet is expected"
+    );
+    assert_eq!(
+        error(b"plain text"),
+        "OpenPGP signature: the bytes do not start with a whole OpenPGP packet"
+    );
+    assert_eq!(
+        error(&[&packet[..], &[0u8; 3]].concat()),
+        "OpenPGP signature: 3 bytes follow the signature packet"
+    );
+    assert_eq!(
+        error(&[&packet[..], &packet[..]].concat()),
+        format!(
+            "OpenPGP signature: {} bytes follow the signature packet",
+            packet.len()
+        )
+    );
+    // A literal data packet (tag 11).
+    assert_eq!(
+        error(&[0xcb, 1, 0]),
+        "OpenPGP signature: the first packet has tag 11 where a signature packet (tag 2) is expected"
+    );
+    assert_eq!(
+        error(&[0xc2, 2, 7, 0]),
+        "OpenPGP signature: packet version 7 is not one of 3, 4, 5 and 6"
+    );
+    assert_eq!(
+        error(&[0xc2, 8, 4, 0, 1, 8, 0, 0, 0, 0]),
+        "OpenPGP signature: the packet names no issuer key"
+    );
+}
+
+#[test]
+fn a_deb_whose_last_member_lacks_its_padding_byte_gets_an_aligned_signature_member() {
+    let format = PackageFormat::Deb;
+    // debian-binary, control and an odd-sized data member with no padding.
+    let mut deb = AR_MAGIC.to_vec();
+    for (name, body) in [
+        ("debian-binary", &b"2.0\n"[..]),
+        ("control.tar.gz", b"cc"),
+        ("data.tar.gz", b"ddd"),
+    ] {
+        deb.extend_from_slice(
+            format!(
+                "{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                0,
+                0,
+                0,
+                100644,
+                body.len()
+            )
+            .as_bytes(),
+        );
+        deb.extend_from_slice(body);
+    }
+    assert_eq!(deb.len() % 2, 1, "the last member is unpadded");
+    assert_eq!(read(format, &deb).unwrap(), None);
+
+    let signature = EmbeddedSignature::Deb {
+        member: deb_member_name("origin").unwrap(),
+        armored: b"armor".to_vec(),
+    };
+    let signed = replace(format, &deb, &signature).unwrap();
+    let data_end = deb.len() + 1;
+    assert_eq!(&signed[..deb.len()], &deb[..]);
+    assert_eq!(signed[deb.len()], b'\n', "the padding byte");
+    assert!(signed[data_end..].starts_with(b"_gpgorigin"));
+    assert_eq!(read(format, &signed).unwrap(), Some(signature));
+    assert_eq!(
+        messages(format, &signed).unwrap(),
+        Messages::Deb(b"2.0\nccddd".to_vec())
+    );
+    assert_eq!(
+        unsigned_sha256(format, &signed).unwrap(),
+        unsigned_sha256(format, &deb).unwrap()
+    );
+}
+
+#[test]
+fn a_written_apk_signature_member_is_stored_gzip_with_the_control_members_header() {
+    let format = PackageFormat::Apk;
+    let unsigned = fixture("unsigned", format);
+    let signature = signature_of("signed", format);
+    let written = replace(format, unsigned, &signature).unwrap();
+    let member = &written[..written.len() - unsigned.len()];
+    let tar = &apk_members(fixture("signed", format))[0];
+    assert_eq!(tar.len(), 1024);
+
+    // Every byte of the member, built here by hand: the gzip header with
+    // the control member's time and operating system, one final stored
+    // block, the CRC-32 and the length.
+    let mut want = vec![0x1f, 0x8b, 8, 0];
+    want.extend_from_slice(&unsigned[4..8]);
+    want.extend_from_slice(&[0, unsigned[9]]);
+    want.push(1);
+    want.extend_from_slice(&1024u16.to_le_bytes());
+    want.extend_from_slice(&(!1024u16).to_le_bytes());
+    want.extend_from_slice(tar);
+    let mut crc = flate2::Crc::new();
+    crc.update(tar);
+    want.extend_from_slice(&crc.sum().to_le_bytes());
+    want.extend_from_slice(&1024u32.to_le_bytes());
+    assert!(
+        member == want,
+        "the signature member is not the stored form"
+    );
+    assert_eq!(apk_members(&written)[0], *tar);
+}

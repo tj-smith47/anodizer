@@ -20,6 +20,10 @@ use anodizer_core::stage::Stage;
 
 pub struct SrpmStage;
 
+/// The config key of the source rpm's signature block, which opens every
+/// message about it.
+pub const SIGNATURE_KEY: &str = "srpms.signature";
+
 /// The `srpms.signature` block as the source RPM is signed with it, or
 /// `None` when the config has no `srpms:` block or the block has no
 /// `signature:`.
@@ -37,7 +41,7 @@ pub fn rendered_signature(
     let Some(sig) = ctx.config.srpms.as_ref().and_then(|c| c.signature.as_ref()) else {
         return Ok(None);
     };
-    let mut sig = sig.render("srpm.signature", &|s| ctx.render_template(s))?;
+    let mut sig = sig.render(SIGNATURE_KEY, &|s| ctx.render_template(s))?;
     if sig.key_passphrase.is_none() {
         sig.key_passphrase = ctx
             .env_var("SRPM_PASSPHRASE")
@@ -2182,7 +2186,7 @@ crates:
             .expect_err("an unrenderable passphrase is an error");
         let msg = format!("{err:#}");
         assert!(
-            msg.contains("srpm.signature.key_passphrase does not render"),
+            msg.contains("srpms.signature.key_passphrase does not render"),
             "{msg}"
         );
         assert!(!msg.contains("hunter2"), "{msg}");

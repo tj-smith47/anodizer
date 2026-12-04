@@ -1,8 +1,10 @@
 //! The signature tags of an `.rpm` signature header.
 
 use anyhow::{Context as _, Result, bail};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 
-use super::openpgp::{ALGORITHM_RSA, ALGORITHM_RSA_SIGN_ONLY, public_key_algorithm};
+use super::openpgp::{ALGORITHM_RSA, ALGORITHM_RSA_SIGN_ONLY, packets, public_key_algorithm};
 use super::{EmbeddedSignature, RpmSignature};
 
 /// RPM lead magic, the first four bytes of every `.rpm`.
@@ -27,8 +29,22 @@ pub const RPM_TAG_PAYLOAD_RSA: u32 = 1002;
 /// header and the payload (`RPMSIGTAG_GPG`).
 pub const RPM_TAG_PAYLOAD_DSA: u32 = 1005;
 
+/// Signature-header tag of the OpenPGP signatures over the main header of a
+/// version 6 package (`RPMSIGTAG_OPENPGP`): a string array, each string the
+/// base64 of one binary signature packet, whatever the key algorithm.
+pub const RPM_TAG_OPENPGP: u32 = 278;
+
+/// `RPMSIGTAG_SHA3_256`, the header digest only a version 6 package carries.
+const TAG_SHA3_256: u32 = 279;
+/// The space rpmbuild leaves for signatures added later: `RPMSIGTAG_RESERVED`
+/// in a version 6 package, `RPMSIGTAG_RESERVEDSPACE` in a version 4 one.
+/// `rpmsign` shrinks it by what a signature takes, so the signature header
+/// keeps its length.
+const RESERVED_TAGS: [u32; 2] = [999, 1008];
+const TYPE_STRING_ARRAY: u32 = 8;
+
 const HEADER_MAGIC: &[u8; 4] = b"\x8e\xad\xe8\x01";
-const HEADER_TAGS: [u32; 2] = [RPM_TAG_HEADER_RSA, RPM_TAG_HEADER_DSA];
+const HEADER_TAGS: [u32; 3] = [RPM_TAG_HEADER_RSA, RPM_TAG_HEADER_DSA, RPM_TAG_OPENPGP];
 const PAYLOAD_TAGS: [u32; 2] = [RPM_TAG_PAYLOAD_RSA, RPM_TAG_PAYLOAD_DSA];
 /// `HEADER_SIGNATURES`, the region tag that opens a signature header.
 const REGION_TAG: u32 = 62;
@@ -40,9 +56,32 @@ const INDEX_ENTRY_LEN: usize = 16;
 pub enum RpmTagStyle {
     /// nfpm (rpmpack): tag 268 and tag 1002, whatever the key algorithm.
     Nfpm,
-    /// rpmbuild and rpmsign: tags 268 and 1002 for an RSA signature, tags
-    /// 267 and 1005 for any other algorithm.
+    /// rpmbuild and rpmsign on a version 4 package: tags 268 and 1002 for an
+    /// RSA signature, tags 267 and 1005 for any other algorithm.
     Rpmbuild,
+    /// rpmbuild and rpmsign on a version 6 package (the default of rpm 6):
+    /// tag 278 for the header signature, whatever the key algorithm. Such a
+    /// package carries no header and payload signature; one asked for takes
+    /// the tag [`RpmTagStyle::Rpmbuild`] gives it.
+    RpmV6,
+}
+
+impl RpmTagStyle {
+    /// The style rpmbuild and rpmsign write into this package:
+    /// [`RpmTagStyle::RpmV6`] when its signature header carries the
+    /// SHA3-256 digest or a tag 278 signature, as a version 6 package does,
+    /// else [`RpmTagStyle::Rpmbuild`].
+    ///
+    /// # Errors
+    ///
+    /// The bytes are not an rpm.
+    pub fn of_rpmbuild_package(bytes: &[u8]) -> Result<Self> {
+        let v6 = parse(bytes)?
+            .entries
+            .iter()
+            .any(|entry| entry.tag == TAG_SHA3_256 || entry.tag == RPM_TAG_OPENPGP);
+        Ok(if v6 { Self::RpmV6 } else { Self::Rpmbuild })
+    }
 }
 
 impl RpmSignature {
@@ -56,7 +95,11 @@ impl RpmSignature {
     /// assert_eq!(RpmSignature::header(packet, RpmTagStyle::Rpmbuild).tag, 267);
     /// ```
     pub fn header(packet: Vec<u8>, style: RpmTagStyle) -> Self {
-        let tag = pick(style, &packet, HEADER_TAGS);
+        let tag = if style == RpmTagStyle::RpmV6 {
+            RPM_TAG_OPENPGP
+        } else {
+            pick(style, &packet, [RPM_TAG_HEADER_RSA, RPM_TAG_HEADER_DSA])
+        };
         Self { tag, packet }
     }
 
@@ -123,6 +166,8 @@ struct Entry {
 
 struct Package<'a> {
     lead: &'a [u8],
+    /// Byte length of the signature header's index and data as read.
+    section_len: usize,
     /// Whether the signature header opens with its region entry.
     region: bool,
     entries: Vec<Entry>,
@@ -144,6 +189,7 @@ fn parse(bytes: &[u8]) -> Result<Package<'_>> {
         .context("rpm: no whole main header after the signature header")?;
     Ok(Package {
         lead,
+        section_len: sig_end - RPM_LEAD_LEN - 16,
         region,
         entries,
         main_header: bytes.get(main_start..main_end).unwrap_or_default(),
@@ -221,11 +267,52 @@ fn alignment(kind: u32) -> usize {
     }
 }
 
+/// Byte length of the index and data `entries` take in a signature header.
+fn section_len(entries: &[Entry], region: bool) -> usize {
+    let mut store = 0usize;
+    for entry in entries {
+        let align = alignment(entry.kind);
+        store = store.div_ceil(align) * align + entry.data.len();
+    }
+    let trailer = if region { 2 * INDEX_ENTRY_LEN } else { 0 };
+    entries.len() * INDEX_ENTRY_LEN + store + trailer
+}
+
+/// Resize the reserved-space entry, when the header has one, so the
+/// signature header keeps the length it was read with, as `rpmsign` does:
+/// a signature added takes its bytes from the reserve and one removed gives
+/// them back. A reserve too small for the signatures is taken out whole.
+/// The length is kept exactly when the reserve is the last entry, where
+/// rpmbuild writes it.
+fn fit_reserve(package: &Package<'_>, entries: &mut Vec<Entry>) -> Result<()> {
+    let Some(at) = entries
+        .iter()
+        .position(|entry| RESERVED_TAGS.contains(&entry.tag) && entry.kind == TYPE_BIN)
+    else {
+        return Ok(());
+    };
+    if let Some(reserve) = entries.get_mut(at) {
+        reserve.data.clear();
+    }
+    let without = section_len(entries, package.region);
+    if package.section_len > without {
+        let len = package.section_len - without;
+        if let Some(reserve) = entries.get_mut(at) {
+            reserve.data = vec![0; len];
+            reserve.count = as_u32(len)?;
+        }
+    } else {
+        entries.remove(at);
+    }
+    Ok(())
+}
+
 /// Write the package with `entries` as its signature header, in the layout
 /// rpmpack and rpm both write: tags ascending, integers aligned, the region
 /// trailer last in the data and first in the index.
 fn serialize(package: &Package<'_>, mut entries: Vec<Entry>) -> Result<Vec<u8>> {
     entries.sort_by_key(|entry| entry.tag);
+    fit_reserve(package, &mut entries)?;
     let mut index = Vec::new();
     let mut store = Vec::new();
     for entry in &entries {
@@ -275,19 +362,24 @@ fn is_signature(entry: &Entry) -> bool {
 
 pub(super) fn read(bytes: &[u8]) -> Result<Option<EmbeddedSignature>> {
     let package = parse(bytes)?;
-    let find = |tags: [u32; 2]| {
-        tags.iter().find_map(|tag| {
-            package
-                .entries
-                .iter()
-                .find(|entry| entry.tag == *tag)
-                .map(|entry| RpmSignature {
-                    tag: entry.tag,
-                    packet: entry.data.clone(),
-                })
-        })
+    let find = |tags: &[u32]| -> Result<Option<RpmSignature>> {
+        let Some(entry) = tags
+            .iter()
+            .find_map(|tag| package.entries.iter().find(|entry| entry.tag == *tag))
+        else {
+            return Ok(None);
+        };
+        let packet = if entry.tag == RPM_TAG_OPENPGP {
+            decode_strings(&entry.data)?
+        } else {
+            entry.data.clone()
+        };
+        Ok(Some(RpmSignature {
+            tag: entry.tag,
+            packet,
+        }))
     };
-    let (header, header_and_payload) = (find(HEADER_TAGS), find(PAYLOAD_TAGS));
+    let (header, header_and_payload) = (find(&HEADER_TAGS)?, find(&PAYLOAD_TAGS)?);
     if header.is_none() && header_and_payload.is_none() {
         return Ok(None);
     }
@@ -322,23 +414,69 @@ pub(super) fn replace(
         .cloned()
         .collect();
     for (signature, tags, what) in [
-        (header, HEADER_TAGS, "header"),
-        (header_and_payload, PAYLOAD_TAGS, "header and payload"),
+        (header, &HEADER_TAGS[..], "header"),
+        (header_and_payload, &PAYLOAD_TAGS[..], "header and payload"),
     ] {
         let Some(signature) = signature else { continue };
-        let [rsa, other] = tags;
         if !tags.contains(&signature.tag) {
+            let expected = match tags {
+                [one, two] => format!("{one} or {two}"),
+                many => many
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            };
             bail!(
-                "rpm: tag {} does not hold a {what} signature (expected {rsa} or {other})",
-                signature.tag
+                "rpm: tag {} does not hold a {what} signature (expected {})",
+                signature.tag,
+                expected
             );
         }
-        entries.push(Entry {
-            tag: signature.tag,
-            kind: TYPE_BIN,
-            count: as_u32(signature.packet.len())?,
-            data: signature.packet.clone(),
+        entries.push(if signature.tag == RPM_TAG_OPENPGP {
+            encode_strings(&signature.packet)?
+        } else {
+            Entry {
+                tag: signature.tag,
+                kind: TYPE_BIN,
+                count: as_u32(signature.packet.len())?,
+                data: signature.packet.clone(),
+            }
         });
     }
     serialize(&package, entries)
+}
+
+/// The signature packets of a tag 278 entry, joined: each of its strings is
+/// the base64 of one packet.
+fn decode_strings(data: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for text in data.split(|&b| b == 0).filter(|text| !text.is_empty()) {
+        out.extend(
+            STANDARD
+                .decode(text)
+                .context("rpm: a signature under tag 278 is not base64")?,
+        );
+    }
+    Ok(out)
+}
+
+/// The tag 278 entry holding `signatures`, one string for each packet.
+fn encode_strings(signatures: &[u8]) -> Result<Entry> {
+    let mut data = Vec::new();
+    let mut count = 0usize;
+    for packet in packets(signatures) {
+        data.extend_from_slice(STANDARD.encode(packet).as_bytes());
+        data.push(0);
+        count += 1;
+    }
+    if count == 0 {
+        bail!("rpm: the signature for tag 278 is not a whole OpenPGP packet");
+    }
+    Ok(Entry {
+        tag: RPM_TAG_OPENPGP,
+        kind: TYPE_STRING_ARRAY,
+        count: as_u32(count)?,
+        data,
+    })
 }

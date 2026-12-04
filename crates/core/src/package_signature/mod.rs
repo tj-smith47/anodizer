@@ -6,7 +6,7 @@
 //! | Format | Where the signature is | What it signs |
 //! |---|---|---|
 //! | deb | the last `ar` member, `_gpgorigin`, `_gpgmaint` or `_gpgarchive`: an ASCII-armored OpenPGP signature | the bodies of the first three members, joined |
-//! | rpm | signature-header tags 268 (267) and 1002 (1005): binary OpenPGP signatures | the main header, and the main header with the payload |
+//! | rpm | signature-header tags 268 (267) and 1002 (1005): binary OpenPGP signatures; tag 278 in a version 6 package: base64 OpenPGP signatures | the main header, and the main header with the payload |
 //! | apk | the leading gzip member, a tar entry `.SIGN.RSA.<key name>`: an RSA PKCS#1 v1.5 SHA-1 signature | the control gzip member as written |
 //!
 //! Every function works on the package bytes in memory and starts no
@@ -49,15 +49,15 @@ use std::fmt;
 use anyhow::{Result, bail};
 use sha2::{Digest as _, Sha256};
 
-pub use apk::{apk_entry_name, apk_maintainer_address};
+pub use apk::{APK_ENTRY_NAME_MAX, apk_entry_name, apk_maintainer_address};
 pub use deb::{AR_MAGIC, ArMember, ar_member_at, deb_member_name};
 pub use openpgp::{
     ALGORITHM_RSA, ALGORITHM_RSA_SIGN_ONLY, armor_signature, dearmor_signature, issuer_key_ids,
-    public_key_algorithm,
+    public_key_algorithm, sole_signature_issuers,
 };
 pub use rpm::{
-    RPM_LEAD_LEN, RPM_LEAD_MAGIC, RPM_TAG_HEADER_DSA, RPM_TAG_HEADER_RSA, RPM_TAG_PAYLOAD_DSA,
-    RPM_TAG_PAYLOAD_RSA, RpmTagStyle, rpm_header_section_end,
+    RPM_LEAD_LEN, RPM_LEAD_MAGIC, RPM_TAG_HEADER_DSA, RPM_TAG_HEADER_RSA, RPM_TAG_OPENPGP,
+    RPM_TAG_PAYLOAD_DSA, RPM_TAG_PAYLOAD_RSA, RpmTagStyle, rpm_header_section_end,
 };
 
 /// A package format whose signature lives inside the package file.
@@ -98,12 +98,13 @@ impl fmt::Display for PackageFormat {
 /// One OpenPGP signature in an rpm signature header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpmSignature {
-    /// The signature-header tag holding it: [`RPM_TAG_HEADER_RSA`] or
-    /// [`RPM_TAG_HEADER_DSA`] for a header signature,
+    /// The signature-header tag holding it: [`RPM_TAG_HEADER_RSA`],
+    /// [`RPM_TAG_HEADER_DSA`] or [`RPM_TAG_OPENPGP`] for a header signature,
     /// [`RPM_TAG_PAYLOAD_RSA`] or [`RPM_TAG_PAYLOAD_DSA`] for a header and
     /// payload signature.
     pub tag: u32,
-    /// The binary OpenPGP signature packet.
+    /// The binary OpenPGP signature packet; under [`RPM_TAG_OPENPGP`], every
+    /// packet the tag holds, joined.
     pub packet: Vec<u8>,
 }
 
@@ -237,12 +238,16 @@ pub fn messages(format: PackageFormat, bytes: &[u8]) -> Result<Messages> {
 ///
 /// - deb: every `_gpg*` member is removed and the new one is written last,
 ///   under `member`.
-/// - rpm: tags 267, 268, 1002 and 1005 are removed and the given signatures
-///   written under their own tags; a `None` leaves that signature out.
+/// - rpm: tags 267, 268, 278, 1002 and 1005 are removed and the given
+///   signatures written under their own tags; a `None` leaves that signature
+///   out. A package rpmbuild built keeps the length of its signature header:
+///   the reserved space (tag 999 or 1008) shrinks and grows by what the
+///   signatures take, as `rpmsign` writes it.
 /// - apk: the signature member is written first, under `entry`. A package
 ///   that already holds exactly this signature is returned unchanged;
-///   otherwise the member is compressed again, so its compressed bytes
-///   differ from nfpm's while its tar stream is the one nfpm writes.
+///   otherwise the member is written again as stored (uncompressed) gzip,
+///   so its bytes differ from nfpm's while its tar stream is the one nfpm
+///   writes, and no compression library decides them.
 ///
 /// Writing back what [`read`] returned gives the input bytes.
 ///
@@ -274,7 +279,8 @@ pub fn replace(
 }
 
 /// The package with no embedded signature. A package that has none comes
-/// back byte for byte, as does one nfpm built unsigned.
+/// back byte for byte, as does one nfpm built unsigned; a `.deb` whose last
+/// member has an odd size and no padding byte gains that byte.
 ///
 /// # Errors
 ///
@@ -295,7 +301,10 @@ pub fn strip(format: PackageFormat, bytes: &[u8]) -> Result<Vec<u8>> {
 ///
 /// The bytes are not a package of `format`.
 pub fn unsigned_sha256(format: PackageFormat, bytes: &[u8]) -> Result<String> {
-    Ok(crate::hashing::hex_lower(&Sha256::digest(strip(
-        format, bytes,
-    )?)))
+    Ok(package_sha256(&strip(format, bytes)?))
+}
+
+/// The lower-case hex SHA-256 of a package's bytes as given.
+pub fn package_sha256(bytes: &[u8]) -> String {
+    crate::hashing::hex_lower(&Sha256::digest(bytes))
 }

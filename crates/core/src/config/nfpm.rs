@@ -639,7 +639,7 @@ crate::redact::debug_redacted!(NfpmSignatureConfig {
 impl NfpmSignatureConfig {
     /// This signature with its templated fields rendered by `render`, for
     /// the config block `field` (`nfpms[0].rpm.signature`,
-    /// `srpm.signature`). `key_file` and `key_passphrase` are credentials
+    /// `srpms.signature`). `key_file` and `key_passphrase` are credentials
     /// and go through [`crate::git::render_secret`]: trimmed, an error naming
     /// the field when the template fails, and a blank render left unset so
     /// the stage's passphrase variable is read next. `key_name` is a public

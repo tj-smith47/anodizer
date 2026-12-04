@@ -1,6 +1,6 @@
 //! The leading `.SIGN.RSA.<key>` gzip member of an `.apk`.
 
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 
 use anyhow::{Context as _, Result, bail};
 use flate2::bufread::GzDecoder;
@@ -11,7 +11,11 @@ const GZIP_MAGIC: &[u8] = b"\x1f\x8b";
 const SIGNATURE_PREFIX: &str = ".SIGN.";
 const RSA_SHA1_PREFIX: &str = ".SIGN.RSA.";
 const BLOCK: usize = 512;
-const NAME_FIELD: std::ops::Range<usize> = 0..100;
+/// The longest tar entry name an `.apk` signature can carry, in bytes:
+/// `.SIGN.RSA.` and the key name with its `.rsa.pub` ending together.
+pub const APK_ENTRY_NAME_MAX: usize = 100;
+
+const NAME_FIELD: std::ops::Range<usize> = 0..APK_ENTRY_NAME_MAX;
 const SIZE_FIELD: std::ops::Range<usize> = 124..136;
 const CHECKSUM_FIELD: std::ops::Range<usize> = 148..156;
 
@@ -239,26 +243,34 @@ fn write_header(header: &mut [u8], name: &str, size: usize) -> Result<()> {
     Ok(())
 }
 
-/// Compress `tar` as one gzip member whose header carries the modification
-/// time and operating system of `sibling`, the control member, so the three
-/// members of the package keep one gzip header.
+/// Wrap `tar` as one gzip member of stored (uncompressed) deflate blocks
+/// whose header carries the modification time and operating system of
+/// `sibling`, the control member, so the three members of the package keep
+/// one gzip header. Every byte is written here, so the member is the same
+/// whatever compression library the build links.
 fn gzip_like(sibling: &[u8], tar: &[u8]) -> Result<Vec<u8>> {
-    let mtime = sibling
-        .get(4..8)
-        .map(|field| {
-            field
-                .iter()
-                .rev()
-                .fold(0u32, |n, &b| (n << 8) | u32::from(b))
-        })
-        .unwrap_or(0);
-    let os = sibling.get(9).copied().unwrap_or(255);
-    let mut encoder = flate2::GzBuilder::new()
-        .mtime(mtime)
-        .operating_system(os)
-        .write(Vec::new(), flate2::Compression::default());
-    encoder
-        .write_all(tar)
-        .and_then(|()| encoder.finish())
-        .context("apk: compress the signature member")
+    let mut out = Vec::with_capacity(tar.len() + 32);
+    // Magic, deflate, no flags.
+    out.extend_from_slice(&[0x1f, 0x8b, 8, 0]);
+    out.extend_from_slice(sibling.get(4..8).unwrap_or(&[0; 4]));
+    // No extra flags, then the operating system.
+    out.extend_from_slice(&[0, sibling.get(9).copied().unwrap_or(255)]);
+    // A stored block holds at most 65535 bytes; the last one is marked final.
+    let mut blocks = tar.chunks(usize::from(u16::MAX)).peekable();
+    if blocks.peek().is_none() {
+        out.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
+    }
+    while let Some(block) = blocks.next() {
+        let len = u16::try_from(block.len()).context("apk: a stored block over 65535 bytes")?;
+        out.push(u8::from(blocks.peek().is_none()));
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(block);
+    }
+    let mut crc = flate2::Crc::new();
+    crc.update(tar);
+    out.extend_from_slice(&crc.sum().to_le_bytes());
+    let size = u32::try_from(tar.len()).context("apk: a signature member over 4 GiB")?;
+    out.extend_from_slice(&size.to_le_bytes());
+    Ok(out)
 }

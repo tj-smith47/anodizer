@@ -6,7 +6,7 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
 
-use anodizer_core::harness_signing::path_for_subprocess_env;
+use anodizer_core::harness_signing::{path_for_subprocess_env, private_work_dir};
 use anodizer_core::log::StageLogger;
 use anodizer_core::run::ToolLimit;
 
@@ -41,7 +41,7 @@ impl ApkKey {
         log: &StageLogger,
         key_label: &str,
     ) -> Result<std::result::Result<Self, String>> {
-        let work = tempfile::tempdir().context("package-sign: create a work directory")?;
+        let work = private_work_dir().context("package-sign: create a work directory")?;
         let key = Self {
             program: program.to_string(),
             key_file: key_file.to_path_buf(),

@@ -141,3 +141,32 @@ impl EmbeddedSignatureRecord {
         Ok(text)
     }
 }
+
+/// Remove what a run that was ended while it wrote `path` left beside it:
+/// `fs_atomic::atomic_write` writes `<name>.<pid>.<nanos>.tmp` first and
+/// renames it, and a run killed between the two leaves that file in the
+/// dist, where a publisher's glob would pick it up.
+pub(super) fn remove_interrupted_writes(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let leftover = file
+            .to_str()
+            .and_then(|f| f.strip_prefix(name))
+            .and_then(|rest| rest.strip_prefix('.'))
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+            .and_then(|ids| ids.split_once('.'))
+            .is_some_and(|(pid, nanos)| {
+                let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+                digits(pid) && digits(nanos)
+            });
+        if leftover {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
