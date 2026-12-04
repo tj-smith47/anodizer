@@ -813,6 +813,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(path_env)]
     fn dropping_a_keyring_removes_its_directory_and_the_exit_path_removes_an_open_one() {
         let keyring = TempKeyring::create("test").unwrap();
         let root = keyring.home().parent().unwrap().to_path_buf();
