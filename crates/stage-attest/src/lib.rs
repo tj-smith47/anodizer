@@ -207,8 +207,125 @@ fn resolve_sha256(artifact: &Artifact, dry_run: bool) -> Result<String> {
 /// emit-mode in-toto statement). Excluded from the subject set so attestation
 /// never attests itself (self-reference / recursion across re-runs).
 pub fn is_attestation_output(artifact: &Artifact) -> bool {
-    artifact.metadata.contains_key("attestation_subjects")
-        || artifact.metadata.contains_key("attestation_statement")
+    anodizer_core::dist::ATTESTATION_OUTPUT_META
+        .iter()
+        .any(|key| artifact.metadata.contains_key(*key))
+}
+
+/// Why the stage writes no attestation file for `crate_name` in this run,
+/// as the config says it: no `attestations:` block, `enabled: false`, or a
+/// `skip` that holds for the crate. `None` when the stage attests the crate.
+///
+/// The stage's own run decides through this function, so a caller that asks
+/// before the stage runs gets the stage's answer.
+///
+/// ```no_run
+/// # fn main() -> anyhow::Result<()> {
+/// # let mut ctx: anodizer_core::context::Context = unimplemented!();
+/// if let Some(why) = anodizer_stage_attest::off_for(&mut ctx, "app")? {
+///     println!("no attestation for app: {why}");
+/// }
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// The `skip` template does not render, or the crate's scope cannot be
+/// entered.
+pub fn off_for(ctx: &mut Context, crate_name: &str) -> Result<Option<String>> {
+    let Some(cfg) = ctx.config.attestations.clone() else {
+        return Ok(Some("the config has no attestations block".to_string()));
+    };
+    if !cfg.enabled {
+        return Ok(Some("attestations.enabled is false".to_string()));
+    }
+    let Some(skip) = cfg.skip else {
+        return Ok(None);
+    };
+    // A templated skip of a workspace whose crates tag separately is read
+    // in each crate's scope, since each crate is attested on its own.
+    if skip.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx) {
+        let skipped = anodizer_core::entry_gate::artifact_gate_with(
+            ctx,
+            crate_name,
+            anodizer_core::entry_gate::gate_reads_version(&skip),
+            false,
+            |render| skip.try_evaluates_to_true(render),
+        )
+        .with_context(|| format!("evaluate skip expression for attest for crate {crate_name}"))?;
+        return Ok(skipped.then(|| format!("attestations.skip holds for crate '{crate_name}'")));
+    }
+    let skipped = skip
+        .try_evaluates_to_true(|s| ctx.render_template(s))
+        .context("evaluate skip expression for attest")?;
+    Ok(skipped.then(|| "attestations.skip is true".to_string()))
+}
+
+/// Fail when a package of the dist was signed again and an attestation file
+/// in the registry is still the one the build wrote: it names a digest no
+/// published package has. `written` holds the files this run wrote.
+fn refuse_stale_outputs(ctx: &mut Context, written: &[PathBuf]) -> Result<()> {
+    let rewritten = ctx.package_sign.rewritten.len();
+    if rewritten == 0 {
+        return Ok(());
+    }
+    let selected = ctx.options.selected_crates.clone();
+    let crates: Vec<String> = ctx
+        .config
+        .selected_crates(&selected)
+        .into_iter()
+        .map(|c| c.name.clone())
+        .collect();
+    let stale: Vec<(PathBuf, String)> = ctx
+        .artifacts
+        .all()
+        .iter()
+        .filter(|a| {
+            is_attestation_output(a) && crates.contains(&a.crate_name) && !written.contains(&a.path)
+        })
+        .map(|a| (a.path.clone(), a.crate_name.clone()))
+        .collect();
+    let Some((_, crate_name)) = stale.first() else {
+        return Ok(());
+    };
+    let why = off_for(ctx, crate_name)?.unwrap_or_else(|| {
+        format!("no artifact of crate '{crate_name}' matched attestations.artifacts")
+    });
+    anyhow::bail!(
+        "attest: {} still {} the digests the build recorded, and this run signed {} again and \
+         did not write {} again: {why}. Let the publish run write the attestation again, or \
+         remove the stale {} from the dist.",
+        stale
+            .iter()
+            .map(|(path, _)| anodizer_core::path_util::display_path(path))
+            .collect::<Vec<_>>()
+            .join(", "),
+        if stale.len() == 1 { "names" } else { "name" },
+        anodizer_core::text::count_noun(rewritten, "package", "packages"),
+        if stale.len() == 1 { "it" } else { "them" },
+        if stale.len() == 1 { "file" } else { "files" },
+    )
+}
+
+/// The line a publish run prints when it leaves `count` packages out of the
+/// attestation subjects: its package-sign stage signed none of them, since
+/// no selected publisher uploads a package, so they carry the signature of
+/// the build's throwaway key and are not the bytes the release publishes.
+pub fn packages_left_out_line(count: usize) -> String {
+    format!(
+        "left {} out of the attestation subjects — no selected publisher uploads a package",
+        anodizer_core::text::count_noun(count, "package", "packages")
+    )
+}
+
+/// Whether `artifact` is a package the package-sign stage of this run left
+/// unsigned by the release key (see [`packages_left_out_line`]).
+fn left_unsigned_for_no_consumer(ctx: &Context, artifact: &Artifact) -> bool {
+    ctx.package_sign.no_consumer
+        && matches!(
+            artifact.kind,
+            ArtifactKind::LinuxPackage | ArtifactKind::SourceRpm
+        )
 }
 
 /// Whether `crate_name` registered any artifact in this run.
@@ -233,12 +350,15 @@ fn crate_has_artifacts(ctx: &Context, crate_name: &str) -> bool {
 /// and attestation's own outputs (no self-attestation). De-duplicates by name
 /// so a kind that registers the same file twice doesn't produce a duplicate
 /// subject. Sorted by name for byte-stable output.
+///
+/// The second value counts the packages left out because no selected
+/// publisher uploads a package ([`packages_left_out_line`]).
 fn collect_subjects(
     ctx: &Context,
     crate_name: &str,
     selected: Option<&[AttestationArtifactKind]>,
     dry_run: bool,
-) -> Result<Vec<Subject>> {
+) -> Result<(Vec<Subject>, usize)> {
     let kinds: Vec<ArtifactKind> = match selected {
         Some(sel) => sel
             .iter()
@@ -250,6 +370,7 @@ fn collect_subjects(
 
     let mut subjects: Vec<Subject> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut left_out = 0usize;
 
     for kind in kinds {
         for artifact in ctx.artifacts.by_kind_and_crate(kind, crate_name) {
@@ -271,6 +392,10 @@ fn collect_subjects(
             if !seen.insert(artifact.name.clone()) {
                 continue;
             }
+            if left_unsigned_for_no_consumer(ctx, artifact) {
+                left_out += 1;
+                continue;
+            }
             let sha256 = resolve_sha256(artifact, dry_run)?;
             subjects.push(Subject {
                 name: artifact.name.clone(),
@@ -280,7 +405,7 @@ fn collect_subjects(
     }
 
     subjects.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(subjects)
+    Ok((subjects, left_out))
 }
 
 // Output naming (per-crate clobber avoidance)
@@ -334,11 +459,11 @@ impl Stage for AttestStage {
         let log = ctx.logger("attest");
 
         let Some(cfg) = ctx.config.attestations.clone() else {
-            return Ok(());
+            return refuse_stale_outputs(ctx, &[]);
         };
         if !cfg.enabled {
             log.verbose("skipped attestations — disabled");
-            return Ok(());
+            return refuse_stale_outputs(ctx, &[]);
         }
 
         // A templated skip of a workspace whose crates tag separately is read
@@ -349,7 +474,7 @@ impl Stage for AttestStage {
             s.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx)
         });
         if per_crate_skip.is_none() && ctx.skip_with_log(&skip, &log, "attest")? {
-            return Ok(());
+            return refuse_stale_outputs(ctx, &[]);
         }
 
         let mode = cfg.resolved_mode();
@@ -384,20 +509,10 @@ impl Stage for AttestStage {
         let selected_desc = describe_selection(selected.as_deref());
 
         let mut new_artifacts: Vec<Artifact> = Vec::new();
+        let mut packages_left_out = 0usize;
 
         for crate_name in &crates {
-            if let Some(skip) = per_crate_skip.as_ref()
-                && anodizer_core::entry_gate::artifact_gate_with(
-                    ctx,
-                    crate_name,
-                    anodizer_core::entry_gate::gate_reads_version(skip),
-                    false,
-                    |render| skip.try_evaluates_to_true(render),
-                )
-                .with_context(|| {
-                    format!("evaluate skip expression for attest for crate {crate_name}")
-                })?
-            {
+            if per_crate_skip.is_some() && off_for(ctx, crate_name)?.is_some() {
                 anodizer_core::entry_gate::report_crate_skip(
                     ctx, &log, "attest", "attest", crate_name,
                 );
@@ -407,7 +522,39 @@ impl Stage for AttestStage {
             let ctx: &mut Context = &mut scope;
             let tag = ctx.template_vars().get("Tag").cloned().unwrap_or_default();
             let version = ctx.version();
-            let subjects = collect_subjects(ctx, crate_name, selected.as_deref(), dry_run)?;
+            let (subjects, left_out) =
+                collect_subjects(ctx, crate_name, selected.as_deref(), dry_run)?;
+            packages_left_out += left_out;
+            // A crate whose only subjects are packages left out has nothing
+            // to attest on this leg, which the line after the loop says. The
+            // files the build wrote name those packages, so they go.
+            if subjects.is_empty() && left_out > 0 {
+                let stale: Vec<PathBuf> = [
+                    AttestationConfig::SUBJECTS_MANIFEST_NAME,
+                    AttestationConfig::STATEMENT_NAME,
+                ]
+                .iter()
+                .map(|base| dist.join(output_name(base, crate_name, multi_crate)))
+                .collect();
+                ctx.artifacts.remove_by_paths(&stale);
+                if !dry_run {
+                    for path in &stale {
+                        match std::fs::remove_file(path) {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(e) => {
+                                return Err(e).with_context(|| {
+                                    format!(
+                                        "attest: remove {}",
+                                        anodizer_core::path_util::display_path(path)
+                                    )
+                                });
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             if subjects.is_empty() {
                 // Enabled but nothing matched: log a warn (not a silent
                 // verbose line) so a misconfigured filter doesn't ship a passing
@@ -468,6 +615,11 @@ impl Stage for AttestStage {
             }
         }
 
+        if packages_left_out > 0 {
+            log.status(&packages_left_out_line(packages_left_out));
+        }
+
+        let written: Vec<PathBuf> = new_artifacts.iter().map(|a| a.path.clone()).collect();
         for a in new_artifacts {
             // The emit-mode statement is an UploadableFile, which the registry
             // does NOT collapse on re-add (a same-path UploadableFile is a real
@@ -486,7 +638,7 @@ impl Stage for AttestStage {
             }
             ctx.artifacts.add(a);
         }
-        Ok(())
+        refuse_stale_outputs(ctx, &written)
     }
 }
 

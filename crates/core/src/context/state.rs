@@ -414,3 +414,24 @@ fn unrooted_project_dir() -> std::path::PathBuf {
 pub(crate) fn refuse_unrooted_context() -> ! {
     panic!("{UNROOTED_CONTEXT}")
 }
+
+/// What the package-sign stage of a publish run left for the stages after
+/// it. Empty in every run that builds its packages itself.
+///
+/// ```
+/// use anodizer_core::context::PackageSignState;
+///
+/// let state = PackageSignState::default();
+/// assert!(!state.no_consumer && state.rewritten.is_empty());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackageSignState {
+    /// The stage left every package as the dist held it because no selected
+    /// publisher uploads a package, so the packages still carry the
+    /// signature of the build's throwaway key.
+    pub no_consumer: bool,
+    /// The registry paths of the packages whose embedded signature this run
+    /// writes again, or an earlier publish run over the same dist wrote
+    /// again: every file made from their digests has to be written again.
+    pub rewritten: Vec<std::path::PathBuf>,
+}

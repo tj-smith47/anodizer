@@ -962,7 +962,8 @@ fn dry_run_uses_placeholder_for_unwritten_sidecar() {
         Some(&[AttestationArtifactKind::Checksum]),
         true,
     )
-    .expect("dry-run subject collection must not hash unwritten sidecars");
+    .expect("dry-run subject collection must not hash unwritten sidecars")
+    .0;
 
     let subject = subjects
         .iter()
@@ -1020,7 +1021,8 @@ fn collect_subjects_skips_appbundle_directory() {
     assert!(msi.exists());
 
     let subjects = collect_subjects(&ctx, "anodizer", None, false)
-        .expect("subject collection must not hash a .app directory");
+        .expect("subject collection must not hash a .app directory")
+        .0;
 
     assert!(
         subjects.iter().any(|s| s.name == "anodizer_amd64.msi"),
@@ -1274,6 +1276,7 @@ fn a_crates_subjects_do_not_depend_on_the_crates_the_run_selected_in_every_confi
             );
             collect_subjects(&ctx, "core", Some(&selected), false)
                 .unwrap()
+                .0
                 .into_iter()
                 .map(|s| (s.name, s.digest.sha256))
                 .collect::<Vec<_>>()
@@ -1293,5 +1296,181 @@ fn a_crates_subjects_do_not_depend_on_the_crates_the_run_selected_in_every_confi
             ["core_1.0.0_linux_amd64.tar.gz"],
             "{mode}"
         );
+    }
+}
+
+/// A context of `mode` with attestations on, an archive and a deb per crate.
+fn publish_leg(
+    mode: &str,
+    skip: Option<anodizer_core::config::StringOrBool>,
+) -> (
+    tempfile::TempDir,
+    anodizer_core::context::Context,
+    Vec<String>,
+) {
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+
+    let repo = two_family_repo();
+    let dist = repo.path().join("dist");
+    fs::create_dir_all(&dist).unwrap();
+    let mut config = scope_mode_config(mode, |_| {});
+    config.dist = dist.clone();
+    let mut attest = attest_config(AttestationMode::Subjects, None);
+    attest.skip = skip;
+    config.attestations = Some(attest);
+    let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+    let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+    for krate in &crates {
+        add_artifact(
+            &mut ctx,
+            &dist,
+            ArtifactKind::Archive,
+            &format!("{krate}.tar.gz"),
+            krate,
+            krate.as_bytes(),
+        );
+        add_artifact(
+            &mut ctx,
+            &dist,
+            ArtifactKind::LinuxPackage,
+            &format!("{krate}.deb"),
+            krate,
+            b"deb",
+        );
+    }
+    (repo, ctx, crates)
+}
+
+/// The subject names of every subjects manifest under the dist of `ctx`.
+fn subject_names(ctx: &anodizer_core::context::Context) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(&ctx.config.dist)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.to_string_lossy()
+                .ends_with(AttestationConfig::SUBJECTS_MANIFEST_NAME)
+        })
+        .flat_map(|p| {
+            serde_json::from_slice::<Vec<Subject>>(&fs::read(p).unwrap())
+                .unwrap()
+                .into_iter()
+                .map(|s| s.name)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// A publish leg whose package-sign stage signed nothing, since no selected
+/// publisher uploads a package, attests no package and says so once; any
+/// other run attests the packages.
+#[test]
+fn a_leg_that_uploads_no_package_leaves_packages_out_of_the_subjects_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::SCOPE_MODES;
+
+    for mode in SCOPE_MODES {
+        for no_consumer in [true, false] {
+            let (_repo, mut ctx, crates) = publish_leg(mode, None);
+            ctx.package_sign.no_consumer = no_consumer;
+            let cap = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(cap.clone());
+            AttestStage.run(&mut ctx).unwrap();
+
+            let mut want: Vec<String> = crates.iter().map(|c| format!("{c}.tar.gz")).collect();
+            if !no_consumer {
+                want.extend(crates.iter().map(|c| format!("{c}.deb")));
+            }
+            want.sort();
+            assert_eq!(
+                subject_names(&ctx),
+                want,
+                "{mode} no_consumer={no_consumer}"
+            );
+
+            let lines: Vec<String> = cap
+                .all_messages()
+                .into_iter()
+                .map(|(_, m)| m)
+                .filter(|m| m.contains("out of the attestation subjects"))
+                .collect();
+            let want_lines = if no_consumer {
+                vec![packages_left_out_line(crates.len())]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(lines, want_lines, "{mode} no_consumer={no_consumer}");
+        }
+    }
+    assert_eq!(
+        packages_left_out_line(1),
+        "left 1 package out of the attestation subjects — no selected publisher uploads a package"
+    );
+}
+
+/// Once a package of the dist was signed again, an attestation file the
+/// build wrote and this run does not write again stops the run, naming the
+/// file and the config that kept the stage from writing it.
+#[test]
+fn a_stale_attestation_file_is_refused_once_a_package_was_signed_again_in_every_config_mode() {
+    use anodizer_core::config::StringOrBool;
+    use anodizer_core::test_helpers::tag_families::SCOPE_MODES;
+
+    for mode in SCOPE_MODES {
+        for (skip, enabled, why) in [
+            (
+                Some(StringOrBool::Bool(true)),
+                true,
+                "attestations.skip is true",
+            ),
+            (None, false, "attestations.enabled is false"),
+        ] {
+            let (_repo, mut ctx, crates) = publish_leg(mode, skip);
+            ctx.config.attestations.as_mut().unwrap().enabled = enabled;
+            let dist = ctx.config.dist.clone();
+            let stale = dist.join(AttestationConfig::SUBJECTS_MANIFEST_NAME);
+            fs::write(&stale, b"[]\n").unwrap();
+            ctx.artifacts.add(manifest_artifact(
+                stale.clone(),
+                AttestationConfig::SUBJECTS_MANIFEST_NAME.to_string(),
+                &crates[0],
+            ));
+
+            // No package was signed again: the build's file is still right.
+            AttestStage.run(&mut ctx).unwrap();
+
+            ctx.package_sign.rewritten = vec![dist.join(format!("{}.deb", crates[0]))];
+            let err = format!("{:#}", AttestStage.run(&mut ctx).unwrap_err());
+            assert_eq!(
+                err,
+                format!(
+                    "attest: {} still names the digests the build recorded, and this run signed \
+                     1 package again and did not write it again: {why}. Let the publish run \
+                     write the attestation again, or remove the stale file from the dist.",
+                    anodizer_core::path_util::display_path(&stale)
+                ),
+                "{mode}"
+            );
+            assert_eq!(off_for(&mut ctx, &crates[0]).unwrap().as_deref(), Some(why));
+        }
+
+        // A run that writes the file again passes, whatever the registry held.
+        let (_repo, mut ctx, crates) = publish_leg(mode, None);
+        let dist = ctx.config.dist.clone();
+        ctx.package_sign.rewritten = vec![dist.join(format!("{}.deb", crates[0]))];
+        AttestStage.run(&mut ctx).unwrap();
+        let outputs: Vec<PathBuf> = ctx
+            .artifacts
+            .all()
+            .iter()
+            .filter(|a| is_attestation_output(a))
+            .map(|a| a.path.clone())
+            .collect();
+        assert!(!outputs.is_empty(), "{mode}");
+        // A second run finds each file in the registry and writes it again.
+        AttestStage.run(&mut ctx).unwrap();
+        assert_eq!(off_for(&mut ctx, &crates[0]).unwrap(), None, "{mode}");
     }
 }

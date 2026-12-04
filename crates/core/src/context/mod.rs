@@ -125,6 +125,9 @@ pub struct Context {
     /// read `succeeded` while this slot records whether the published release
     /// has unverified defects to investigate.
     pub verify_release: Option<VerifyReleaseSummary>,
+    /// What the package-sign stage of a publish run over a preserved dist
+    /// did, for the checksum and attest stages after it.
+    pub package_sign: PackageSignState,
     /// Pre-submitter verify-release gate, installed once by the CLI's
     /// pipeline-composition layer right after construction (never by a
     /// stage). Invoked by `stage-publish`'s dispatcher immediately before
@@ -323,6 +326,7 @@ impl Context {
             head_family_tags: std::collections::BTreeMap::new(),
             release_stops: Vec::new(),
             verify_release: None,
+            package_sign: PackageSignState::default(),
             verify_gate: None,
             run_record_flush: None,
             run_record_priors: Default::default(),

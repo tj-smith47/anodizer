@@ -26,6 +26,10 @@ pub const CONTEXT_JSON: &str = "context.json";
 /// again or stripped, each with the digest it had in the preserved dist.
 pub const EMBEDDED_SIGNATURES_JSON: &str = "embedded-signatures.json";
 
+/// The artifact metadata keys the attest stage sets on its own outputs: the
+/// subjects manifest and the in-toto statement.
+pub const ATTESTATION_OUTPUT_META: [&str; 2] = ["attestation_subjects", "attestation_statement"];
+
 /// `./dist/run-<id>/report.json` — the publish run's replay report.
 pub const REPORT_JSON: &str = "report.json";
 
