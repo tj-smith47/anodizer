@@ -26,7 +26,9 @@ inputs:
     description: >-
       "true to start mozilla-actions/sccache-action and name sccache as the
       rustc wrapper for every later step of the job, through GITHUB_ENV; a job
-      names no wrapper of its own. Leave false for coverage: sccache's
+      names no wrapper of its own. When the sccache server cannot start (the
+      cache backend refuses its startup read), no wrapper is named, a warning
+      says so and the job builds without the compiler cache. Leave false for coverage: sccache's
       compile cache masks the source llvm-cov must instrument. Neither happens
       on a Windows runner: a rustc command line longer than Windows' 32,767
       characters reaches the wrapper as an argument file, and sccache expands it
@@ -94,10 +96,23 @@ runs:
       if: ${{ inputs.sccache == 'true' && runner.os != 'Windows' }}
       uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
+    # The sccache server reads its storage once when it starts and refuses to
+    # start when that read fails (GitHub's cache answering ServerBusy), which
+    # fails every compile run through the wrapper. A cache error after startup
+    # only costs a miss, so the job names the wrapper when the server starts
+    # and builds without the cache when it does not.
     - name: Name sccache as the rustc wrapper
       if: ${{ inputs.sccache == 'true' && runner.os != 'Windows' }}
       shell: bash
-      run: printf '%s\n' 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
+      run: |
+        sccache --stop-server >/dev/null 2>&1 || true
+        if started=$(sccache --start-server 2>&1); then
+          printf '%s\n' 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
+        else
+          reason=$(grep -m1 'error:' <<<"$started" || true)
+          reason=${reason#sccache: error: }
+          echo "::warning title=sccache unavailable::sccache could not start (${reason:-no error printed}); this job builds without the compiler cache"
+        fi
 
     - name: Cache cargo build artifacts
       if: ${{ inputs.cache == 'true' }}

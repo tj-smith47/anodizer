@@ -789,8 +789,10 @@ GITHUB_PATH_WRITES=(
     $'.github/actions/setup-rust/action.yml\tInstall zig\tprintf \'%s\\n\' "$dir" >> "$GITHUB_PATH"\tdir="${RUNNER_TEMP:-/tmp}/zig"'
 )
 # The one place a rustc wrapper is named: setup-rust exports sccache for
-# every later step of a job that starts sccache, as <file> TAB <step name>
-# TAB <the line, trimmed>.
+# every later step of a job whose sccache server started, as <file> TAB
+# <step name> TAB <the line, trimmed>. SCCACHE_PROBE is the line that
+# starts the server, and the export is the one line of its success branch.
+SCCACHE_PROBE='if started=$(sccache --start-server 2>&1); then'
 GITHUB_ENV_WRITES=(
     $'.github/actions/setup-rust/action.yml\tName sccache as the rustc wrapper\tprintf \'%s\\n\' \'RUSTC_WRAPPER=sccache\' >> "$GITHUB_ENV"'
 )
@@ -1243,6 +1245,28 @@ start_if=$(yqr -r '[.runs.steps[]? | select((.uses // "") | test("^mozilla-actio
 export_if=$(yqr -r '[.runs.steps[]? | select(.name == "Name sccache as the rustc wrapper") | .if // ""] | .[]' "$SETUP_RUST")
 if [[ -z "$start_if" || "$start_if" != "$export_if" ]] || ! condition_requires "$start_if" "inputs.sccache=='true'" "runner.os!='windows'"; then
     fail "lint flags: ${SETUP_RUST} must start sccache and run 'Name sccache as the rustc wrapper' under one if: whose top-level && holds inputs.sccache == 'true' and runner.os != 'Windows', with no ||, so sccache starts only in a job that asks for it and never on a Windows runner; found [${start_if}] and [${export_if}]."
+fi
+
+# The sccache server reads its storage when it starts and refuses to start
+# when the read fails (GitHub's cache answering ServerBusy), which fails
+# every compile run through the wrapper. The export therefore sits between
+# the probe line and its `else`, so a job whose server did not start names
+# no wrapper and builds without the cache.
+mapfile -t export_rows < <(yqr -r '.runs.steps[]? | select(.name == "Name sccache as the rustc wrapper") | .run // ""' "$SETUP_RUST")
+export_at=-1
+probe_at=-1
+for i in "${!export_rows[@]}"; do
+    row="${export_rows[i]}"
+    row="${row#"${row%%[![:space:]]*}"}"
+    row="${row%"${row##*[![:space:]]}"}"
+    export_rows[i]="$row"
+    [[ "$row" == "${GITHUB_ENV_WRITES[0]##*$'\t'}" ]] && export_at=$i
+    [[ "$row" == "$SCCACHE_PROBE" ]] && probe_at=$i
+done
+if (( export_at >= 0 && probe_at < 0 )); then
+    fail "lint flags: ${SETUP_RUST} step 'Name sccache as the rustc wrapper' writes RUSTC_WRAPPER=sccache with no \`${SCCACHE_PROBE}\` line in front of it, so a cache backend that refuses the sccache server at startup fails every compile of the job. Start the server with that line and write the wrapper in its success branch."
+elif (( export_at >= 0 )) && { (( probe_at != export_at - 1 )) || [[ "${export_rows[export_at + 1]:-}" != else ]]; }; then
+    fail "lint flags: ${SETUP_RUST} step 'Name sccache as the rustc wrapper' writes RUSTC_WRAPPER=sccache outside the success branch of \`${SCCACHE_PROBE}\`, so a job whose sccache server did not start still names the wrapper and fails every compile. Write it on the line after the probe, with \`else\` on the line after it."
 fi
 
 # The repository's scripts, which a workflow or the Taskfile runs by path.

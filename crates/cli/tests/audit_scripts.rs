@@ -4668,6 +4668,11 @@ fn every_lockstep_case_table_is_cut_into_parts_of_at_most_four_runs() {
             lockstep_audit_reads_the_sccache_guard_as_a_conjunction_cases::PARTS,
         ),
         (
+            "sccache_probe_cases",
+            sccache_probe_cases(),
+            lockstep_audit_holds_the_wrapper_export_to_the_sccache_startup_probe_cases::PARTS,
+        ),
+        (
             "lint_flag_cases",
             lint_flag_cases(),
             lockstep_audit_fails_lint_flags_set_outside_the_repository_configs_cases::PARTS,
@@ -5005,6 +5010,57 @@ lockstep_parts!(
     lockstep_audit_reads_the_sccache_guard_as_a_conjunction_cases,
     sccache_guard_cases,
     [part_1, part_2, part_3, part_4]
+);
+
+/// The sccache server reads its storage when it starts and refuses to start
+/// when the read fails (GitHub's cache answering `ServerBusy`), which fails
+/// every compile run through the wrapper. setup-rust therefore starts the
+/// server first and writes `RUSTC_WRAPPER=sccache` only in the success branch
+/// of that probe: the step as committed passes, a write with no probe fails,
+/// and so does a write beside the probe but outside its success branch.
+fn sccache_probe_cases() -> Vec<LockstepCase> {
+    let setup_rust = ".github/actions/setup-rust/action.yml";
+    let probe = "        if started=$(sccache --start-server 2>&1); then\n";
+    let export = "          printf '%s\\n' 'RUSTC_WRAPPER=sccache' >> \"$GITHUB_ENV\"\n";
+    let branch = format!("{probe}{export}        else\n");
+    let no_probe = "with no `if started=$(sccache --start-server 2>&1); then` line in front of it, so a cache backend that refuses the sccache server at startup fails every compile of the job";
+    let outside = "writes RUSTC_WRAPPER=sccache outside the success branch of `if started=$(sccache --start-server 2>&1); then`, so a job whose sccache server did not start still names the wrapper";
+    let fails = |from: &str, to: &str, finding: &str| {
+        LockstepCase::replace(setup_rust, from, to, 1).with(&[finding])
+    };
+    vec![
+        LockstepCase::unchanged(setup_rust, 0).without(&[no_probe, outside]),
+        // The write alone, as the step was before the probe.
+        fails(
+            &branch,
+            &format!("        if true; then\n{export}        else\n"),
+            no_probe,
+        ),
+        // A probe that starts no server.
+        fails(
+            probe,
+            "        if started=$(sccache --show-stats 2>&1); then\n",
+            no_probe,
+        ),
+        // The write in the failure branch.
+        fails(
+            &branch,
+            &format!("{probe}          :\n        else\n{export}"),
+            outside,
+        ),
+        // The write ahead of the probe, whatever the probe answers.
+        fails(
+            &branch,
+            &format!("{export}{probe}          :\n        else\n"),
+            outside,
+        ),
+    ]
+}
+
+lockstep_parts!(
+    lockstep_audit_holds_the_wrapper_export_to_the_sccache_startup_probe_cases,
+    sccache_probe_cases,
+    [part_1, part_2]
 );
 
 /// RUSTFLAGS and its kin, CLIPPY_CONF_DIR, CLIPPY_ARGS, CARGO_HOME and a

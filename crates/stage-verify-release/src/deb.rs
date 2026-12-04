@@ -13,13 +13,11 @@
 
 use std::io::Read;
 
+use anodizer_core::package_signature::{AR_MAGIC, ar_member_at};
 use anyhow::{Context, Result};
 
 /// ELF magic — the first four bytes of every ELF file.
 const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
-
-/// Length of an `ar` global header (`!<arch>\n`).
-const AR_MAGIC: &[u8] = b"!<arch>\n";
 
 /// Find and decompress the `data.tar.*` member of a `.deb`'s `ar` archive,
 /// returning the raw tar bytes.
@@ -33,32 +31,13 @@ pub fn find_data_tar(deb_bytes: &[u8]) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     let mut pos = AR_MAGIC.len();
-    while pos + 60 <= deb_bytes.len() {
-        // ar header: 16-byte name, then fields, with the size at offset 48
-        // (10 bytes, decimal ASCII) and a 2-byte `\x60\n` terminator at 58.
-        let header = &deb_bytes[pos..pos + 60];
-        let name = std::str::from_utf8(&header[0..16])
-            .unwrap_or("")
-            .trim_end_matches(' ')
-            .trim_end_matches('/')
-            .to_string();
-        let size: usize = std::str::from_utf8(&header[48..58])
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .context("verify-release: parse ar member size in .deb")?;
-        let data_start = pos + 60;
-        let data_end = data_start
-            .checked_add(size)
-            .filter(|&e| e <= deb_bytes.len())
-            .context("verify-release: ar member size overruns .deb")?;
-        let member = &deb_bytes[data_start..data_end];
-
-        if let Some(decompressed) = decompress_data_tar(&name, member)? {
+    while let Some(member) =
+        ar_member_at(deb_bytes, pos).context("verify-release: read an ar member of the .deb")?
+    {
+        if let Some(decompressed) = decompress_data_tar(&member.name, member.body)? {
             return Ok(Some(decompressed));
         }
-
-        // ar members are padded to an even byte boundary.
-        pos = data_end + (size & 1);
+        pos = member.end;
     }
     Ok(None)
 }

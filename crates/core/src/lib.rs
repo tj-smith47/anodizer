@@ -53,6 +53,7 @@ pub mod libc_check;
 pub mod license;
 pub mod log;
 pub mod macho_check;
+pub mod package_signature;
 pub mod packagers;
 pub mod parallel;
 pub mod partial;

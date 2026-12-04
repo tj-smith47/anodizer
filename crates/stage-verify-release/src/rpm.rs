@@ -14,16 +14,8 @@
 
 use std::io::Read;
 
+use anodizer_core::package_signature::{RPM_LEAD_LEN, RPM_LEAD_MAGIC, rpm_header_section_end};
 use anyhow::{Context, Result};
-
-/// RPM lead magic — the first four bytes of every `.rpm`.
-const RPM_LEAD_MAGIC: &[u8; 4] = b"\xed\xab\xee\xdb";
-
-/// RPM header-section magic (signature and main headers both start with it).
-const RPM_HEADER_MAGIC: &[u8; 4] = b"\x8e\xad\xe8\x01";
-
-/// Byte length of the fixed rpm lead.
-const LEAD_LEN: usize = 96;
 
 /// Extract the largest ELF member from an `.rpm`'s cpio payload, or `None`
 /// when the input is not a parseable rpm / carries no ELF / uses a codec not
@@ -41,17 +33,17 @@ pub fn payload_largest_elf(rpm_bytes: &[u8]) -> Result<Option<Vec<u8>>> {
 /// Locate the compressed payload: skip the lead, the signature header
 /// (8-byte aligned), and the main header.
 fn find_payload(rpm_bytes: &[u8]) -> Result<Option<Vec<u8>>> {
-    if !rpm_bytes.starts_with(RPM_LEAD_MAGIC) || rpm_bytes.len() < LEAD_LEN {
+    if !rpm_bytes.starts_with(RPM_LEAD_MAGIC) || rpm_bytes.len() < RPM_LEAD_LEN {
         return Ok(None);
     }
-    let sig_end = match header_section_end(rpm_bytes, LEAD_LEN)? {
+    let sig_end = match rpm_header_section_end(rpm_bytes, RPM_LEAD_LEN)? {
         Some(end) => end,
         None => return Ok(None),
     };
     // Only the signature header is padded to an 8-byte boundary; the main
     // header follows the padding directly and the payload follows it raw.
     let main_start = sig_end.div_ceil(8) * 8;
-    let payload_start = match header_section_end(rpm_bytes, main_start)? {
+    let payload_start = match rpm_header_section_end(rpm_bytes, main_start)? {
         Some(end) => end,
         None => return Ok(None),
     };
@@ -59,30 +51,6 @@ fn find_payload(rpm_bytes: &[u8]) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     Ok(Some(rpm_bytes[payload_start..].to_vec()))
-}
-
-/// End offset (exclusive) of the header section starting at `start`, or
-/// `None` when the bytes there are not a header section.
-fn header_section_end(rpm_bytes: &[u8], start: usize) -> Result<Option<usize>> {
-    // Header layout: 4-byte magic + 4 reserved bytes, then big-endian u32
-    // index-entry count and u32 data-store size; each index entry is 16 B.
-    let Some(fixed) = rpm_bytes.get(start..start + 16) else {
-        return Ok(None);
-    };
-    if &fixed[0..4] != RPM_HEADER_MAGIC {
-        return Ok(None);
-    }
-    let nindex = u32::from_be_bytes([fixed[8], fixed[9], fixed[10], fixed[11]]) as usize;
-    let hsize = u32::from_be_bytes([fixed[12], fixed[13], fixed[14], fixed[15]]) as usize;
-    let end = start
-        .checked_add(16)
-        .and_then(|v| v.checked_add(nindex.checked_mul(16)?))
-        .and_then(|v| v.checked_add(hsize))
-        .context("verify-release: rpm header size overflows")?;
-    if end > rpm_bytes.len() {
-        return Ok(None);
-    }
-    Ok(Some(end))
 }
 
 /// Decompress the payload by sniffing its codec magic (gzip / xz / zstd).
@@ -205,7 +173,7 @@ pub(crate) mod tests {
     /// Build an empty rpm header section (magic + reserved + 0 entries).
     fn empty_header() -> Vec<u8> {
         let mut h = Vec::new();
-        h.extend_from_slice(RPM_HEADER_MAGIC);
+        h.extend_from_slice(b"\x8e\xad\xe8\x01");
         h.extend_from_slice(&[0u8; 4]);
         h.extend_from_slice(&0u32.to_be_bytes());
         h.extend_from_slice(&0u32.to_be_bytes());
@@ -215,7 +183,7 @@ pub(crate) mod tests {
     /// Build a minimal `.rpm`: lead + empty signature header (8-aligned) +
     /// empty main header + `payload`.
     pub(crate) fn make_rpm(payload: &[u8]) -> Vec<u8> {
-        let mut out = vec![0u8; LEAD_LEN];
+        let mut out = vec![0u8; RPM_LEAD_LEN];
         out[0..4].copy_from_slice(RPM_LEAD_MAGIC);
         out.extend_from_slice(&empty_header());
         while !out.len().is_multiple_of(8) {

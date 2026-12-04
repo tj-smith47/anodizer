@@ -14,6 +14,9 @@
 *.gz   binary
 *.tar  binary
 *.tgz  binary
+*.deb  binary
+*.rpm  binary
+*.apk  binary
 *.pdf  binary
 *.woff binary
 *.woff2 binary
