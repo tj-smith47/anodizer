@@ -372,7 +372,7 @@ pub(super) fn is_ephemeral_signature_path(path: &str) -> bool {
 /// a dist no publish run has written to, the checksum files are compared
 /// like any file. `attestations` holds the attestation outputs among them
 /// and those an earlier run removed
-/// ([`rewritten_attestation_paths`](super::per_crate::rewritten_attestation_paths)).
+/// ([`rewritten_attestation_paths`]).
 /// Any other preserved file that is missing is an error, a recorded output
 /// removed by hand included.
 ///
