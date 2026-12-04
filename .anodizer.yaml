@@ -687,11 +687,12 @@ crates:
         apk:
           signature:
             # An apk signature is RSA PKCS#1 v1.5 over a SHA-1 digest of the
-            # control segment (nfpm `internal/sign/rsa.go`), not OpenPGP.
-            # nfpm's apk packager parses the key via Go's `pem.Decode`, so
-            # the file at this path must be a raw PEM RSA private key, not
-            # the GPG-armored
-            # `-----BEGIN PGP PRIVATE KEY BLOCK-----` deb / rpm consume.
+            # control segment (nfpm `internal/sign/rsa.go`); OpenPGP has no
+            # part in it. nfpm's apk packager parses the key via Go's
+            # `pem.Decode`, so the file at this path must be a raw PEM RSA
+            # private key. The GPG-armored
+            # `-----BEGIN PGP PRIVATE KEY BLOCK-----` that deb and rpm take
+            # does not parse there.
             # Provisioned by the `apk-private-key` step in anodizer-action,
             # which writes the `APK_PRIVATE_KEY` repo secret to a temp file
             # and derives the matching public key alongside.
