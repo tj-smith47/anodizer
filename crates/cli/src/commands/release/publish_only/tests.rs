@@ -365,8 +365,14 @@ fn hash_verify_preserved_dist_accepts_matching_bytes() {
         }],
         ..PreservedDistContext::default()
     };
-    hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default(), &Default::default())
-        .expect("matching bytes must verify clean");
+    hash_verify_preserved_dist(
+        &ctx,
+        tmp.path(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    )
+    .expect("matching bytes must verify clean");
 }
 
 #[test]
@@ -386,9 +392,14 @@ fn hash_verify_preserved_dist_rejects_mismatched_bytes() {
         }],
         ..PreservedDistContext::default()
     };
-    let err =
-        hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default(), &Default::default())
-            .unwrap_err();
+    let err = hash_verify_preserved_dist(
+        &ctx,
+        tmp.path(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap_err();
     let msg = format!("{err:#}");
     assert!(
         msg.contains("diverge"),
@@ -427,8 +438,14 @@ fn hash_verify_preserved_dist_skips_ephemeral_signatures() {
         }],
         ..PreservedDistContext::default()
     };
-    hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default(), &Default::default())
-        .expect("ephemeral .sig paths must skip hash-verify");
+    hash_verify_preserved_dist(
+        &ctx,
+        tmp.path(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    )
+    .expect("ephemeral .sig paths must skip hash-verify");
 }
 
 #[test]
@@ -458,8 +475,14 @@ fn hash_verify_preserved_dist_skips_pem_and_asc() {
         ],
         ..PreservedDistContext::default()
     };
-    hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default(), &Default::default())
-        .expect("ephemeral .pem / .asc paths must skip hash-verify");
+    hash_verify_preserved_dist(
+        &ctx,
+        tmp.path(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    )
+    .expect("ephemeral .pem / .asc paths must skip hash-verify");
 }
 
 /// Regression: cross-shard duplicate paths with diverging recorded
@@ -506,8 +529,14 @@ fn hash_verify_preserved_dist_accepts_when_any_shard_matches_disk() {
         ],
         ..PreservedDistContext::default()
     };
-    hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default(), &Default::default())
-        .expect("cross-shard duplicate must verify when any shard's hash matches disk");
+    hash_verify_preserved_dist(
+        &ctx,
+        tmp.path(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    )
+    .expect("cross-shard duplicate must verify when any shard's hash matches disk");
 }
 
 /// Counterpart: if NO shard's recorded hash matches disk, the
@@ -538,9 +567,14 @@ fn hash_verify_preserved_dist_bails_when_no_shard_matches_disk() {
         ],
         ..PreservedDistContext::default()
     };
-    let err =
-        hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default(), &Default::default())
-            .unwrap_err();
+    let err = hash_verify_preserved_dist(
+        &ctx,
+        tmp.path(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap_err();
     let msg = format!("{err:#}");
     assert!(
         msg.contains("recorded across 2 shards"),
@@ -565,9 +599,14 @@ fn hash_verify_preserved_dist_rejects_missing_file() {
         }],
         ..PreservedDistContext::default()
     };
-    let err =
-        hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default(), &Default::default())
-            .unwrap_err();
+    let err = hash_verify_preserved_dist(
+        &ctx,
+        tmp.path(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap_err();
     let msg = format!("{err:#}");
     assert!(
         msg.contains("hashing preserved artifact"),
@@ -2847,14 +2886,28 @@ fn forged_dist() -> (
 #[test]
 fn hash_verify_accepts_a_package_an_earlier_publish_run_signed_again() {
     let (tmp, ctx, regenerated) = rewritten_dist(&package_fixture("signed2.deb"), true);
-    hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &deb_packages()).unwrap();
+    hash_verify_preserved_dist(
+        &ctx,
+        tmp.path(),
+        &regenerated,
+        &Default::default(),
+        &deb_packages(),
+    )
+    .unwrap();
     // The signature taken out is the same package too.
     std::fs::write(
         tmp.path().join("linux/app.deb"),
         package_fixture("unsigned.deb"),
     )
     .unwrap();
-    hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &deb_packages()).unwrap();
+    hash_verify_preserved_dist(
+        &ctx,
+        tmp.path(),
+        &regenerated,
+        &Default::default(),
+        &deb_packages(),
+    )
+    .unwrap();
 }
 
 /// Without the record, a package whose signature differs is a modified dist.
@@ -2869,7 +2922,14 @@ fn hash_verify_rejects_a_package_with_another_signature_and_no_record() {
     .unwrap();
     let msg = format!(
         "{:#}",
-        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &deb_packages()).unwrap_err()
+        hash_verify_preserved_dist(
+            &ctx,
+            tmp.path(),
+            &regenerated,
+            &Default::default(),
+            &deb_packages()
+        )
+        .unwrap_err()
     );
     assert!(msg.contains("bytes on disk diverge"), "{msg}");
     assert!(msg.contains("app.deb"), "{msg}");
@@ -2891,7 +2951,14 @@ fn hash_verify_rejects_a_recorded_package_altered_after_the_earlier_run() {
     .unwrap();
     let msg = format!(
         "{:#}",
-        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &deb_packages()).unwrap_err()
+        hash_verify_preserved_dist(
+            &ctx,
+            tmp.path(),
+            &regenerated,
+            &Default::default(),
+            &deb_packages()
+        )
+        .unwrap_err()
     );
     assert!(
         msg.contains("app.deb") && msg.contains("refusing to ship"),
@@ -2908,7 +2975,14 @@ fn hash_verify_rejects_a_record_whose_preserved_digest_no_context_holds() {
     ctx.artifacts[0].sha256 = format!("sha256:{HELLO_WORLD_SHA256}");
     let msg = format!(
         "{:#}",
-        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &deb_packages()).unwrap_err()
+        hash_verify_preserved_dist(
+            &ctx,
+            tmp.path(),
+            &regenerated,
+            &Default::default(),
+            &deb_packages()
+        )
+        .unwrap_err()
     );
     assert!(msg.contains("which no context manifest holds"), "{msg}");
 }
@@ -2921,15 +2995,28 @@ fn hash_verify_compares_a_regenerated_file_unless_a_recorded_run_rewrote_it() {
     let (tmp, ctx, _) = rewritten_dist(&package_fixture("signed2.deb"), true);
     let msg = format!(
         "{:#}",
-        hash_verify_preserved_dist(&ctx, tmp.path(), &Default::default(), &deb_packages())
-            .unwrap_err()
+        hash_verify_preserved_dist(
+            &ctx,
+            tmp.path(),
+            &Default::default(),
+            &Default::default(),
+            &deb_packages(),
+        )
+        .unwrap_err()
     );
     assert!(msg.contains("checksums.txt"), "{msg}");
 
     let (tmp, ctx, regenerated) = rewritten_dist(&package_fixture("signed.deb"), false);
     let msg = format!(
         "{:#}",
-        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &deb_packages()).unwrap_err()
+        hash_verify_preserved_dist(
+            &ctx,
+            tmp.path(),
+            &regenerated,
+            &Default::default(),
+            &deb_packages()
+        )
+        .unwrap_err()
     );
     assert!(msg.contains("checksums.txt"), "{msg}");
 }
@@ -2941,7 +3028,14 @@ fn hash_verify_rejects_a_changed_package_whose_record_was_rewritten_to_match() {
     let (tmp, ctx, regenerated) = forged_dist();
     let msg = format!(
         "{:#}",
-        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &deb_packages()).unwrap_err()
+        hash_verify_preserved_dist(
+            &ctx,
+            tmp.path(),
+            &regenerated,
+            &Default::default(),
+            &deb_packages()
+        )
+        .unwrap_err()
     );
     assert!(
         msg.contains("app.deb")
@@ -2964,20 +3058,41 @@ fn hash_verify_rejects_a_changed_package_whose_record_was_rewritten_to_match() {
 fn hash_verify_falls_back_to_the_records_digest_for_a_context_without_one() {
     let (tmp, mut ctx, regenerated) = rewritten_dist(&package_fixture("signed2.deb"), true);
     ctx.artifacts[0].unsigned_sha256 = None;
-    hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &deb_packages()).unwrap();
+    hash_verify_preserved_dist(
+        &ctx,
+        tmp.path(),
+        &regenerated,
+        &Default::default(),
+        &deb_packages(),
+    )
+    .unwrap();
 
     let mut altered = package_fixture("signed2.deb");
     altered[140] ^= 0x01;
     std::fs::write(tmp.path().join("linux/app.deb"), &altered).unwrap();
     let msg = format!(
         "{:#}",
-        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &deb_packages()).unwrap_err()
+        hash_verify_preserved_dist(
+            &ctx,
+            tmp.path(),
+            &regenerated,
+            &Default::default(),
+            &deb_packages()
+        )
+        .unwrap_err()
     );
     assert!(msg.contains("modified after that run"), "{msg}");
 
     let (tmp, mut ctx, regenerated) = forged_dist();
     ctx.artifacts[0].unsigned_sha256 = None;
-    hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &deb_packages()).unwrap();
+    hash_verify_preserved_dist(
+        &ctx,
+        tmp.path(),
+        &regenerated,
+        &Default::default(),
+        &deb_packages(),
+    )
+    .unwrap();
 }
 
 /// The record exempts only a file the artifact registry names as a deb, rpm,
@@ -2990,11 +3105,17 @@ fn hash_verify_rejects_a_record_naming_a_file_that_is_no_package() {
         if !with_context_digest {
             ctx.artifacts[0].unsigned_sha256 = None;
         }
-        // The registry lists the file as a static library, not a package.
+        // An empty package map: the registry names the file as no package.
         let msg = format!(
             "{:#}",
-            hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &Default::default())
-                .unwrap_err()
+            hash_verify_preserved_dist(
+                &ctx,
+                tmp.path(),
+                &regenerated,
+                &Default::default(),
+                &Default::default()
+            )
+            .unwrap_err()
         );
         assert!(
             msg.contains("app.deb")
@@ -3019,7 +3140,14 @@ fn hash_verify_rejects_a_record_naming_another_format_than_the_registry() {
     );
     let msg = format!(
         "{:#}",
-        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &deb_packages()).unwrap_err()
+        hash_verify_preserved_dist(
+            &ctx,
+            tmp.path(),
+            &regenerated,
+            &Default::default(),
+            &deb_packages()
+        )
+        .unwrap_err()
     );
     assert!(
         msg.contains("with the format 'rpm'") && msg.contains("names it as deb"),
@@ -3038,7 +3166,8 @@ fn hash_verify_rejects_a_record_naming_another_format_than_the_registry() {
         std::collections::BTreeMap::from([("linux/app.deb".to_string(), PackageFormat::Rpm)]);
     let msg = format!(
         "{:#}",
-        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &as_rpm).unwrap_err()
+        hash_verify_preserved_dist(&ctx, tmp.path(), &regenerated, &Default::default(), &as_rpm)
+            .unwrap_err()
     );
     assert!(msg.contains("names it as rpm"), "{msg}");
 }
@@ -3049,6 +3178,10 @@ fn regenerated_ctx(dist: &std::path::Path, skip: &[&str]) -> Context {
     use anodizer_core::artifact::{Artifact, ArtifactKind};
     let mut ctx = anodizer_core::test_helpers::TestContextBuilder::new()
         .skip_stages(skip.iter().map(|s| s.to_string()).collect())
+        .crates(vec![anodizer_core::config::CrateConfig {
+            name: "app".to_string(),
+            ..Default::default()
+        }])
         .build();
     ctx.config.attestations = Some(anodizer_core::config::AttestationConfig {
         enabled: true,
@@ -3142,7 +3275,13 @@ fn hash_verify_compares_a_stale_file_its_stage_is_configured_not_to_write() {
     let (tmp, preserved, _) = rewritten_dist(&package_fixture("signed2.deb"), true);
     let verify = |ctx: &mut Context| {
         let regenerated = super::per_crate::regenerated_paths(ctx, tmp.path()).unwrap();
-        hash_verify_preserved_dist(&preserved, tmp.path(), &regenerated, &deb_packages())
+        hash_verify_preserved_dist(
+            &preserved,
+            tmp.path(),
+            &regenerated,
+            &Default::default(),
+            &deb_packages(),
+        )
     };
     verify(&mut regenerated_ctx(tmp.path(), &[])).unwrap();
 
@@ -3159,4 +3298,66 @@ fn hash_verify_compares_a_stale_file_its_stage_is_configured_not_to_write() {
         msg.contains("checksums.txt") && msg.contains("bytes on disk diverge"),
         "{msg}"
     );
+}
+
+/// The attestation outputs the attest stage of this run writes again or
+/// removes are left out of the comparison with no record, whether an
+/// earlier run narrowed the file or removed it; a stage that is skipped or
+/// turned off for the crate leaves them compared, and so is a missing file
+/// under any other name.
+#[test]
+fn hash_verify_passes_over_an_attestation_output_the_attest_stage_handles_again() {
+    use anodizer_core::config::StringOrBool;
+    let tmp = tempfile::tempdir().unwrap();
+    let dist = tmp.path();
+    let entry = |path: &str| PreservedArtifact {
+        name: path.into(),
+        path: path.into(),
+        sha256: prefixed_sha256(dist, b"written by the determinism build"),
+        size: 32,
+        unsigned_sha256: None,
+    };
+    // `subjects.json` is the registry's own entry, narrowed by an earlier
+    // run; the two named files were removed by one, registry entry included.
+    std::fs::write(dist.join("subjects.json"), b"narrowed by an earlier run").unwrap();
+    let preserved = PreservedDistContext {
+        artifacts: vec![
+            entry("subjects.json"),
+            entry("attestation-subjects.json"),
+            entry("app.attestation.intoto.jsonl"),
+        ],
+        ..PreservedDistContext::default()
+    };
+    let verify = |ctx: &mut Context, preserved: &PreservedDistContext| {
+        let attestations =
+            super::per_crate::rewritten_attestation_paths(ctx, dist, preserved).unwrap();
+        hash_verify_preserved_dist(
+            preserved,
+            dist,
+            &Default::default(),
+            &attestations,
+            &Default::default(),
+        )
+        .map_err(|e| format!("{e:#}"))
+    };
+    verify(&mut regenerated_ctx(dist, &[]), &preserved).unwrap();
+
+    let msg = verify(&mut regenerated_ctx(dist, &["attest"]), &preserved).unwrap_err();
+    assert!(msg.contains("app.attestation.intoto.jsonl"), "{msg}");
+    let mut off = regenerated_ctx(dist, &[]);
+    off.config.attestations.as_mut().unwrap().skip = Some(StringOrBool::Bool(true));
+    let msg = verify(&mut off, &preserved).unwrap_err();
+    assert!(msg.contains("app.attestation.intoto.jsonl"), "{msg}");
+
+    // A missing file the stage does not write stays an error, at the dist
+    // root and below it.
+    for other in ["checksums.txt", "linux/attestation-subjects.json"] {
+        let mut preserved = preserved.clone();
+        preserved.artifacts.push(entry(other));
+        let msg = verify(&mut regenerated_ctx(dist, &[]), &preserved).unwrap_err();
+        assert!(
+            msg.contains("hashing preserved artifact") && msg.contains(other),
+            "{msg}"
+        );
+    }
 }

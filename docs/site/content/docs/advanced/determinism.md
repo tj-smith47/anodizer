@@ -497,8 +497,13 @@ stops the run the same way, after the `checksum` or `attest` stage and before
 `sign` and every publisher; the error names the file and the setting:
 
 ```text
-checksum: dist/checksums.txt still names the digests the build recorded, and this run signed 3 packages again and did not write it again: checksum.skip of crate 'app' is true. Let the publish run write the checksums again, or remove the stale file from the dist.
+checksum: ./dist/demo_1.0.0_checksums.txt still names the digests the build recorded, and this run signed 3 packages again and did not write it again: checksum.skip of crate 'app' is true. Change that for the publish run, so it writes the checksums again.
 ```
+
+The remedy is the setting: deleting the file does not help, since the
+artifacts manifest and `context.json` still list it. A dry run prints the
+same text as a warning starting `a real run fails here:` and goes on to the
+later stages.
 
 A run that skips `package-sign` because no selected publisher uploads a
 package leaves the packages out of its attestation subjects (`left N
@@ -558,10 +563,16 @@ to match changed content is refused. A `context.json` written before that
 field existed has none; the check then compares with the record's own
 `unsigned_sha256`. An older anodizer ignores the field.
 
-The checksum files, the attestation subjects and the statement are written
-again on every run, so the check does not compare them once the record lists
-a package. A file its stage is configured not to write again is still
-compared.
+The checksum files are written again on every run, so the check does not
+compare them once the record lists a package. The attestation subjects and
+the statement are built from the other artifacts' digests on every run, so
+the check never compares them, whether an earlier run wrote them in full,
+left the packages out of them or removed them. A file its stage is
+configured not to write again is still compared.
+
+One dist directory can therefore be published from more than once, in any
+order: the run whose publishers upload no package, the run that uploads
+them, and either of them again.
 
 ### Preserved raw binaries layout
 

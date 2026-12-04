@@ -1091,7 +1091,12 @@ fn every_spawn_with_its_own_env_logs_through_the_child_env_redactor() {
         "whitelisted_with_env",
     ];
     // (file suffix, fn name, why no child table is needed)
-    const EXEMPT: [(&str, &str, &str); 12] = [
+    const EXEMPT: [(&str, &str, &str); 13] = [
+        (
+            "core/src/test_helpers/package_signing.rs",
+            "gpg",
+            "a test fixture with no logger; its one variable is GNUPGHOME, the path of a keyring made for the test",
+        ),
         (
             "core/src/tool_detect.rs",
             "tool_version",

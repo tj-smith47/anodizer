@@ -16,7 +16,7 @@
 #[macro_use]
 mod common;
 
-use anodizer_core::test_helpers::package_signing::{package_fixture, tools_present};
+use anodizer_core::test_helpers::package_signing::{ReleaseKeys, package_fixture, tools_present};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -26,6 +26,9 @@ use tempfile::TempDir;
 
 const PACKAGE_FORMATS: [&str; 3] = ["deb", "rpm", "apk"];
 const PUBLISH_ONLY: &str = "`anodizer release --publish-only`";
+
+/// The words every refusal carries.
+const NOT_SIGNED: &str = "not been signed or stripped";
 
 struct Layout {
     label: &'static str,
@@ -180,82 +183,6 @@ enum Built {
     /// `anodizer check determinism --preserve-dist`: a context carrying
     /// `determinism_build`.
     ByTheDeterminismCheck,
-}
-
-/// A gpg home holding the release key, the key exported to a file, and an
-/// RSA key for the apk.
-struct ReleaseKeys {
-    home: TempDir,
-    gnupg: String,
-    files: TempDir,
-}
-
-impl ReleaseKeys {
-    fn new() -> Self {
-        let home = TempDir::new().unwrap();
-        let gnupg = anodizer_core::harness_signing::path_for_subprocess_env(home.path());
-        let gpg = |args: &[&str]| {
-            let out = anodizer_core::test_helpers::output_with_spawn_retry(
-                || {
-                    let mut cmd = Command::new("gpg");
-                    cmd.env("GNUPGHOME", &gnupg)
-                        .args(["--batch", "--no-tty", "--pinentry-mode", "loopback"])
-                        .args(["--passphrase", ""])
-                        .args(args);
-                    cmd
-                },
-                "gpg",
-            );
-            assert!(
-                out.status.success(),
-                "gpg {args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            out.stdout
-        };
-        gpg(&[
-            "--quick-gen-key",
-            "release-test@example.invalid",
-            "rsa2048",
-            "sign",
-            "never",
-        ]);
-        let files = TempDir::new().unwrap();
-        std::fs::write(
-            files.path().join("release.asc"),
-            gpg(&["--armor", "--export-secret-keys"]),
-        )
-        .unwrap();
-        let out = Command::new("openssl")
-            .current_dir(files.path())
-            .args(["genrsa", "-out", "apk.pem", "2048"])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "openssl genrsa: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        Self { home, gnupg, files }
-    }
-
-    /// The variables a run that holds the release keys reads.
-    fn envs(&self) -> Vec<(&'static str, PathBuf)> {
-        vec![
-            ("GNUPGHOME", PathBuf::from(&self.gnupg)),
-            ("PKG_GPG_KEY", self.files.path().join("release.asc")),
-            ("PKG_APK_KEY", self.files.path().join("apk.pem")),
-        ]
-    }
-}
-
-impl Drop for ReleaseKeys {
-    fn drop(&mut self) {
-        let _ = Command::new("gpgconf")
-            .env("GNUPGHOME", self.home.path())
-            .args(["--kill", "gpg-agent"])
-            .output();
-    }
 }
 
 /// A tagged repository of `layout`'s crates at 1.0.0, each packing a deb,
@@ -479,9 +406,11 @@ fn refusal(layout: &Layout, root: &str, packages: &[String]) -> String {
         format!("./{root}")
     };
     format!(
-        "the release key's signature is not confirmed on {} packages in the preserved dist \
-         {shown}: {}. A determinism build signs its packages with a throwaway key, and \
-         {PUBLISH_ONLY} is the command that signs them with the release key; run it over this dist",
+        "{} packages of the preserved dist {shown} have not been signed or stripped by \
+         {PUBLISH_ONLY}: {}. A determinism build signs a package with a throwaway key, or leaves \
+         it unsigned for the publish run to sign, and {PUBLISH_ONLY} is the command that signs \
+         each one with the release key (or takes its signature out under --skip=sign); run it \
+         over this dist",
         packages.len(),
         packages.join(", ")
     )
@@ -526,7 +455,8 @@ fn a_preserved_dist_is_refused_by_publish_and_continue_until_a_publish_only_run_
         }
         let mut dry = command.clone();
         dry.push("--dry-run");
-        for (root, packages, _, text) in over_each_dist(dir, layout, &dry, &with_keys) {
+        for (root, packages, ok, text) in over_each_dist(dir, layout, &dry, &with_keys) {
+            assert!(ok, "{label}: {dry:?} over {root} goes on:\n{text}");
             let expected = format!(
                 "a real run fails here: {}",
                 refusal(layout, &root, &packages)
@@ -573,10 +503,15 @@ fn a_preserved_dist_is_refused_by_publish_and_continue_until_a_publish_only_run_
     );
     for command in [vec!["publish"], vec!["continue"]] {
         for envs in [&with_keys[..], &[]] {
-            for (root, _, _, text) in over_each_dist(dir, layout, &command, envs) {
+            // Each run succeeds whether or not it sends anything: a
+            // publisher whose run summary already holds the same artifact
+            // digests is passed over (the ledger fast path of the publish
+            // dispatch), so only the first run after the publish-only one
+            // may upload.
+            for (root, _, ok, text) in over_each_dist(dir, layout, &command, envs) {
                 assert!(
-                    !text.contains("is not confirmed") && !text.contains(PUBLISH_ONLY),
-                    "{label}: {command:?} over the signed {root} is not refused:\n{text}"
+                    ok && !text.contains(NOT_SIGNED) && !text.contains(PUBLISH_ONLY),
+                    "{label}: {command:?} over the signed {root} publishes:\n{text}"
                 );
             }
         }
@@ -587,14 +522,16 @@ fn a_preserved_dist_is_refused_by_publish_and_continue_until_a_publish_only_run_
     // publish on a machine holding no signing key.
     for built in [Built::Prepared, Built::Plain] {
         for command in [vec!["publish"], vec!["continue"]] {
-            // A dist of its own for each command: `continue` sends nothing
-            // a `publish` over the same dist already sent.
+            // A dist of its own for each command, so each one uploads: over
+            // one dist, `continue` would pass over the publisher whose run
+            // summary `publish` wrote with the same artifact digests (the
+            // ledger fast path of the publish dispatch).
             let other = TempDir::new().unwrap();
             repository(other.path(), layout, server, built);
             let before = requests.lock().unwrap().len();
             for (root, _, ok, text) in over_each_dist(other.path(), layout, &command, &[]) {
                 assert!(
-                    ok && !text.contains("is not confirmed") && !text.contains(PUBLISH_ONLY),
+                    ok && !text.contains(NOT_SIGNED) && !text.contains(PUBLISH_ONLY),
                     "{label}: {command:?} over {root} ({built:?}) with no key publishes:\n{text}"
                 );
             }
@@ -619,9 +556,13 @@ fn the_selection_page_states_the_preserved_dist_refusal() {
     let text = page.split_whitespace().collect::<Vec<_>>().join(" ");
     for sentence in [
         "`anodizer publish` and `anodizer continue` refuse a dist that `anodizer check \
-         determinism --preserve-dist <dir>` wrote while a package in it still carries the signature \
-         that build made",
-        "`anodizer release --publish-only` is the command that signs them with the release key",
+         determinism --preserve-dist <dir>` wrote while a package in it has not been signed or \
+         stripped by `anodizer release --publish-only`",
+        "or leaves it unsigned when its key is one only the publish machine holds",
+        "`anodizer release --publish-only` is the command that signs each one with the release \
+         key, or takes its signature out under `--skip=sign`",
+        "On a machine where the signing key's variable is unset, a package preserved unsigned \
+         is published unsigned with no refusal",
         "A dist from `anodizer release --prepare` carries no such field",
         "A dist preserved by an anodizer that did not yet write the field carries none either, \
          so `anodizer publish` does not refuse it; `anodizer release --publish-only` is the \

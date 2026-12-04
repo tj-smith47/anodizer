@@ -295,7 +295,8 @@ pub fn skipped_by(ctx: &mut Context, crate_name: &str) -> Result<Option<String>>
 
 /// Fail when a package of the dist was signed again and a checksum file in
 /// the registry is still the one the build wrote: it names a digest no
-/// published package has. `written` holds the files this run wrote.
+/// published package has. `written` holds the files this run wrote. A dry
+/// run warns `a real run fails here: …` with the same text and goes on.
 fn refuse_stale_checksums(ctx: &mut Context, written: &[PathBuf]) -> Result<()> {
     let rewritten = ctx.package_sign.rewritten.len();
     if rewritten == 0 {
@@ -325,10 +326,10 @@ fn refuse_stale_checksums(ctx: &mut Context, written: &[PathBuf]) -> Result<()> 
     let why = skipped_by(ctx, crate_name)?.unwrap_or_else(|| {
         format!("the checksum config of crate '{crate_name}' no longer writes a file of that name")
     });
-    bail!(
+    let message = format!(
         "checksum: {} still {} the digests the build recorded, and this run signed {} again and \
-         did not write {} again: {why}. Let the publish run write the checksums again, or \
-         remove the stale {} from the dist.",
+         did not write {} again: {why}. Change that for the publish run, so it writes the \
+         checksums again.",
         stale
             .iter()
             .map(|(path, _)| anodizer_core::path_util::display_path(path))
@@ -337,8 +338,15 @@ fn refuse_stale_checksums(ctx: &mut Context, written: &[PathBuf]) -> Result<()> 
         if stale.len() == 1 { "names" } else { "name" },
         anodizer_core::text::count_noun(rewritten, "package", "packages"),
         if stale.len() == 1 { "it" } else { "them" },
-        if stale.len() == 1 { "file" } else { "files" },
-    )
+    );
+    // A dry run rehearses the stages after this one too, as the
+    // package-sign stage's own dry run does.
+    if ctx.is_dry_run() {
+        ctx.logger("checksum")
+            .warn(&format!("a real run fails here: {message}"));
+        return Ok(());
+    }
+    Err(anyhow::anyhow!(message))
 }
 
 // Run helpers
@@ -763,7 +771,7 @@ fn hash_and_emit_sidecars(
                     // The checksum-of extra — the path of the
                     // artifact this checksum is for.
                     (
-                        "ChecksumOf".to_string(),
+                        anodizer_core::dist::CHECKSUM_OF_META.to_string(),
                         artifact.path.to_string_lossy().into_owned(),
                     ),
                 ]),

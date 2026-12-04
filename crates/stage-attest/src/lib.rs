@@ -212,6 +212,34 @@ pub fn is_attestation_output(artifact: &Artifact) -> bool {
         .any(|key| artifact.metadata.contains_key(*key))
 }
 
+/// Whether `file_name` is a name the stage writes an output under, and for
+/// which crate: `Some(None)` for the bare name a single producing crate
+/// writes (`attestation-subjects.json`), `Some(Some("app"))` for the
+/// per-crate name (`app.attestation-subjects.json`), `None` for any other
+/// file.
+///
+/// ```
+/// use anodizer_stage_attest::output_owner;
+/// assert_eq!(output_owner("attestation-subjects.json"), Some(None));
+/// assert_eq!(output_owner("app.attestation.intoto.jsonl"), Some(Some("app")));
+/// assert_eq!(output_owner("checksums.txt"), None);
+/// ```
+pub fn output_owner(file_name: &str) -> Option<Option<&str>> {
+    [
+        AttestationConfig::SUBJECTS_MANIFEST_NAME,
+        AttestationConfig::STATEMENT_NAME,
+    ]
+    .iter()
+    .find_map(|base| {
+        let prefix = file_name.strip_suffix(base)?;
+        match prefix.strip_suffix('.') {
+            Some(owner) if !owner.is_empty() => Some(Some(owner)),
+            None if prefix.is_empty() => Some(None),
+            _ => None,
+        }
+    })
+}
+
 /// Why the stage writes no attestation file for `crate_name` in this run,
 /// as the config says it: no `attestations:` block, `enabled: false`, or a
 /// `skip` that holds for the crate. `None` when the stage attests the crate.
@@ -263,7 +291,8 @@ pub fn off_for(ctx: &mut Context, crate_name: &str) -> Result<Option<String>> {
 
 /// Fail when a package of the dist was signed again and an attestation file
 /// in the registry is still the one the build wrote: it names a digest no
-/// published package has. `written` holds the files this run wrote.
+/// published package has. `written` holds the files this run wrote. A dry
+/// run warns `a real run fails here: …` with the same text and goes on.
 fn refuse_stale_outputs(ctx: &mut Context, written: &[PathBuf]) -> Result<()> {
     let rewritten = ctx.package_sign.rewritten.len();
     if rewritten == 0 {
@@ -291,10 +320,10 @@ fn refuse_stale_outputs(ctx: &mut Context, written: &[PathBuf]) -> Result<()> {
     let why = off_for(ctx, crate_name)?.unwrap_or_else(|| {
         format!("no artifact of crate '{crate_name}' matched attestations.artifacts")
     });
-    anyhow::bail!(
+    let message = format!(
         "attest: {} still {} the digests the build recorded, and this run signed {} again and \
-         did not write {} again: {why}. Let the publish run write the attestation again, or \
-         remove the stale {} from the dist.",
+         did not write {} again: {why}. Change that for the publish run, so it writes the \
+         attestation again.",
         stale
             .iter()
             .map(|(path, _)| anodizer_core::path_util::display_path(path))
@@ -303,8 +332,15 @@ fn refuse_stale_outputs(ctx: &mut Context, written: &[PathBuf]) -> Result<()> {
         if stale.len() == 1 { "names" } else { "name" },
         anodizer_core::text::count_noun(rewritten, "package", "packages"),
         if stale.len() == 1 { "it" } else { "them" },
-        if stale.len() == 1 { "file" } else { "files" },
-    )
+    );
+    // A dry run rehearses the stages after this one too, as the
+    // package-sign stage's own dry run does.
+    if ctx.is_dry_run() {
+        ctx.logger("attest")
+            .warn(&format!("a real run fails here: {message}"));
+        return Ok(());
+    }
+    Err(anyhow::anyhow!(message))
 }
 
 /// The line a publish run prints when it leaves `count` packages out of the
@@ -529,13 +565,24 @@ impl Stage for AttestStage {
             // to attest on this leg, which the line after the loop says. The
             // files the build wrote name those packages, so they go.
             if subjects.is_empty() && left_out > 0 {
-                let stale: Vec<PathBuf> = [
+                // The registry may spell a path another way than this run
+                // joins it (a dist moved, an absolute path), so the crate's
+                // registered outputs are named beside the two joined paths.
+                let mut stale: Vec<PathBuf> = [
                     AttestationConfig::SUBJECTS_MANIFEST_NAME,
                     AttestationConfig::STATEMENT_NAME,
                 ]
                 .iter()
                 .map(|base| dist.join(output_name(base, crate_name, multi_crate)))
                 .collect();
+                for artifact in ctx.artifacts.all() {
+                    if is_attestation_output(artifact)
+                        && artifact.crate_name == *crate_name
+                        && !stale.contains(&artifact.path)
+                    {
+                        stale.push(artifact.path.clone());
+                    }
+                }
                 ctx.artifacts.remove_by_paths(&stale);
                 if !dry_run {
                     for path in &stale {
@@ -709,7 +756,7 @@ fn statement_artifact(path: PathBuf, name: String, crate_name: &str) -> Artifact
         target: None,
         crate_name: crate_name.to_string(),
         metadata: std::collections::HashMap::from([(
-            "attestation_statement".to_string(),
+            anodizer_core::dist::ATTESTATION_STATEMENT_META.to_string(),
             "true".to_string(),
         )]),
         size: None,

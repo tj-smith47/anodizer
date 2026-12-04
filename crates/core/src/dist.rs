@@ -30,6 +30,13 @@ pub const EMBEDDED_SIGNATURES_JSON: &str = "embedded-signatures.json";
 /// subjects manifest and the in-toto statement.
 pub const ATTESTATION_OUTPUT_META: [&str; 2] = ["attestation_subjects", "attestation_statement"];
 
+/// The artifact metadata key the attest stage sets on the in-toto statement.
+pub const ATTESTATION_STATEMENT_META: &str = ATTESTATION_OUTPUT_META[1];
+
+/// The artifact metadata key a per-artifact checksum file names its
+/// subject's path under.
+pub const CHECKSUM_OF_META: &str = "ChecksumOf";
+
 /// `./dist/run-<id>/report.json` — the publish run's replay report.
 pub const REPORT_JSON: &str = "report.json";
 

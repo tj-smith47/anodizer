@@ -3129,12 +3129,30 @@ fn a_stale_checksum_file_is_refused_once_a_package_was_signed_again_in_every_con
                 err,
                 format!(
                     "checksum: {} still names the digests the build recorded, and this run \
-                     signed 1 package again and did not write it again: {why}. Let the publish \
-                     run write the checksums again, or remove the stale file from the dist.",
+                     signed 1 package again and did not write it again: {why}. Change that for \
+                     the publish run, so it writes the checksums again.",
                     anodizer_core::path_util::display_path(&stale)
                 ),
                 "{mode} per_crate={per_crate}"
             );
+
+            // A dry run says the same as a warning and goes on.
+            ctx.options.dry_run = true;
+            let cap = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(cap.clone());
+            ChecksumStage.run(&mut ctx).unwrap();
+            let warnings: Vec<String> = cap
+                .all_messages()
+                .into_iter()
+                .map(|(_, m)| m)
+                .filter(|m| m.contains("a real run fails here: "))
+                .collect();
+            assert_eq!(
+                warnings,
+                [format!("a real run fails here: {err}")],
+                "{mode} per_crate={per_crate}"
+            );
+            ctx.options.dry_run = false;
             assert_eq!(
                 super::run::skipped_by(&mut ctx, &first).unwrap(),
                 Some(why),

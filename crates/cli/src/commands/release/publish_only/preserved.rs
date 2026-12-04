@@ -364,10 +364,15 @@ pub(super) fn is_ephemeral_signature_path(path: &str) -> bool {
 /// | a run record under `run-<id>/` | each publish run rewrites it | nothing |
 /// | a deb, rpm, apk or source rpm of `packages` that `embedded-signatures.json` lists | an earlier publish run over this dist replaced or removed the signature inside it | the digest of the package without its signature is the one `context.json` holds for it (the record's own value for a dist preserved before `context.json` carried one), and the recorded preserved digest is one `context.json` holds |
 /// | a path of `regenerated`, once `embedded-signatures.json` lists a package | the earlier run wrote it from the packages' new digests, and this run writes it again | nothing |
+/// | a path of `attestations`, present or missing | the attest stage of this run writes it from the registry's digests or removes it, and an earlier run of a leg that uploads no package narrowed or removed it without writing a record | nothing |
 ///
 /// `regenerated` holds the dist-relative paths of the files the stages of
 /// this run write again (the checksum files, the attestation outputs). On
-/// a dist no publish run has written to, they are compared like any file.
+/// a dist no publish run has written to, the checksum files are compared
+/// like any file. `attestations` holds the attestation outputs among them
+/// and those an earlier run removed
+/// ([`rewritten_attestation_paths`](super::per_crate::rewritten_attestation_paths)).
+/// Any other preserved file that is missing is an error.
 ///
 /// `packages` holds the format of every deb, rpm, apk and source rpm of the
 /// artifact registry by its dist-relative path ([`package_formats`]); the
@@ -376,6 +381,7 @@ pub(super) fn hash_verify_preserved_dist(
     ctx: &PreservedDistContext,
     dist_root: &Path,
     regenerated: &std::collections::BTreeSet<String>,
+    attestations: &std::collections::BTreeSet<String>,
     packages: &std::collections::BTreeMap<String, PackageFormat>,
 ) -> Result<()> {
     use std::collections::BTreeMap;
@@ -415,6 +421,9 @@ pub(super) fn hash_verify_preserved_dist(
     }
 
     for (path_str, expected_hashes) in &by_path {
+        if attestations.contains(*path_str) {
+            continue;
+        }
         let path = dist_root.join(path_str);
         let actual_hex = anodizer_core::hashing::sha256_file(&path).with_context(|| {
             format!(

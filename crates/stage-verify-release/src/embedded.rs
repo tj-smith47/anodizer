@@ -14,18 +14,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anodizer_core::artifact::{Artifact, SUBJECT_NAME_META};
+use anodizer_core::dist::{ATTESTATION_STATEMENT_META, CHECKSUM_OF_META};
 use anodizer_core::package_signature::{self as sig, EmbeddedSignature, PackageFormat};
 use anodizer_stage_nfpm::EMBEDDED_SIGNATURE_KEY_META;
 use anodizer_stage_release::PublishedAsset;
 
 use super::*;
-
-/// Artifact metadata key a per-artifact checksum file names its subject's
-/// path under.
-const CHECKSUM_OF_META: &str = "ChecksumOf";
-
-/// Artifact metadata key marking an attestation statement.
-const ATTESTATION_STATEMENT_META: &str = "attestation_statement";
 
 /// The registry's name-to-file view of one crate's assets, as
 /// `local_asset_index` builds it.

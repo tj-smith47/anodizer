@@ -527,9 +527,10 @@ pub(crate) fn populate_checksums_var(ctx: &mut Context) -> anyhow::Result<()> {
         a.metadata.get("combined").map(|s| s.as_str()) == Some("true")
     };
     let all_combined = checksum_artifacts.iter().all(is_combined);
-    let any_split = checksum_artifacts
-        .iter()
-        .any(|a| a.metadata.contains_key("ChecksumOf"));
+    let any_split = checksum_artifacts.iter().any(|a| {
+        a.metadata
+            .contains_key(anodizer_core::dist::CHECKSUM_OF_META)
+    });
 
     if all_combined && !any_split {
         let mut lines: Vec<String> = Vec::new();
@@ -557,7 +558,7 @@ pub(crate) fn populate_checksums_var(ctx: &mut Context) -> anyhow::Result<()> {
     for artifact in &checksum_artifacts {
         let key = artifact
             .metadata
-            .get("ChecksumOf")
+            .get(anodizer_core::dist::CHECKSUM_OF_META)
             .cloned()
             .unwrap_or_else(|| artifact.name.clone());
         let Some(content) = read_checksum_artifact(dry_run, &artifact.path)? else {

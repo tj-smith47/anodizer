@@ -208,11 +208,16 @@ $ anodizer publish --publishers npm
 
 `anodizer publish` and `anodizer continue` refuse a dist that
 `anodizer check determinism --preserve-dist <dir>` wrote while a package in it
-still carries the signature that build made: the determinism build signs each
-deb, rpm and apk with a throwaway key, and neither command signs a package.
-`anodizer release --publish-only` is the command that signs them with the
-release key; once it has run over the dist, both commands publish from it. A
-`--dry-run` of either prints the refusal as a warning.
+has not been signed or stripped by `anodizer release --publish-only`: the
+determinism build signs each deb, rpm and apk with a throwaway key, or leaves
+it unsigned when its key is one only the publish machine holds, and neither
+command signs a package.
+`anodizer release --publish-only` is the command that signs each one with the
+release key, or takes its signature out under `--skip=sign`; once it has run
+over the dist, both commands publish from it. A `--dry-run` of either prints
+the refusal as a warning. On a machine where the signing key's variable is
+unset, a package preserved unsigned is published unsigned with no refusal,
+which is what `anodizer release --publish-only` does with it there.
 
 The two commands tell such a dist by a field the determinism check writes
 into its `context.json` (`determinism_build`). A dist from

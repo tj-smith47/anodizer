@@ -1410,6 +1410,51 @@ fn a_leg_that_uploads_no_package_leaves_packages_out_of_the_subjects_in_every_co
     );
 }
 
+/// On a leg that uploads no package, a crate whose only subjects are
+/// packages keeps no attestation file: each output the registry names for
+/// it is deleted and leaves the registry, however the registry spells its
+/// path, so the artifacts manifest the run writes names none.
+#[test]
+fn a_crate_with_only_packages_keeps_no_attestation_file_on_a_leg_that_uploads_none_in_every_config_mode()
+ {
+    use anodizer_core::test_helpers::tag_families::SCOPE_MODES;
+
+    for mode in SCOPE_MODES {
+        let (_repo, mut ctx, crates) = publish_leg(mode, None);
+        drop(ctx.artifacts.set_aside(|a| a.kind == ArtifactKind::Archive));
+        let dist = ctx.config.dist.clone();
+        // The build's outputs, registered under a path this run would not
+        // join itself.
+        fs::create_dir_all(dist.join("built")).unwrap();
+        let mut stale = Vec::new();
+        for krate in &crates {
+            let name = format!("{krate}.subjects.json");
+            let path = dist.join("built").join(&name);
+            fs::write(&path, b"[]\n").unwrap();
+            ctx.artifacts
+                .add(manifest_artifact(path.clone(), name, krate));
+            stale.push(path);
+        }
+        ctx.package_sign.no_consumer = true;
+        AttestStage.run(&mut ctx).unwrap();
+
+        for path in &stale {
+            assert!(!path.exists(), "{mode}: {} is deleted", path.display());
+        }
+        let manifest = ctx.artifacts.to_artifacts_json().unwrap().to_string();
+        assert!(
+            !manifest.contains("subjects.json") && !manifest.contains("attestation"),
+            "{mode}: the manifest names no attestation output: {manifest}"
+        );
+        assert!(
+            !ctx.artifacts.all().iter().any(is_attestation_output),
+            "{mode}"
+        );
+        // The same run again finds nothing to remove and passes.
+        AttestStage.run(&mut ctx).unwrap();
+    }
+}
+
 /// Once a package of the dist was signed again, an attestation file the
 /// build wrote and this run does not write again stops the run, naming the
 /// file and the config that kept the stage from writing it.
@@ -1447,12 +1492,30 @@ fn a_stale_attestation_file_is_refused_once_a_package_was_signed_again_in_every_
                 err,
                 format!(
                     "attest: {} still names the digests the build recorded, and this run signed \
-                     1 package again and did not write it again: {why}. Let the publish run \
-                     write the attestation again, or remove the stale file from the dist.",
+                     1 package again and did not write it again: {why}. Change that for the \
+                     publish run, so it writes the attestation again.",
                     anodizer_core::path_util::display_path(&stale)
                 ),
                 "{mode}"
             );
+
+            // A dry run says the same as a warning and goes on.
+            ctx.options.dry_run = true;
+            let cap = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(cap.clone());
+            AttestStage.run(&mut ctx).unwrap();
+            let warnings: Vec<String> = cap
+                .all_messages()
+                .into_iter()
+                .map(|(_, m)| m)
+                .filter(|m| m.contains("a real run fails here: "))
+                .collect();
+            assert_eq!(
+                warnings,
+                [format!("a real run fails here: {err}")],
+                "{mode}"
+            );
+            ctx.options.dry_run = false;
             assert_eq!(off_for(&mut ctx, &crates[0]).unwrap().as_deref(), Some(why));
         }
 

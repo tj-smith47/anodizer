@@ -457,10 +457,12 @@ pub(super) fn run_one_crate_dist(
     // compared. It runs once the registry is loaded because the registry
     // names the files this run's stages write again.
     let regenerated = regenerated_paths(ctx, &dist)?;
+    let attestations = rewritten_attestation_paths(ctx, &dist, &preserved)?;
     hash_verify_preserved_dist(
         &preserved,
         &dist,
         &regenerated,
+        &attestations,
         &package_formats(ctx, &dist),
     )?;
 
@@ -645,6 +647,77 @@ pub(super) fn regenerated_paths(
         };
         if writes {
             paths.insert(path);
+        }
+    }
+    Ok(paths)
+}
+
+/// The dist-relative paths of the attestation outputs `preserved` lists that
+/// the attest stage of this run writes again or removes, whatever an earlier
+/// run left of them: an output the registry names, and a file at the dist
+/// root under an output's name that the registry no longer names (a leg that
+/// uploads no package removes a crate's outputs when packages were its only
+/// subjects). Empty when the attest stage is in `--skip`; a crate the config
+/// turns the stage off for (`anodizer_stage_attest::off_for`) keeps its
+/// files compared.
+///
+/// The stage builds each output from the registry's digests, so the
+/// preserved bytes of one are read by nothing in this run.
+pub(super) fn rewritten_attestation_paths(
+    ctx: &mut Context,
+    dist: &Path,
+    preserved: &PreservedDistContext,
+) -> Result<std::collections::BTreeSet<String>> {
+    use std::collections::BTreeMap;
+
+    let mut paths = std::collections::BTreeSet::new();
+    if ctx.should_skip("attest") {
+        return Ok(paths);
+    }
+    let registered: BTreeMap<String, String> = ctx
+        .artifacts
+        .all()
+        .iter()
+        .filter(|a| anodizer_stage_attest::is_attestation_output(a))
+        .map(|a| {
+            (
+                anodizer_core::dist::dist_relative(&a.path, dist),
+                a.crate_name.clone(),
+            )
+        })
+        .collect();
+    let selected = ctx.options.selected_crates.clone();
+    let crates: Vec<String> = ctx
+        .config
+        .selected_crates(&selected)
+        .into_iter()
+        .map(|c| c.name.clone())
+        .collect();
+    let mut attested: BTreeMap<String, bool> = BTreeMap::new();
+    let mut attests = |ctx: &mut Context, name: &str| -> Result<bool> {
+        if let Some(known) = attested.get(name) {
+            return Ok(*known);
+        }
+        let on = anodizer_stage_attest::off_for(ctx, name)?.is_none();
+        attested.insert(name.to_string(), on);
+        Ok(on)
+    };
+    for artifact in &preserved.artifacts {
+        let owners: Vec<String> = match registered.get(&artifact.path) {
+            Some(crate_name) => vec![crate_name.clone()],
+            // The stage writes its outputs at the dist root.
+            None if artifact.path.contains('/') => continue,
+            None => match anodizer_stage_attest::output_owner(&artifact.path) {
+                Some(Some(owner)) if crates.iter().any(|c| c == owner) => vec![owner.to_string()],
+                Some(_) => crates.clone(),
+                None => continue,
+            },
+        };
+        for owner in owners {
+            if attests(ctx, &owner)? {
+                paths.insert(artifact.path.clone());
+                break;
+            }
         }
     }
     Ok(paths)

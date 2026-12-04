@@ -43,12 +43,14 @@ fn holds_determinism_context(root: &Path) -> bool {
 /// The refusal for `packages` (display names) of the dist `dist`.
 pub(crate) fn awaiting_package_sign_refusal(dist: &Path, packages: &[String]) -> String {
     format!(
-        "the release key's signature is not confirmed on {} in the preserved dist {}: {}. \
-         A determinism build signs its packages with a throwaway key, and \
-         `anodizer release --publish-only` is the command that signs them with the release \
-         key; run it over this dist",
+        "{} of the preserved dist {} {} not been signed or stripped by \
+         `anodizer release --publish-only`: {}. A determinism build signs a package with a \
+         throwaway key, or leaves it unsigned for the publish run to sign, and \
+         `anodizer release --publish-only` is the command that signs each one with the release \
+         key (or takes its signature out under --skip=sign); run it over this dist",
         anodizer_core::text::count_noun(packages.len(), "package", "packages"),
         anodizer_core::path_util::display_path(dist),
+        if packages.len() == 1 { "has" } else { "have" },
         packages.join(", ")
     )
 }
@@ -62,9 +64,11 @@ pub(crate) fn awaiting_package_sign_refusal(dist: &Path, packages: &[String]) ->
 /// tag separately) is checked against its own `embedded-signatures.json`. A
 /// package awaits the stage when
 /// [`anodizer_stage_nfpm::packages_awaiting_package_sign`] names it: one
-/// the determinism build signed with its throwaway key, or one whose
-/// release-key signature this machine cannot confirm because the key is not
-/// here. A dist without the marker (an ordinary built dist, the shards of a
+/// the determinism build signed with its throwaway key, one it left
+/// unsigned whose key renders on this machine (the stage would sign it), or
+/// one whose release-key signature this machine cannot confirm because the
+/// key is not here. Where the key variable is unset, a package preserved
+/// unsigned is not named, as `release --publish-only` leaves it there. A dist without the marker (an ordinary built dist, the shards of a
 /// `release --split`, a `release --prepare` dist, a dist an anodizer older
 /// than the marker preserved) is never refused, and neither is a run whose
 /// selected publishers upload no package.
