@@ -3644,7 +3644,7 @@ fn hash_verify_refuses_an_output_recorded_as_removed_that_is_present_unless_it_i
 /// `context.json` as if the record were not there.
 #[test]
 fn hash_verify_reads_the_attestation_record_for_no_file_the_attest_stage_does_not_write() {
-    for other in ["checksums.txt", "linux/attestation-subjects.json"] {
+    for other in ["checksums.txt", "linux/a.attestation-subjects.json"] {
         let mut dist = RecordedOutputs::new();
         for name in [RecordedOutputs::A, RecordedOutputs::B] {
             dist.on_disk(name, Some(RecordedOutputs::BUILT));
