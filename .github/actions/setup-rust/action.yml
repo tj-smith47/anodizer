@@ -100,13 +100,16 @@ runs:
     # start when that read fails (GitHub's cache answering ServerBusy), which
     # fails every compile run through the wrapper. A cache error after startup
     # only costs a miss, so the job names the wrapper when the server starts
-    # and builds without the cache when it does not.
+    # and builds without the cache when it does not. The server exits after
+    # 600 idle seconds by default, and the next compile would start another
+    # that repeats the startup read; SCCACHE_IDLE_TIMEOUT=0 keeps this one up
+    # to the end of the job, so that read happens once.
     - name: Name sccache as the rustc wrapper
       if: ${{ inputs.sccache == 'true' && runner.os != 'Windows' }}
       shell: bash
       run: |
         sccache --stop-server >/dev/null 2>&1 || true
-        if started=$(sccache --start-server 2>&1); then
+        if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then
           printf '%s\n' 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
         else
           reason=$(grep -m1 'error:' <<<"$started" || true)

@@ -5017,19 +5017,23 @@ lockstep_parts!(
 /// every compile run through the wrapper. setup-rust therefore starts the
 /// server first and writes `RUSTC_WRAPPER=sccache` only in the success branch
 /// of that probe: the step as committed passes, a write with no probe fails,
-/// and so does a write beside the probe but outside its success branch.
+/// and so does a write beside the probe but outside its success branch. The
+/// probe starts a server that never exits idle (`SCCACHE_IDLE_TIMEOUT=0`), so
+/// no later compile starts another and repeats the read; a probe without it
+/// fails.
 fn sccache_probe_cases() -> Vec<LockstepCase> {
     let setup_rust = ".github/actions/setup-rust/action.yml";
-    let probe = "        if started=$(sccache --start-server 2>&1); then\n";
+    let probe = "        if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then\n";
     let export = "          printf '%s\\n' 'RUSTC_WRAPPER=sccache' >> \"$GITHUB_ENV\"\n";
     let branch = format!("{probe}{export}        else\n");
-    let no_probe = "with no `if started=$(sccache --start-server 2>&1); then` line in front of it, so a cache backend that refuses the sccache server at startup fails every compile of the job";
-    let outside = "writes RUSTC_WRAPPER=sccache outside the success branch of `if started=$(sccache --start-server 2>&1); then`, so a job whose sccache server did not start still names the wrapper";
+    let no_probe = "with no `if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then` line in front of it, so a cache backend that refuses the sccache server at startup fails every compile of the job";
+    let outside = "writes RUSTC_WRAPPER=sccache outside the success branch of `if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then`, so a job whose sccache server did not start still names the wrapper";
+    let idle = "starts the sccache server without SCCACHE_IDLE_TIMEOUT=0, so the server exits after 600 idle seconds and the next compile starts another, whose startup read fails the compile when the cache backend refuses it by then. Start it with `if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then`.";
     let fails = |from: &str, to: &str, finding: &str| {
         LockstepCase::replace(setup_rust, from, to, 1).with(&[finding])
     };
     vec![
-        LockstepCase::unchanged(setup_rust, 0).without(&[no_probe, outside]),
+        LockstepCase::unchanged(setup_rust, 0).without(&[no_probe, outside, idle]),
         // The write alone, as the step was before the probe.
         fails(
             &branch,
@@ -5040,6 +5044,17 @@ fn sccache_probe_cases() -> Vec<LockstepCase> {
         fails(
             probe,
             "        if started=$(sccache --show-stats 2>&1); then\n",
+            no_probe,
+        ),
+        // A server that exits idle is started again by a later compile.
+        fails(
+            probe,
+            "        if started=$(sccache --start-server 2>&1); then\n",
+            idle,
+        ),
+        fails(
+            probe,
+            "        if started=$(SCCACHE_IDLE_TIMEOUT=600 sccache --start-server 2>&1); then\n",
             no_probe,
         ),
         // The write in the failure branch.
@@ -5060,7 +5075,7 @@ fn sccache_probe_cases() -> Vec<LockstepCase> {
 lockstep_parts!(
     lockstep_audit_holds_the_wrapper_export_to_the_sccache_startup_probe_cases,
     sccache_probe_cases,
-    [part_1, part_2]
+    [part_1, part_2, part_3]
 );
 
 /// RUSTFLAGS and its kin, CLIPPY_CONF_DIR, CLIPPY_ARGS, CARGO_HOME and a
