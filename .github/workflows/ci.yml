@@ -293,6 +293,26 @@ jobs:
       - name: Package all crates
         run: task package
 
+  package-acceptance:
+    name: Package Acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          sccache: "true"
+          task: "true"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install re-signed packages with apk, rpm and dpkg
+        run: task test:package-acceptance
+
   snapshot:
     name: Snapshot (dry-run)
     # `github.ref` on a pull_request is `refs/pull/N/merge`, so a master-only

@@ -37,6 +37,7 @@ declare -A JOB_MIRROR=(
     [cargo-audit]="audit:deps"
     [test]="test"
     [package]="package"
+    [package-acceptance]="test:package-acceptance"
     [snapshot]="snapshot"
     [validate-readme]="docs:validate-readme"
     [check-config]="check:config"

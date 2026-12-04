@@ -6529,6 +6529,7 @@ const GATE_MIRROR_TARGETS: &[&str] = &[
     "audit:deps",
     "test",
     "package",
+    "test:package-acceptance",
     "snapshot",
     "docs:validate-readme",
     "check:config",

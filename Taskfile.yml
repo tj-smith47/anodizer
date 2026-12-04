@@ -255,6 +255,15 @@ tasks:
         fi
         cargo test -p anodizer-stage-publish --lib rendered_casks_pass_brew_style_opt_in -- --nocapture
 
+  test:package-acceptance:
+    # The tests are ignored in `task test`: they need a docker daemon and
+    # pull four images. Without docker each prints why it skipped and passes,
+    # and fails where CI is set. One thread keeps each container's output
+    # lines together.
+    desc: "Install re-signed deb, rpm, apk and source rpm packages with apk, rpm 6, rpm 4 and dpkg in containers (needs docker)."
+    cmds:
+      - cargo test -p anodizer-stage-nfpm --lib resign::container_tests -- --ignored --nocapture --test-threads=1
+
   test:os:
     # Ships HEAD as a git bundle, so it proves the un-pushed commit rather than
     # whatever origin holds. The local leg always runs; the Windows and macOS
@@ -636,6 +645,7 @@ tasks:
       - task: ci                              # fmt:check, clippy, test, docs:check, package
       - task: clippy:windows                  # clippy (the Windows-target step)
       - task: test:brew-style                 # test (the macOS leg's brew style step; no-ops elsewhere)
+      - task: test:package-acceptance         # package-acceptance (skips without docker)
       - task: doc                             # rustdoc
       - task: audit:deps                      # cargo-audit
       - task: docs:validate-readme            # validate-readme
