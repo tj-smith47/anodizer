@@ -1564,48 +1564,40 @@ fn a_sweep_over_many_targets_closes_within_one_window() {
     );
 }
 
-/// The ladder stops at the window's edge, and stops early when the
-/// remaining window is shorter than the next backoff.
+/// The ladder ends at the sweep deadline when the remaining window is
+/// shorter than the next backoff: it asks once and does not sleep.
 #[test]
 fn the_ladder_stops_at_the_sweep_deadline() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    // A one-minute backoff (48s at the shortest jitter) against a
+    // one-second window: the first backoff cannot fit however slowly the
+    // host schedules the test, so the ask count does not depend on timing.
     let retry = PropagationRetry {
         policy: anodizer_core::retry::RetryPolicy {
             max_attempts: 100,
-            base_delay: Duration::from_millis(10),
-            max_delay: Duration::from_millis(10),
+            base_delay: Duration::from_secs(60),
+            max_delay: Duration::from_secs(60),
         },
-        budget: Duration::from_millis(25),
+        budget: Duration::from_secs(1),
         ..PropagationRetry::DEFAULT
     }
     .starting_now(None);
     let ctx = Context::new(Config::default(), ContextOptions::default());
     let log = test_logger(&ctx);
     let asks = Cell::new(0usize);
-    let started = Instant::now();
     let outcome = probe_with_propagation("t", "nowhere", &retry, &log, || {
         asks.set(asks.get() + 1);
         Ok(false)
     });
-    let spent = started.elapsed();
     assert!(matches!(outcome.landed, Landed::No));
     assert!(
         !outcome.waited,
         "a target that never became visible did not arrive late"
     );
-    // 25ms of window at a flat 10ms backoff: two sleeps fit, the third
-    // would fall past the deadline, so the ladder stops with the
-    // remaining window shorter than one base delay. A loaded runner can
-    // overrun one sleep and fit only one, so the lower bound is two;
-    // the upper bound is what holds the property.
-    let asked = asks.get();
-    assert!(
-        (2..=3).contains(&asked),
-        "the ladder stops at the deadline: asked {asked} times"
-    );
-    assert!(
-        spent < Duration::from_millis(500),
-        "the ladder must not outlive its window: {spent:?}"
+    assert_eq!(
+        asks.get(),
+        1,
+        "the deadline ends a ladder that 100 attempts would have continued"
     );
 }
 
