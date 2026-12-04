@@ -5015,59 +5015,78 @@ lockstep_parts!(
 /// The sccache server reads its storage when it starts and refuses to start
 /// when the read fails (GitHub's cache answering `ServerBusy`), which fails
 /// every compile run through the wrapper. setup-rust therefore starts the
-/// server first and writes `RUSTC_WRAPPER=sccache` only in the success branch
-/// of that probe: the step as committed passes, a write with no probe fails,
-/// and so does a write beside the probe but outside its success branch. The
-/// probe starts a server that never exits idle (`SCCACHE_IDLE_TIMEOUT=0`), so
-/// no later compile starts another and repeats the read; a probe without it
-/// fails.
+/// server first, up to three times, and writes `RUSTC_WRAPPER=sccache` only
+/// when it started. The audit holds the step's whole `run:` to the lines of
+/// `SCCACHE_STEP_BODY`: the step as committed passes, and a line added,
+/// changed or moved fails with the line that differs and the expected body.
+/// That covers what a reading of single lines passed: a second write ahead
+/// of the probe, a write under a split name, a server stopped after it
+/// started, and a function standing in for the `sccache` command.
 fn sccache_probe_cases() -> Vec<LockstepCase> {
     let setup_rust = ".github/actions/setup-rust/action.yml";
-    let probe = "        if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then\n";
-    let export = "          printf '%s\\n' 'RUSTC_WRAPPER=sccache' >> \"$GITHUB_ENV\"\n";
-    let branch = format!("{probe}{export}        else\n");
-    let no_probe = "with no `if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then` line in front of it, so a cache backend that refuses the sccache server at startup fails every compile of the job";
-    let outside = "writes RUSTC_WRAPPER=sccache outside the success branch of `if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then`, so a job whose sccache server did not start still names the wrapper";
-    let idle = "starts the sccache server without SCCACHE_IDLE_TIMEOUT=0, so the server exits after 600 idle seconds and the next compile starts another, whose startup read fails the compile when the cache backend refuses it by then. Start it with `if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then`.";
-    let fails = |from: &str, to: &str, finding: &str| {
-        LockstepCase::replace(setup_rust, from, to, 1).with(&[finding])
+    let first = "        for wait in 0 5 5; do\n";
+    let probe =
+        "          if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then\n";
+    let export = "            printf '%s\\n' 'RUSTC_WRAPPER=sccache' >> \"$GITHUB_ENV\"\n";
+    let leave = "            exit 0\n";
+    let differs = "differs from the lines the audit holds it to at line";
+    let body = "Write the step's run: as these lines, or change SCCACHE_STEP_BODY with the reason:\n      for wait in 0 5 5; do\n      sleep \"$wait\"\n      sccache --stop-server >/dev/null 2>&1 || true\n      if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then\n      printf '%s\\n' 'RUSTC_WRAPPER=sccache' >> \"$GITHUB_ENV\"\n      exit 0\n      fi\n      done\n";
+    let fails = |from: &str, to: &str, line: usize, found: &str, expected: &str| {
+        LockstepCase::replace(setup_rust, from, to, 1).with(&[
+            &format!("{differs} {line} of its run: (found `{found}`, expected `{expected}`)"),
+            body,
+        ])
     };
+    let ahead = |row: &str, found: &str| {
+        fails(
+            first,
+            &format!("        {row}\n{first}"),
+            1,
+            found,
+            "for wait in 0 5 5; do",
+        )
+    };
+    let write = "printf '%s\\n' 'RUSTC_WRAPPER=sccache' >> \"$GITHUB_ENV\"";
+    let split = "echo \"RUSTC_\"\"WRAPPER=sccache\" >> \"$GITHUB_ENV\"";
     vec![
-        LockstepCase::unchanged(setup_rust, 0).without(&[no_probe, outside, idle]),
-        // The write alone, as the step was before the probe.
+        LockstepCase::unchanged(setup_rust, 0).without(&[differs]),
+        // A second write ahead of the probe, whatever the probe answers.
+        ahead(write, write),
+        // The same write under a name the shell joins.
+        ahead(split, split),
+        // A function that answers for the sccache command.
+        ahead("sccache() { true; }", "sccache() { true; }"),
+        // The server stopped after it started, with the wrapper named.
         fails(
-            &branch,
-            &format!("        if true; then\n{export}        else\n"),
-            no_probe,
-        ),
-        // A probe that starts no server.
-        fails(
-            probe,
-            "        if started=$(sccache --show-stats 2>&1); then\n",
-            no_probe,
+            leave,
+            &format!("            sccache --stop-server\n{leave}"),
+            6,
+            "sccache --stop-server",
+            "exit 0",
         ),
         // A server that exits idle is started again by a later compile.
         fails(
             probe,
-            "        if started=$(sccache --start-server 2>&1); then\n",
-            idle,
+            "          if started=$(sccache --start-server 2>&1); then\n",
+            4,
+            "if started=$(sccache --start-server 2>&1); then",
+            "if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then",
         ),
+        // The write with no probe in front of it.
         fails(
             probe,
-            "        if started=$(SCCACHE_IDLE_TIMEOUT=600 sccache --start-server 2>&1); then\n",
-            no_probe,
+            "          if true; then\n",
+            4,
+            "if true; then",
+            "if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then",
         ),
-        // The write in the failure branch.
+        // The write reached when no try started the server.
         fails(
-            &branch,
-            &format!("{probe}          :\n        else\n{export}"),
-            outside,
-        ),
-        // The write ahead of the probe, whatever the probe answers.
-        fails(
-            &branch,
-            &format!("{export}{probe}          :\n        else\n"),
-            outside,
+            &format!("{export}{leave}"),
+            &format!("            :\n          else\n{export}"),
+            5,
+            ":",
+            write,
         ),
     ]
 }

@@ -26,14 +26,15 @@ inputs:
     description: >-
       "true to start mozilla-actions/sccache-action and name sccache as the
       rustc wrapper for every later step of the job, through GITHUB_ENV; a job
-      names no wrapper of its own. When the sccache server cannot start (the
-      cache backend refuses its startup read), no wrapper is named, a warning
-      says so and the job builds without the compiler cache. Leave false for coverage: sccache's
-      compile cache masks the source llvm-cov must instrument. Neither happens
-      on a Windows runner: a rustc command line longer than Windows' 32,767
-      characters reaches the wrapper as an argument file, and sccache expands it
-      back into one command line, which fails with os error 206 (the filename
-      or extension is too long). The Swatinem cache still runs there."
+      names no wrapper of its own. When the sccache server cannot start in
+      three tries (the cache backend refuses its startup read), no wrapper is
+      named, a warning says so and the job builds without the compiler cache.
+      Leave false for coverage: sccache's compile cache masks the source
+      llvm-cov must instrument. Neither happens on a Windows runner: a rustc
+      command line longer than Windows' 32,767 characters reaches the wrapper
+      as an argument file, and sccache expands it back into one command line,
+      which fails with os error 206 (the filename or extension is too long).
+      The Swatinem cache still runs there."
     default: "false"
   task:
     description: "true to install go-task (for jobs that run `task` targets)."
@@ -100,22 +101,32 @@ runs:
     # start when that read fails (GitHub's cache answering ServerBusy), which
     # fails every compile run through the wrapper. A cache error after startup
     # only costs a miss, so the job names the wrapper when the server starts
-    # and builds without the cache when it does not. The server exits after
-    # 600 idle seconds by default, and the next compile would start another
-    # that repeats the startup read; SCCACHE_IDLE_TIMEOUT=0 keeps this one up
-    # to the end of the job, so that read happens once.
+    # and builds without the cache when it does not. The refusal seen was a
+    # temporary one the cache stopped giving 100 ms later, so the start is
+    # tried three times, five seconds apart, with any half-started server
+    # stopped first. The server exits after 600 idle seconds by default, and
+    # the next compile would start another that repeats the startup read;
+    # SCCACHE_IDLE_TIMEOUT=0 keeps this one up to the end of the job, so that
+    # read happens once. The warning text is escaped as a workflow command
+    # reads its message.
     - name: Name sccache as the rustc wrapper
       if: ${{ inputs.sccache == 'true' && runner.os != 'Windows' }}
       shell: bash
       run: |
-        sccache --stop-server >/dev/null 2>&1 || true
-        if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then
-          printf '%s\n' 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
-        else
-          reason=$(grep -m1 'error:' <<<"$started" || true)
-          reason=${reason#sccache: error: }
-          echo "::warning title=sccache unavailable::sccache could not start (${reason:-no error printed}); this job builds without the compiler cache"
-        fi
+        for wait in 0 5 5; do
+          sleep "$wait"
+          sccache --stop-server >/dev/null 2>&1 || true
+          if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then
+            printf '%s\n' 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
+            exit 0
+          fi
+        done
+        reason=$(grep -m1 'error:' <<<"$started" || true)
+        reason=${reason#sccache: error: }
+        reason=${reason//'%'/%25}
+        reason=${reason//$'\r'/%0D}
+        reason=${reason//$'\n'/%0A}
+        echo "::warning title=sccache unavailable::sccache could not start in three tries (${reason:-no error printed}); this job builds without the compiler cache"
 
     - name: Cache cargo build artifacts
       if: ${{ inputs.cache == 'true' }}

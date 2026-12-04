@@ -791,11 +791,31 @@ GITHUB_PATH_WRITES=(
 # The one place a rustc wrapper is named: setup-rust exports sccache for
 # every later step of a job whose sccache server started, as <file> TAB
 # <step name> TAB <the line, trimmed>. SCCACHE_PROBE is the line that
-# starts the server, and the export is the one line of its success branch.
+# starts the server, and the export is the first line of its success branch.
 # The server it starts never exits idle (SCCACHE_IDLE_TIMEOUT=0): one that
 # did would be started again by a later compile, which repeats the startup
-# read the probe is there to make once.
+# read the probe is there to make once. SCCACHE_STEP_BODY is every
+# non-empty line of the step's `run:`, trimmed and in order: a line added
+# beside these could write the wrapper a second time under a split name,
+# stop the server after the probe or replace the sccache command, and no
+# reading of single lines finds all of those.
 SCCACHE_PROBE='if started=$(SCCACHE_IDLE_TIMEOUT=0 sccache --start-server 2>&1); then'
+SCCACHE_STEP_BODY=(
+    'for wait in 0 5 5; do'
+    'sleep "$wait"'
+    'sccache --stop-server >/dev/null 2>&1 || true'
+    "$SCCACHE_PROBE"
+    'printf '"'%s\\n' 'RUSTC_WRAPPER=sccache'"' >> "$GITHUB_ENV"'
+    'exit 0'
+    'fi'
+    'done'
+    'reason=$(grep -m1 '"'error:'"' <<<"$started" || true)'
+    'reason=${reason#sccache: error: }'
+    'reason=${reason//'"'%'"'/%25}'
+    'reason=${reason//$'"'\\r'"'/%0D}'
+    'reason=${reason//$'"'\\n'"'/%0A}'
+    'echo "::warning title=sccache unavailable::sccache could not start in three tries (${reason:-no error printed}); this job builds without the compiler cache"'
+)
 GITHUB_ENV_WRITES=(
     $'.github/actions/setup-rust/action.yml\tName sccache as the rustc wrapper\tprintf \'%s\\n\' \'RUSTC_WRAPPER=sccache\' >> "$GITHUB_ENV"'
 )
@@ -1252,28 +1272,26 @@ fi
 
 # The sccache server reads its storage when it starts and refuses to start
 # when the read fails (GitHub's cache answering ServerBusy), which fails
-# every compile run through the wrapper. The export therefore sits between
-# the probe line and its `else`, so a job whose server did not start names
-# no wrapper and builds without the cache.
-mapfile -t export_rows < <(yqr -r '.runs.steps[]? | select(.name == "Name sccache as the rustc wrapper") | .run // ""' "$SETUP_RUST")
-export_at=-1
-probe_at=-1
-idle_at=-1
-for i in "${!export_rows[@]}"; do
-    row="${export_rows[i]}"
+# every compile run through the wrapper. The step therefore holds exactly
+# the lines of SCCACHE_STEP_BODY, in which the export is reached only when
+# the server started, so a job whose server did not start names no wrapper
+# and builds without the cache.
+mapfile -t step_rows < <(yqr -r '.runs.steps[]? | select(.name == "Name sccache as the rustc wrapper") | .run // ""' "$SETUP_RUST")
+found_rows=()
+for row in "${step_rows[@]}"; do
     row="${row#"${row%%[![:space:]]*}"}"
     row="${row%"${row##*[![:space:]]}"}"
-    export_rows[i]="$row"
-    [[ "$row" == "${GITHUB_ENV_WRITES[0]##*$'\t'}" ]] && export_at=$i
-    [[ "$row" == "$SCCACHE_PROBE" ]] && probe_at=$i
-    [[ "$row" == "${SCCACHE_PROBE/SCCACHE_IDLE_TIMEOUT=0 /}" ]] && idle_at=$i
+    [[ -n "$row" ]] && found_rows+=("$row")
 done
-if (( export_at >= 0 && probe_at < 0 && idle_at >= 0 )); then
-    fail "lint flags: ${SETUP_RUST} step 'Name sccache as the rustc wrapper' starts the sccache server without SCCACHE_IDLE_TIMEOUT=0, so the server exits after 600 idle seconds and the next compile starts another, whose startup read fails the compile when the cache backend refuses it by then. Start it with \`${SCCACHE_PROBE}\`."
-elif (( export_at >= 0 && probe_at < 0 )); then
-    fail "lint flags: ${SETUP_RUST} step 'Name sccache as the rustc wrapper' writes RUSTC_WRAPPER=sccache with no \`${SCCACHE_PROBE}\` line in front of it, so a cache backend that refuses the sccache server at startup fails every compile of the job. Start the server with that line and write the wrapper in its success branch."
-elif (( export_at >= 0 )) && { (( probe_at != export_at - 1 )) || [[ "${export_rows[export_at + 1]:-}" != else ]]; }; then
-    fail "lint flags: ${SETUP_RUST} step 'Name sccache as the rustc wrapper' writes RUSTC_WRAPPER=sccache outside the success branch of \`${SCCACHE_PROBE}\`, so a job whose sccache server did not start still names the wrapper and fails every compile. Write it on the line after the probe, with \`else\` on the line after it."
+differs_at=0
+for ((i = 0; i < ${#SCCACHE_STEP_BODY[@]} || i < ${#found_rows[@]}; i++)); do
+    if [[ "${found_rows[i]:-}" != "${SCCACHE_STEP_BODY[i]:-}" ]]; then
+        differs_at=$((i + 1))
+        break
+    fi
+done
+if (( ${#found_rows[@]} > 0 && differs_at > 0 )); then
+    fail "lint flags: ${SETUP_RUST} step 'Name sccache as the rustc wrapper' differs from the lines the audit holds it to at line ${differs_at} of its run: (found \`${found_rows[differs_at - 1]:-nothing}\`, expected \`${SCCACHE_STEP_BODY[differs_at - 1]:-nothing}\`). The step names the wrapper only after \`${SCCACHE_PROBE}\` starts a server that never exits idle, so a job whose sccache server did not start builds without the cache; an added, removed or moved line can name the wrapper anyway, stop the server or replace the command, and every compile of the job then fails. Write the step's run: as these lines, or change SCCACHE_STEP_BODY with the reason:$(printf '\n      %s' "${SCCACHE_STEP_BODY[@]}")"
 fi
 
 # The repository's scripts, which a workflow or the Taskfile runs by path.
