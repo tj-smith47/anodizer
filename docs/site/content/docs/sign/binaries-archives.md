@@ -7,6 +7,8 @@ template = "docs.html"
 
 Anodizer can sign your release artifacts using GPG or cosign.
 
+A `signs:` entry writes a detached signature file beside each artifact. The signature inside a deb, rpm or apk, which `apt`, `dnf` and `apk` read, comes from the package's own `signature:` block; see [nfpm packages](@/docs/packages/nfpm.md#signatures-in-a-build-then-publish-release).
+
 ## Minimal config
 
 ```yaml

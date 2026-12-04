@@ -70,7 +70,7 @@ crates:
 
 ## Authentication
 
-Not applicable — nFPM generates package files locally. Uploading them to a package repository is handled by the cloudsmith, gemfury, or artifactory publishers.
+Not applicable — nFPM generates package files locally. Uploading them to a package repository is handled by the cloudsmith, gemfury, or artifactory publishers. A `signature:` block reads its key where the package is signed: the build runner, and in a release split into a build and a publish run the publish runner too (see [Signatures in a build-then-publish release](#signatures-in-a-build-then-publish-release)).
 
 ## Common gotchas
 
@@ -391,6 +391,145 @@ Signing uses a PFX certificate; the passphrase is never written to config —
 anodizer resolves it from `NFPM_<ID>_MSIX_PASSPHRASE`, then
 `NFPM_<ID>_PASSPHRASE`, then `NFPM_PASSPHRASE`, and forwards it to nfpm's
 environment.
+
+An msix is signed where it is built: nfpm writes the signature with the PFX
+certificate, and a publish run cannot add one afterwards. In a
+[build-then-publish release](#signatures-in-a-build-then-publish-release) the
+certificate therefore belongs on the build runner. A publish run whose `pfx_file`
+renders to a path and that finds the msix unsigned stops before any
+publisher:
+
+```yaml
+crates:
+  - name: myapp
+    nfpms:
+      - id: win
+        formats: [msix]
+        msix:
+          publisher: "CN=My Company, O=My Company, C=US"
+          signature:
+            pfx_file: "{{ .Env.MSIX_PFX_PATH }}"
+```
+
+```text
+package-sign: myapp_1.2.0.0_x64.msix was built without the release certificate and anodizer cannot sign an msix at publish; build it with nfpms[0].msix.signature.pfx_file available, or pass --skip=sign
+```
+
+## Signatures in a build-then-publish release
+
+A `signature:` block puts the signature inside the package file, where `apt`,
+`dnf` and `apk` read it. In a release that builds on one runner and publishes
+from another (`anodizer check determinism --preserve-dist dist`, then `anodizer
+release --publish-only`), the package a user installs is signed by the key
+on the **publish** runner:
+
+| Run | Key inside the package |
+|---|---|
+| `anodizer release` (build and publish in one run) | the key the `signature:` block names, read where the run builds |
+| `anodizer check determinism --preserve-dist dist` | a throwaway key the check makes for its own rebuilds |
+| `anodizer release --publish-only` over that dist | the key the `signature:` block names, read on the publish runner |
+
+The publish run replaces the signature inside each deb, rpm, apk and source
+rpm before it writes the checksum files, the attestation and the detached
+signatures, so every digest names the package as it is uploaded. The
+`signature:` blocks need no change:
+
+```yaml
+crates:
+  - name: myapp
+    nfpms:
+      - id: pkgs
+        formats: [deb, rpm, apk]
+        deb:
+          signature:
+            key_file: "{{ .Env.GPG_KEY_PATH }}"
+        rpm:
+          signature:
+            key_file: "{{ .Env.GPG_KEY_PATH }}"
+        apk:
+          signature:
+            key_file: "{{ .Env.APK_PRIVATE_KEY_PATH }}"
+            key_name: releases@example.com
+```
+
+```text
+re-signed myapp_1.2.0_amd64.deb (deb, key F4E532E63F185460; was 8ECEB6B015B46C21)
+re-signed myapp-1.2.0-1.x86_64.rpm (rpm, key F4E532E63F185460; was 8ECEB6B015B46C21)
+re-signed myapp_1.2.0_x86_64.apk (apk, key releases@example.com.rsa.pub; was fixture@example.com.rsa.pub)
+```
+
+A second run over the same dist finds each package already signed and
+leaves it as it is:
+
+```text
+myapp_1.2.0_amd64.deb already carries key F4E532E63F185460
+myapp-1.2.0-1.x86_64.rpm already carries key F4E532E63F185460
+myapp_1.2.0_x86_64.apk already carries key releases@example.com.rsa.pub
+```
+
+### What the publish runner needs
+
+| Package | Tool | Key | Passphrase |
+|---|---|---|---|
+| deb, termux.deb, rpm | `gpg` | the exported secret key file `key_file` names | `key_passphrase`, else `NFPM_<ID>_<format>_PASSPHRASE`, else `NFPM_<ID>_PASSPHRASE`, else `NFPM_PASSPHRASE` |
+| apk | `openssl` | the PEM RSA private key `key_file` names | the same order |
+| source rpm | `gpg` | the key `srpms.signature.key_file` names, in the runner's own keyring | `key_passphrase`, else `SRPM_PASSPHRASE` |
+
+`<ID>` is the entry's `id` in upper case and `<format>` the format as
+`formats:` spells it, so the entry above reads `NFPM_PKGS_deb_PASSPHRASE`
+first for its deb. `anodizer preflight --publish-only` checks every row
+before a tag exists (see
+[Derived requirements](@/docs/general/preflight.md#derived-requirements)).
+
+A package that still carries another key's signature while its `key_file`
+renders blank stops the run before any publisher, naming the package and the
+variable to set:
+
+```text
+package-sign: nfpms[0].deb.signature.key_file (crate 'myapp') renders blank; myapp_1.2.0_amd64.deb carries a signature made by key 8ECEB6B015B46C21, which is not the release key. Set GPG_KEY_PATH on the publish runner, or pass --skip=sign to publish the packages unsigned.
+```
+
+### Publishing unsigned packages
+
+`anodizer release --publish-only --skip=sign` takes the signature out of
+each package and needs no key, which is what a build under `--skip=sign`
+produces:
+
+```text
+stripped the embedded signature of myapp_1.2.0_amd64.deb (--skip=sign)
+stripped the embedded signature of myapp-1.2.0-1.x86_64.rpm (--skip=sign)
+stripped the embedded signature of myapp_1.2.0_x86_64.apk (--skip=sign)
+```
+
+The step has no `--skip` word of its own: it runs under `--skip=sign` so that
+a throwaway signature is never uploaded.
+
+### A run that uploads no package
+
+A run whose selected publishers upload no package (`anodizer release
+--publish-only --publishers npm,pypi,cargo`) needs no key and leaves the
+dist's packages as it found them:
+
+```text
+skipped package-sign — no selected publisher uploads a package
+```
+
+A dry run counts the packages and writes nothing:
+
+```text
+(dry-run) would re-sign 3 packages
+```
+
+### Packages of earlier releases
+
+A deb, rpm, apk or source rpm published by a build-then-publish release cut
+with anodizer v0.31.1 or earlier carries the throwaway key of that release's
+determinism build, so it does not verify against the project's key. The same
+package from a release cut with a later anodizer does: install or upgrade to
+that release to get a package the project's key verifies.
+
+The detached signatures `signs:` writes beside each artifact are a separate
+mechanism; see [Binaries & Archives](@/docs/sign/binaries-archives.md).
 
 ## Full example
 

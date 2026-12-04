@@ -436,6 +436,7 @@ tag job is about to cut. anodizer's own pipeline is the worked example, in
 |---------|---------------------|
 | `builds` | `cargo` |
 | `nfpms` / `srpms` | `nfpm` / `rpmbuild` + signing key material from `signature:` blocks |
+| `package-sign` (the `--publish-only` scope) | the variables and key files every package `signature:` block reads, `gpg` when a deb, rpm or source rpm is signed, `openssl` when an apk is; nothing under `--skip=sign` or when no selected publisher uploads a package |
 | `snapcrafts` | `snapcraft`, `unsquashfs`; `SNAPCRAFT_STORE_CREDENTIALS` when `publish: true` |
 | `signs` / `binary_signs` / `docker_signs` | the signing `cmd`, env refs in args/stdin, `env://VAR` cosign keys validated as key material |
 | `sboms` / `makeselfs` / `appimages` / `upx` | `syft` (or custom `cmd`), `makeself`, `linuxdeploy`, `upx` |
@@ -459,7 +460,11 @@ across every publishable crate — one preflight covers the whole run.
 The per-platform bundler stages (`msis`, `nsis`, `pkgs`, `dmgs`,
 `flatpaks`) contribute requirements only when the **configured build
 targets** include their platform — mirroring each stage's own run gate, so
-a Linux-only matrix never demands WiX. Announce requirements are checked in
+a Linux-only matrix never demands WiX. A publish-only run signs each deb, rpm, apk and source rpm of the prepared
+`dist/` again with the key its `signature:` block names, so `anodizer
+preflight --publish-only` reports those keys under `stage:package-sign`
+(see [Signatures in a build-then-publish release](@/docs/packages/nfpm.md#signatures-in-a-build-then-publish-release)).
+Announce requirements are checked in
 both the full and `--publish-only` scopes (the publish-only pipeline runs
 announce), and `--announce-only` checks them alone — the only stage that
 mode runs.

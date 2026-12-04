@@ -121,7 +121,7 @@ anodizer check determinism \
 | `--stages=<subset>` | host-OS partition | Absent or empty resolves to every produce-stage the host can natively build, intersected with the producers your config configures: the always-on `build,archive,sbom,sign,checksum` plus the OS-native installer/package formats. Pass a comma-separated subset (e.g. `build,archive,sbom,sign,checksum`) to restrict. An explicitly typed stage hard-fails on a missing tool; host-default stages warn-skip. |
 | `--targets=<csv>` | (all) | Restrict the harness to a comma-separated subset of configured target triples (forwarded to the child `anodizer release` subprocess). Used by the sharded release matrix so each runner only validates targets it can natively build. |
 | `--report=<path>` | `<dist>/run-<id>/determinism.json`, under the configured dist (`./dist` by default) | JSON report destination. |
-| `--preserve-dist=<path>` | off | On passing, copy run-0's `<worktree>/dist/**` to `<path>` and emit `<path>/context.json`. The release workflow's `release --publish-only` step consumes this directly — eliminating a separate recompile job. See [Preserved raw binaries layout](#preserved-raw-binaries-layout) for how `binary_signs:` source binaries are mirrored alongside dist. |
+| `--preserve-dist=<path>` | off | On passing, copy run-0's `<worktree>/dist/**` to `<path>` and emit `<path>/context.json`. The release workflow's `release --publish-only` step consumes this directly — eliminating a separate recompile job. The preserved packages carry the check's throwaway signature, which the publish run replaces (see [Package signatures in a preserved dist](#package-signatures-in-a-preserved-dist)). See [Preserved raw binaries layout](#preserved-raw-binaries-layout) for how `binary_signs:` source binaries are mirrored alongside dist. |
 | `--snapshot` / `--no-snapshot` | auto | Force snapshot mode on or off for the child release subprocess. Default: auto — `--no-snapshot` when HEAD is at a tag (`git describe --tags --exact-match HEAD` succeeds), `--snapshot` otherwise. Mutually exclusive. |
 
 Scope: build-side only. The harness runs every produce-stage the host can
@@ -136,6 +136,27 @@ safe in any environment because no external side effects fire. The
 the `after` lanes, root and per-crate, do not, and fire once on the
 `release --publish-only` run that ships the preserved dist (see
 [Where each lane runs](@/docs/general/hooks.md#where-each-lane-runs)).
+
+### What the check signs with
+
+The rebuilds never see a release key: the environment drops every credential
+before a build starts. So that the sign stage and the package signatures still
+run and are compared, the check makes throwaway keys of its own and hands
+them to every rebuild:
+
+| Variable the rebuilds see | Throwaway material | Signs |
+|---|---|---|
+| `COSIGN_KEY`, `COSIGN_PASSWORD` | a cosign key pair | `signs:` / `binary_signs:` through cosign |
+| `GNUPGHOME`, `GPG_FINGERPRINT`, `GPG_KEY_PATH` | a GPG key in a keyring of its own, exported to a file | `signs:` through gpg, and the signature inside each deb, rpm and source rpm |
+| `APK_PRIVATE_KEY_PATH` | an RSA key (made when `openssl` is installed) | the signature inside each apk |
+
+Both rebuilds use the same keys, so a signed package is compared byte for
+byte like any other artifact. The keys exist for one run of the check and
+are deleted with it. Nothing signed with them is meant to reach a user: the
+`release --publish-only` run that ships a preserved dist makes every detached
+signature again with the release keys, and replaces the signature inside
+each package (see
+[Package signatures in a preserved dist](#package-signatures-in-a-preserved-dist)).
 
 Each run executes inside a freshly-constructed environment:
 
@@ -428,6 +449,85 @@ stage would refuse to continue after detecting leftover assets and bail with a
 Operators do not need to pass `--resume-release` manually for the standard
 determinism → preserve-dist → `--publish-only` pattern.
 
+### Package signatures in a preserved dist
+
+A deb, rpm, apk or source rpm in a preserved dist carries a signature made
+with the check's throwaway key. `anodizer release --publish-only` decides
+what to do with each package from its `signature:` block and the key on the
+publish runner:
+
+| The package and its config | What the publish run does |
+|---|---|
+| no `signature:` block for the format | leaves the package as it is |
+| the run has `--skip=sign` | takes the signature out of the package; no key is read |
+| the package is already signed by the configured key, and the signature verifies | leaves it untouched and prints `<package> already carries key <key>` |
+| any other package whose `key_file` renders (unsigned, or signed by another key) | signs it with the configured key, verifies the new signature, then writes the package |
+| `key_file` renders blank and the package is unsigned | leaves it, which is what a build with a blank key produces |
+| `key_file` renders blank or does not render, and the package carries a signature | fails before any publisher runs, naming the package and the variable to set |
+| an msix built unsigned while its `signature.pfx_file` renders to a path | fails before any publisher runs; an msix is signed where it is built |
+| no selected publisher uploads a package | skips the step: `skipped package-sign — no selected publisher uploads a package` |
+
+A run counts as uploading a package when it selects a publisher that carries
+OS packages (the GitHub release, blob storage, Artifactory, a generic upload,
+Cloudsmith, Gemfury), builds a docker image (a build context can hold a
+package), or runs a custom publisher that takes packages.
+
+The publish run works in this order, so every digest names the package as it
+is uploaded:
+
+| Stage | Header | What it does |
+|---|---|---|
+| `changelog` | `Generating changelog` | renders the release notes |
+| `package-sign` | `Signing packages` | replaces or removes the signature inside each package |
+| `checksum` | `Computing checksums` | hashes the packages as they now are and writes the checksum files |
+| `attest` | `Generating attestations` | writes the attestation subjects and statement from those digests |
+| `sign` | `Signing artifacts` | signs the artifacts, the checksum files and the statement |
+| release, docker, blob, publish, announce, verify-release | | upload and verify |
+
+`package-sign` is not a `--skip` word. A run that would write a package while
+`checksum` is in `--skip` stops before it writes anything, since the checksum
+files would name the old bytes. The key names, the passphrase variables and
+the printed lines are on the
+[nfpm page](@/docs/packages/nfpm.md#signatures-in-a-build-then-publish-release).
+
+The signature time is `SOURCE_DATE_EPOCH` when the publish runner sets it,
+else the commit's timestamp (or the key's creation time when the key is
+newer), so a re-run on a fresh runner that downloads the same preserved dist
+signs at the same time. With an RSA key the package bytes are the same
+too.
+
+#### The record and re-runs
+
+Before it writes the first package, the run records each one in
+`<dist>/embedded-signatures.json` (one file per dist root, so one per crate
+under `dist/<crate>/`). The file is not uploaded:
+
+```json
+{
+  "version": 1,
+  "packages": [
+    {
+      "path": "linux/myapp_1.2.0_amd64.deb",
+      "format": "deb",
+      "preserved_sha256": "sha256:9f2c5c1b0f3f4f0aa5e1a1f6f7f3e1d0c8b7a6958473625140f1e2d3c4b5a697",
+      "unsigned_sha256": "sha256:41ab0c9d8e7f6a5b4c3d2e1f00112233445566778899aabbccddeeff00112233",
+      "action": "resigned",
+      "key": "F4E532E63F185460"
+    }
+  ]
+}
+```
+
+`action` is `resigned` or `stripped`; a stripped package has no `key`.
+
+A second `release --publish-only` over the same dist converges. Each package
+that already carries the release key is left as it is. The hash check of the
+preserved dist accepts a recorded package whose content apart from the
+signature still has the recorded `unsigned_sha256`, and refuses one whose
+content changed. The checksum files, the attestation subjects and the
+statement are written again on every run, so the check does not compare them
+once the record lists a package.
+
 ### Preserved raw binaries layout
 
 `--preserve-dist=<path>` copies `<worktree>/dist/**` so the downstream
@@ -586,9 +686,12 @@ The tolerance is intentionally one-directional: it relaxes the
 strict. A single shard that produces drifting hashes between run-0
 and run-1 of its own target subset still fails the harness exactly
 as a single-shard run would. The downstream `release:` job that
-merges every shard's `dist/` and runs `--publish-only` doesn't
-re-verify either — it trusts that each shard already validated its
-own outputs and treats the merged tree as authoritative.
+merges every shard's `dist/` and runs `--publish-only` compares no
+shard with another either. It checks each preserved file against the
+digest its shard recorded, then signs: the detached signatures and the
+signature inside each package are made on the publish runner with the
+release keys (see
+[Package signatures in a preserved dist](#package-signatures-in-a-preserved-dist)).
 
 ### Emission-validate on sharded builds
 

@@ -32,8 +32,10 @@ CI (master, success)  ──or──  workflow_dispatch
         ▼
   release (publish)    download + merge all 4 shards' preserved dist →
         │              release --publish-only --skip=preflight,npm,pypi,cargo.
-        │              Ships the PROVEN bytes; never recompiles. Runs every
-        │              non-OIDC publisher; the preflight job already ran the engine.
+        │              Ships the PROVEN bytes; never recompiles. Signs with the
+        │              release keys, the signature inside each package included.
+        │              Runs every non-OIDC publisher; the preflight job already
+        │              ran the engine.
         ▼
   dispatch-oidc        gh workflow run publish-oidc.yml (+ wait for its verdict).
         │              release.yml fires on workflow_run, which crates.io/PyPI
@@ -161,6 +163,17 @@ A reusable workflow fans the determinism harness across four shards (one per hos
 
 The publish job downloads and merges all four shards' preserved dist, asserts every shard arrived, then runs `release --publish-only`. **It does not rebuild** — it publishes the byte-stable artifacts the shards already proved. `--skip=npm,pypi,cargo` leaves the OIDC publishers to the standalone workflow dispatched below.
 
+The shards sign with throwaway keys, so this job is where the release keys are used. Before it uploads anything it runs four stages in order:
+
+| Stage | Header | What it does |
+|---|---|---|
+| `package-sign` | `Signing packages` | replaces the signature inside each deb, rpm, apk and source rpm with one made by the key its `signature:` block names |
+| `checksum` | `Computing checksums` | writes the checksum files from the packages as they now are |
+| `attest` | `Generating attestations` | writes the attestation subjects and statement from those digests |
+| `sign` | `Signing artifacts` | writes the detached signatures |
+
+The job therefore needs, beside the publisher secrets: each package key (the file a deb or rpm `key_file` names, the PEM key an apk `key_file` names, the keyring key a source rpm names), its passphrase variable, `gpg`, and `openssl` when an apk is signed. `anodizer preflight --publish-only` in the preflight job checks all of it before a tag exists. The variables and the lines the stage prints are on the [nfpm page](@/docs/packages/nfpm.md#signatures-in-a-build-then-publish-release).
+
 ```yaml
 # not an anodizer config
   release:
@@ -252,7 +265,9 @@ These do **not** run as a job inside `release.yml`. crates.io and PyPI Trusted P
           # --publishers npm,pypi,cargo picks the publishers that run: it deselects
           # every publisher outside the hosted set (including github-release) and
           # self-skips the sign loops, so this runner is never asked for cosign/GPG
-          # material — none of npm, pypi, cargo consumes it.
+          # material — none of npm, pypi, cargo consumes it. It uploads no package
+          # either, so it needs no package key and prints
+          # "skipped package-sign — no selected publisher uploads a package".
           args: release --publish-only --publishers npm,pypi,cargo --skip=preflight
         env:
           GITHUB_TOKEN: ${{ secrets.GH_PAT }}

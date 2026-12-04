@@ -69,7 +69,7 @@ No authentication is required when `signature` is not configured.
 
 - **`rpmbuild` must be on `PATH`**: install via `sudo dnf install rpm-build` or `sudo apt-get install rpm`.
 - **Exactly one source archive required**: the stage errors if zero or more than one source archive artifact exists. Ensure the archive stage runs first with a compatible format.
-- **Signing**: `signature` requires a GPG key on the build machine. Ensure the key is imported before releasing.
+- **Signing**: `signature.key_file` names a key in the keyring of the machine that signs. Import the key there before releasing. In a release split into a build run and a publish run, that is the publish runner; see [The signing key in a build-then-publish release](#the-signing-key-in-a-build-then-publish-release).
 
 ## Republish / update behavior
 
@@ -112,8 +112,29 @@ Not applicable — this is a local packaging stage with no remote to publish to.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `key_file` | string | Path to GPG key file |
+| `key_file` | string | The name of the GPG key to sign with, as `rpmbuild` reads `_gpg_name`: a fingerprint, key id or user id in the keyring of the machine that signs |
 | `key_passphrase` | string | GPG passphrase (falls back to `SRPM_PASSPHRASE` env var). |
+
+### The signing key in a build-then-publish release
+
+`anodizer check determinism --preserve-dist dist` builds the source rpm under a
+throwaway key of its own. `anodizer release --publish-only` then signs it
+again with the key `signature.key_file` names, before the checksum files and
+detached signatures are written:
+
+```yaml
+srpms:
+  enabled: true
+  signature:
+    key_file: "{{ .Env.GPG_FINGERPRINT }}"
+```
+
+The publish runner needs `gpg` on `PATH` and that key in its own keyring
+(`key_file` is a key name here, as `rpmbuild --sign` reads it), with the
+passphrase in `key_passphrase` or `SRPM_PASSPHRASE`. `anodizer release
+--publish-only --skip=sign` takes the signature out and needs no key. The
+rules are the ones [nfpm packages](@/docs/packages/nfpm.md#signatures-in-a-build-then-publish-release)
+follow, including the note on packages of earlier releases.
 
 ## Prerequisites
 
@@ -212,7 +233,7 @@ srpms:
 ## Behavior
 
 - The `.src.rpm` extension is auto-appended if not present
-- Respects global `--skip-sign` — signature config is cleared when signing is skipped
+- Respects `--skip=sign`: the source rpm is built unsigned, and a publish run under `--skip=sign` takes the signature out of a preserved one
 - Skippable with `--skip srpm`
 
 ## Full example
@@ -232,5 +253,5 @@ srpms:
     - README.md
     - CHANGELOG.md
   signature:
-    key_file: /path/to/gpg-key.asc
+    key_file: "{{ .Env.GPG_FINGERPRINT }}"
 ```

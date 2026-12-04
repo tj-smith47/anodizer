@@ -48,7 +48,7 @@ Not applicable — checksum generation is a local build step with no external se
 
 ## Common gotchas
 
-- The checksum file aggregates hashes for all artifacts produced up to this stage. Signing runs *after* checksums in the fixed pipeline order (`checksum → attest → sign → release`), so signature files are never listed inside the checksum file — they are themselves separate release assets. This ordering is not configurable.
+- The checksum file aggregates hashes for all artifacts produced up to this stage. Signing runs *after* checksums in the fixed pipeline order (`checksum → attest → sign → release`), so signature files are never listed inside the checksum file — they are themselves separate release assets. This ordering is not configurable. A `release --publish-only` run first replaces the signature inside each deb, rpm, apk and source rpm (`package-sign → checksum → attest → sign → release`), so the checksum file lists each package as it is uploaded.
 - `extra_files` adds files to the checksum file without uploading them; ensure they exist at the path specified.
 
 ## What the file lists

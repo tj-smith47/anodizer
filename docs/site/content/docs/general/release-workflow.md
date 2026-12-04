@@ -14,7 +14,7 @@ Anodizer's release pipeline is one ordered list of stages. Most operators run it
 | `anodizer release` | all | none | normal release |
 | `anodizer release --snapshot` | local stages | blob, publish, snapcraft-publish, announce | local dry-run (no upstream side effects) |
 | `anodizer release --prepare` (alias `--prepare-only`) | build, archive, nfpm, sbom, checksum, sign | release, docker, docker-sign, blob, publish, snapcraft-publish, announce, verify-release | split-merge flow: prepare artifacts locally before manual review |
-| `anodizer release --publish-only` | sign, release, blob, publish, snapcraft-publish, announce | build, archive, nfpm, sbom, checksum | resume from prepared `dist/` after manual review or after the Determinism Harness preserved `dist/` |
+| `anodizer release --publish-only` | changelog, package-sign, checksum, attest, sign, release, docker, docker-sign, blob, publish, snapcraft-publish, announce, verify-release | build, archive, nfpm, sbom | resume from prepared `dist/` after manual review or after the Determinism Harness preserved `dist/` |
 | `anodizer release --announce-only` | announce, after-hooks | every other stage | re-fire announcers after a transient announce failure (Slack 502, Discord 5xx) |
 | `anodizer publish` | release, blob, publish, snapcraft-publish | every other stage | publish-only subcommand; overlaps with `release --publish-only` (see below) |
 | `anodizer publish --merge` | shard-merge → release, blob, publish, snapcraft-publish | every other stage | split-merge multi-host flow (mirrors GR Pro `goreleaser publish --merge`) |
@@ -88,6 +88,27 @@ anodizer release --publish-only
 `--prepare` runs every artifact-producing stage (build / archive / nfpm / sbom / checksum / sign) and leaves them in `dist/`. It runs no custom publisher and closes no milestone: both write to an external system, so `--prepare` puts `publish` in the run's skip set (as `--skip=publish` and `--snapshot` do), and the run prints `skipped custom publishers — implied by --skip=publish` and `skipped milestone close — implied by --skip=publish`. `--publish-only` consumes that tree and runs the upload chain. The `before` hooks fire on the `--prepare` run, which builds; the `after` hooks fire once, on the `--publish-only` run that publishes the GitHub release, after every crate that run publishes (see [Where each lane runs](@/docs/general/hooks.md#where-each-lane-runs)).
 
 The `--prepare-only` alias exists for scripts written for GoReleaser; it is a literal alias for `--prepare`.
+
+### What `--publish-only` does before it uploads
+
+A publish-only run signs on the runner it runs on, in this order:
+
+| Stage | Header | What it does |
+|---|---|---|
+| `package-sign` | `Signing packages` | replaces the signature inside each deb, rpm, apk and source rpm with one made by the key its `signature:` block names; under `--skip=sign` it takes the signature out |
+| `checksum` | `Computing checksums` | hashes the packages as they now are and writes the checksum files |
+| `attest` | `Generating attestations` | writes the attestation subjects and statement from those digests |
+| `sign` | `Signing artifacts` | signs the artifacts, the checksum files and the statement |
+
+A dist the Determinism Harness preserved holds packages signed with the
+harness's throwaway key, so this order is what puts the release key inside
+the packages a user installs. The publish runner needs each package key, its
+passphrase, `gpg` for a deb, rpm or source rpm and `openssl` for an apk;
+`anodizer preflight --publish-only` checks them. `package-sign` is not a
+`--skip` word. A leg whose publishers upload no package (`anodizer release
+--publish-only --publishers npm,pypi,cargo`) needs none of it and says so in one
+skip line. See
+[Package signatures in a preserved dist](@/docs/advanced/determinism.md#package-signatures-in-a-preserved-dist).
 
 ## `release --announce-only` vs `anodizer announce`
 
