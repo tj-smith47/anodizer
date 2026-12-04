@@ -592,6 +592,7 @@ version = "0.31.1"
 dependencies = [
  "anodizer-core",
  "anodizer-stage-blob",
+ "anodizer-stage-nfpm",
  "anodizer-stage-publish",
  "anodizer-stage-release",
  "anodizer-stage-sbom",

@@ -17,6 +17,10 @@
 //!   the artifact set rather than from the producing stages' registrations,
 //!   so a sign/SBOM stage that silently produced nothing still fails the
 //!   gate with the exact missing names.
+//!   In a leg whose release another leg uploaded, a deb, rpm, apk or source
+//!   rpm is compared without the signature inside it, since the uploading leg
+//!   signed it again; and a package this run signed is read for the key it
+//!   names (`embedded`).
 //! - **publisher landing checks** — every publisher that succeeded this run
 //!   actually published: published crate versions are visible on the crates.io
 //!   sparse index, npm package versions answer a registry GET, uploaded PyPI
@@ -57,6 +61,7 @@
 mod asset_check;
 mod content;
 mod crate_verify;
+mod embedded;
 mod landing;
 mod libc_check;
 mod registry;
@@ -664,6 +669,8 @@ struct ContentSummary {
     /// Assets whose size matched but whose digest could not be verified by
     /// any means (no `sha256:` digest served and too large to download).
     digest_unverified: usize,
+    /// Packages that name the key this run signed them with.
+    signers_confirmed: usize,
 }
 
 /// Map every uploadable asset NAME of one crate to its local file path and
@@ -777,6 +784,8 @@ fn crates_to_verify(ctx: &Context) -> Vec<CrateConfig> {
         .collect()
 }
 
+#[cfg(test)]
+mod embedded_tests;
 #[cfg(test)]
 mod tests;
 

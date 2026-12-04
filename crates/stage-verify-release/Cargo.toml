@@ -15,6 +15,7 @@ readme = "README.md"
 [dependencies]
 anodizer-core.workspace = true
 anodizer-stage-blob.workspace = true
+anodizer-stage-nfpm.workspace = true
 anodizer-stage-publish.workspace = true
 anodizer-stage-release.workspace = true
 anodizer-stage-sbom.workspace = true

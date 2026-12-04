@@ -18,6 +18,12 @@ const DIGEST_DOWNLOAD_CAP: u64 = 64 * 1024 * 1024;
 /// publisher-selection-dependent combined checksum manifests (and their
 /// signatures' cryptographic re-check, whose payload is that manifest) from
 /// cross-leg byte comparison — see [`publisher_dependent_asset_names`].
+/// In that leg a deb, rpm, apk or source rpm is compared without the
+/// signature inside it, and the files made from a package whose signature
+/// differs are exempt too — see [`embedded::packages_signed_by_another_leg`].
+///
+/// A package whose artifact records the key this run signed it with is also
+/// read for its signer — see [`embedded::check_recorded_signer`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn verify_published_contents(
     ctx: &Context,
@@ -47,10 +53,27 @@ pub(crate) fn verify_published_contents(
         release_cfg.ids.as_deref(),
         release_cfg.exclude.as_deref(),
     );
+    // Empty when this run uploaded the assets: its packages are the bytes it
+    // signed and uploaded, so they are compared whole.
+    let signed_elsewhere = if assets_published_by_this_run {
+        embedded::SignedElsewhere::default()
+    } else {
+        embedded::packages_signed_by_another_leg(
+            ctx,
+            log,
+            &crate_cfg.name,
+            expected,
+            published,
+            &local,
+            DIGEST_DOWNLOAD_CAP,
+            issues,
+        )
+    };
     let signature_suffixes = anodizer_core::signature_assets::signature_asset_suffixes(&ctx.config);
     let mut summary = ContentSummary {
-        issue_count: 0,
-        digest_unverified: 0,
+        issue_count: signed_elsewhere.issue_count,
+        digest_unverified: signed_elsewhere.unverified,
+        signers_confirmed: 0,
     };
     // A locally-registered asset is classified by its exact `ArtifactKind`
     // (`Signature` / `Certificate`); an asset with no local entry (uploaded
@@ -114,6 +137,16 @@ pub(crate) fn verify_published_contents(
                     "asset '{name}' signs a publisher-dependent manifest \
                      uploaded by an earlier leg — cryptographic re-check \
                      exempted (present and non-empty)"
+                ));
+                continue;
+            }
+            // The uploading leg signed the package again and made this
+            // signature over its own bytes, which this leg does not hold.
+            if signed_elsewhere.derived.contains(name) {
+                log.verbose(&format!(
+                    "asset '{name}' signs a file made from a package the run that \
+                     uploaded it signed again — cryptographic re-check exempted \
+                     (present and non-empty)"
                 ));
                 continue;
             }
@@ -198,12 +231,39 @@ pub(crate) fn verify_published_contents(
             ));
             continue;
         }
+        if signed_elsewhere.derived.contains(name) {
+            log.verbose(&format!(
+                "asset '{name}' is made from a package the run that uploaded it signed \
+                 again — byte comparison exempted (it names that run's package bytes)"
+            ));
+            continue;
+        }
         let Some((path, meta_sha, _kind)) = local.get(name) else {
             log.verbose(&format!(
                 "no local file registered for asset '{name}' — name-only check"
             ));
             continue;
         };
+        match embedded::check_recorded_signer(
+            ctx,
+            &crate_cfg.name,
+            name,
+            path,
+            signed_elsewhere
+                .published_bytes
+                .get(name)
+                .map(Vec::as_slice),
+        ) {
+            embedded::SignerCheck::NotRecorded => {}
+            embedded::SignerCheck::Confirmed => summary.signers_confirmed += 1,
+            embedded::SignerCheck::Issue(issue) => {
+                issues.push(issue);
+                summary.issue_count += 1;
+            }
+        }
+        if signed_elsewhere.settled.contains(name) {
+            continue;
+        }
         let local_size = match std::fs::metadata(path) {
             Ok(md) => md.len(),
             Err(e) => {
@@ -367,6 +427,17 @@ fn published_signature_source(
         }
     }
     source
+}
+
+/// Download a release asset into memory, refusing an answer of more than
+/// `cap` bytes.
+pub(crate) fn download_bytes(url: &str, token: Option<&str>, cap: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let total = asset_download(&asset_client()?, url, token)?.read_to(&mut bytes, cap)?;
+    if total > cap {
+        anyhow::bail!("asset exceeds the {cap}-byte digest-download cap");
+    }
+    Ok(bytes)
 }
 
 /// The client release assets are downloaded through.

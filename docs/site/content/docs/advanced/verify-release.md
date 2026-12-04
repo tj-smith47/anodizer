@@ -104,6 +104,51 @@ When the release serves no digest for an asset (older GitHub Enterprise),
 anodizer downloads the asset and hashes it — capped at 64 MiB per asset;
 beyond the cap the asset is verified by size only, with a verbose notice.
 
+### The signature inside a package
+
+A `release --publish-only` run signs each deb, rpm, apk and source rpm with
+the release key and records that key on the package. The check then reads the
+signer from each published package and compares it with the recorded key. A
+clean pass adds one line under the asset line:
+
+```
+     • github: crate 'myapp' 3 packages signed by the release key
+```
+
+A package that names another key, or none, is reported:
+
+```
+- asset 'myapp_1.0.0_amd64.deb' of crate 'myapp' is signed by key 8ECEB6B015B46C21; this release signed it with key
+  756E1671132663A9 — the published package does not carry the release key's signature
+- asset 'myapp_1.0.0_amd64.deb' of crate 'myapp' carries no embedded signature; this release signed it with key
+  756E1671132663A9 — the published package does not carry the release key's signature
+```
+
+The check runs for the packages the run signed itself, on the GitHub asset
+check. A run that built and signed its packages in one go records no key, and
+prints no line.
+
+### A leg that uploads no package
+
+In a release split across CI jobs, a leg such as `anodizer release
+--publish-only --publishers npm,pypi,cargo` uploads no package and keeps the
+packages of the preserved dist as the build signed them, while the leg that
+uploaded the release signed them again. The two copies differ in that
+signature alone, so this leg compares each package without its signature: it
+downloads the published package (up to 64 MiB) and compares the sha256 of
+each side with the embedded signature taken out. Equal content passes. The
+files made from such a package (its own checksum file, its detached
+signature and certificate, the attestation statement) are the uploading
+leg's and are checked for presence only. Content that differs apart from the
+signature is reported:
+
+```
+- asset 'myapp_1.0.0_amd64.deb' of crate 'myapp' content mismatch apart from its embedded signature: local sha256
+  3d74f93f2aae660af4c38eba1adabea233b2d24b69fd5cf409bc67fc36470efd vs published sha256
+  dbca4b0e113f467f6ad35f9a5e936b40275af5a427c4e6eb4decfc12cc6c7876 (each of the package without its signature) — the
+  uploaded package does not match the produced artifact
+```
+
 ### Config-derived signature / SBOM expectations
 
 The produced set alone cannot catch a sign or SBOM stage that silently

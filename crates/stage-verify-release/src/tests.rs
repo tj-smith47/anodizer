@@ -21,7 +21,7 @@ use std::net::SocketAddr;
 
 /// Deserialize a minimal crate with a GitHub release block so it counts as
 /// "published" for the gate's crate iteration.
-fn published_crate(name: &str, binary: Option<&str>) -> CrateConfig {
+pub(super) fn published_crate(name: &str, binary: Option<&str>) -> CrateConfig {
     let builds = match binary {
         Some(b) => format!("builds:\n  - binary: {b}\n"),
         None => String::new(),
@@ -749,7 +749,7 @@ fn release_json_with_assets(addr: SocketAddr, asset_names: &[&str]) -> String {
 
 /// Build a non-dry-run context whose octocrab client routes through `addr`,
 /// carrying a token and an enabled asset-existence-only verify config.
-fn asset_ctx(addr: SocketAddr, crates: Vec<CrateConfig>) -> Context {
+pub(super) fn asset_ctx(addr: SocketAddr, crates: Vec<CrateConfig>) -> Context {
     let base = format!("http://{addr}");
     let mut ctx = TestContextBuilder::new()
         .tag("v1.0.0")
@@ -2479,7 +2479,7 @@ fn content_check_prefers_checksum_stage_metadata_sha() {
 /// optional `digest` — for content-check fixtures that need more than one
 /// published asset in the same release (e.g. a checksum file plus its
 /// signature).
-fn release_json_with_multi_content_assets(
+pub(super) fn release_json_with_multi_content_assets(
     addr: SocketAddr,
     assets: &[(&str, u64, Option<&str>)],
 ) -> String {

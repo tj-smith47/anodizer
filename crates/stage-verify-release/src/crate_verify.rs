@@ -220,6 +220,12 @@ pub(crate) fn verify_one_crate(
                         all_expected.len(),
                     ));
                 }
+                if content.signers_confirmed > 0 {
+                    log.status(&embedded::signer_line(
+                        &crate_cfg.name,
+                        content.signers_confirmed,
+                    ));
+                }
             }
             Ok(None) => {
                 log.verbose(&format!(
