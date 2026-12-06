@@ -6,7 +6,7 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
 
-use anodizer_core::harness_signing::{path_for_subprocess_env, private_work_dir};
+use anodizer_core::harness_signing::{path_for_native_tool, private_work_dir};
 use anodizer_core::log::StageLogger;
 use anodizer_core::run::ToolLimit;
 
@@ -54,7 +54,7 @@ impl ApkKey {
         key.private_key_args(&mut cmd);
         cmd.arg("-pubout")
             .arg("-out")
-            .arg(path_for_subprocess_env(&key.public_key));
+            .arg(path_for_native_tool(&key.public_key));
         let (output, log) = key.run(&mut cmd, limit, log, &format!("reading {key_label}"))?;
         if !output.status.success() {
             return Ok(Err(failure_text(&log, &output.stderr)));
@@ -70,7 +70,7 @@ impl ApkKey {
     /// named, an empty one included, so an encrypted key with none set fails
     /// at once where openssl would otherwise ask the terminal.
     fn private_key_args(&self, cmd: &mut Command) {
-        cmd.arg(path_for_subprocess_env(&self.key_file))
+        cmd.arg(path_for_native_tool(&self.key_file))
             .arg("-passin")
             .arg(format!("env:{PASSPHRASE_ENV}"))
             .env(PASSPHRASE_ENV, self.passphrase.as_deref().unwrap_or(""));
@@ -125,8 +125,8 @@ impl ApkKey {
         cmd.args(["dgst", "-sha1", "-sign"]);
         self.private_key_args(&mut cmd);
         cmd.arg("-out")
-            .arg(path_for_subprocess_env(&signature_path))
-            .arg(path_for_subprocess_env(&control_path));
+            .arg(path_for_native_tool(&signature_path))
+            .arg(path_for_native_tool(&control_path));
         let (output, log) = self.run(&mut cmd, limit, log, what)?;
         if !output.status.success() {
             bail!(
@@ -159,10 +159,10 @@ impl ApkKey {
         let signature_path = self.work_file("verify-signature.bin", signature)?;
         let mut cmd = self.command();
         cmd.args(["dgst", "-sha1", "-verify"])
-            .arg(path_for_subprocess_env(&self.public_key))
+            .arg(path_for_native_tool(&self.public_key))
             .arg("-signature")
-            .arg(path_for_subprocess_env(&signature_path))
-            .arg(path_for_subprocess_env(&control_path));
+            .arg(path_for_native_tool(&signature_path))
+            .arg(path_for_native_tool(&control_path));
         Ok(self.run(&mut cmd, limit, log, what)?.0.status.success())
     }
 }

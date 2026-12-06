@@ -626,11 +626,12 @@ pub(crate) fn build_subprocess_env_with_env(
         );
         // Re-insert the harness's ephemeral apk key path last so it wins over
         // the stripped host `APK_PRIVATE_KEY`; absent when openssl was
-        // unavailable, leaving apk unsigned exactly as it built before.
+        // unavailable, leaving apk unsigned exactly as it built before. nfpm
+        // and openssl read it, never gpg, so it takes the drive-letter form.
         if let Some(apk) = &keys.apk_key_path {
             env.insert(
                 "APK_PRIVATE_KEY_PATH".into(),
-                anodizer_core::harness_signing::path_for_subprocess_env(apk),
+                anodizer_core::harness_signing::path_for_native_tool(apk),
             );
         }
     }

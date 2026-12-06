@@ -409,6 +409,26 @@ pub fn path_for_subprocess_env(path: &Path) -> String {
     forward
 }
 
+/// Render `path` for a tool that takes a Windows drive-letter path whatever
+/// gpg build is on `PATH`: openssl, nfpm and cosign. On Windows it is the
+/// drive-letter form with `/` (`C:/Users/x`), which a native build and an
+/// MSYS2 build both read; [`path_for_subprocess_env`] gives the MSYS2
+/// `/c/Users/x` form when gpg is that build, and a native openssl or nfpm
+/// reads that as a missing file. Other hosts get the path as it is.
+///
+/// ```
+/// let p = anodizer_core::harness_signing::path_for_native_tool(std::path::Path::new("keys/apk.pem"));
+/// assert!(p.ends_with("apk.pem") && !p.contains('\\'));
+/// ```
+pub fn path_for_native_tool(path: &Path) -> String {
+    let raw = path.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        crate::util::normalize_path_separators(&raw)
+    } else {
+        raw
+    }
+}
+
 /// Rewrite a drive-letter forward-slash path (`C:/Users/x`) into the
 /// MSYS2 drive-root form (`/c/Users/x`). Any path without a `<drive>:/`
 /// prefix (already-POSIX, UNC, relative) is returned unchanged.
@@ -1555,6 +1575,30 @@ mod path_tests {
              test_helpers::package_signing::gpg_in_home, gpg_path):\n{}",
             found.join("\n")
         );
+    }
+
+    /// The gpg-only spelling reaches no tool that reads Windows paths: the
+    /// package-sign stage's openssl runs and the apk key variable the
+    /// determinism build hands nfpm and openssl.
+    #[test]
+    fn a_path_for_openssl_or_nfpm_is_never_spelled_for_gpg() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gpg_form = concat!("path_for_subprocess", "_env(");
+        let openssl =
+            std::fs::read_to_string(root.join("crates/stage-nfpm/src/resign/openssl.rs")).unwrap();
+        assert!(!openssl.contains(gpg_form), "resign/openssl.rs");
+        assert!(
+            openssl.contains("path_for_native_tool("),
+            "resign/openssl.rs"
+        );
+        let env = std::fs::read_to_string(root.join("crates/cli/src/determinism_harness/env.rs"))
+            .unwrap();
+        let apk = env
+            .split("\"APK_PRIVATE_KEY_PATH\"")
+            .nth(1)
+            .expect("env.rs sets APK_PRIVATE_KEY_PATH");
+        let value: String = apk.chars().take(160).collect();
+        assert!(value.contains("path_for_native_tool("), "{value}");
     }
 
     #[test]
