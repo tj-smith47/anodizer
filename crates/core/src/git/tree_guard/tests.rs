@@ -1160,3 +1160,39 @@ fn an_index_entry_named_with_the_literal_prefix_keeps_it_in_gits_words() {
     let err = drop_index_entry(tmp.path(), ":(literal)/../../x").unwrap_err();
     assert!(err.contains(":(literal)/../../x"), "{err}");
 }
+
+#[test]
+#[serial(tree_guard)]
+fn a_put_back_that_starts_after_the_exit_path_leaves_the_files_to_it() {
+    let tmp = repo();
+    let dir = tmp.path().to_path_buf();
+    let guard = TreeGuard::take(&dir);
+    write_recorded(&dir.join("a.txt"), "a1\n").unwrap();
+    write_recorded(&dir.join("b.txt"), "b1\n").unwrap();
+    let (writeback_done, done) = std::sync::mpsc::channel();
+    let seen = dir.clone();
+    let exit_path = crate::run::on_a_thread_holding_the_spawn_gate_for_good(move || {
+        let dir = seen;
+        // The writeback's own put-back, as the tool it waited for is ended.
+        let writeback = std::thread::spawn(move || {
+            let outcome = guard.put_back();
+            let _ = writeback_done.send(());
+            outcome
+        });
+        assert!(
+            done.recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "the writeback's put-back waits for the exit path"
+        );
+        assert_eq!(read(&dir.join("a.txt")), "a1\n", "nothing put back yet");
+        let open: Vec<_> = lock(&OPEN).iter().filter_map(Weak::upgrade).collect();
+        let outcome = put_back_journal(&open[0]);
+        (writeback, outcome)
+    });
+    let (writeback, outcome) = exit_path;
+    assert_eq!(outcome.restored.len(), 2, "{outcome:?}");
+    assert_eq!(read(&dir.join("a.txt")), "a0\n");
+    assert_eq!(read(&dir.join("b.txt")), "b0\n");
+    // The test gives the gate back, which the exit path never does.
+    assert!(writeback.join().unwrap().note().is_none());
+}

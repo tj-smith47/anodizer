@@ -605,11 +605,20 @@ enum Fate {
 const KEPT: &str = "changed after the run wrote it, so the change is kept";
 
 fn put_back_journal(journal: &Mutex<Journal>) -> PutBack {
+    // A signal ends the tool the writeback is waiting for, so the writeback
+    // fails and reaches its own put-back while the exit path reaches this
+    // one. Whichever took the entries first would do the work alone, and the
+    // exit path ends the process without waiting for the other thread. Under
+    // the spawn gate the exit path waits for a put-back already running, and
+    // a put-back that starts after it waits there and leaves the files to it.
+    crate::run::holding_the_spawn_gate(|| put_back_journal_gated(journal))
+}
+
+fn put_back_journal_gated(journal: &Mutex<Journal>) -> PutBack {
     // Taking the lock waits out a write [`write_recorded_with`] is making,
     // and `closed` refuses every later one, so the files are put back over
-    // the writeback's last write. The lock is let go before the git calls:
-    // a put-back on the writeback's own thread may wait there for a spawn
-    // the exit path will never give it.
+    // the writeback's last write. The lock is let go before the git calls,
+    // which a write waiting on it must not sit behind.
     let (entries, checkout) = {
         let mut j = lock(journal);
         j.closed = true;

@@ -496,7 +496,7 @@ mod tests {
         (
             "core/src/git/tree_guard.rs",
             "",
-            "put_back_journal",
+            "put_back_journal_gated",
             "puts back only the checkout files a version writeback recorded before writing them, never a path under dist; a dry run writes and records none, so its put-back writes nothing",
         ),
         (

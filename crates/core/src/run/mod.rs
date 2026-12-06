@@ -56,6 +56,7 @@ mod exec;
 mod fixed_limit;
 mod pipe;
 mod process_tree;
+pub(crate) use process_tree::holding_the_spawn_gate;
 #[cfg(test)]
 pub(crate) use process_tree::on_a_thread_holding_the_spawn_gate_for_good;
 mod tool_limit;

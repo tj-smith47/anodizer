@@ -402,6 +402,28 @@ pub(super) fn hold_the_spawn_gate_for_good() -> std::sync::MutexGuard<'static, (
     gate
 }
 
+/// Run `work` holding the spawn gate, as the exit path holds it: a tool
+/// `work` starts runs directly, and the exit path waits for `work` before it
+/// ends children or the process. Once the exit path holds the gate this
+/// waits until the process is gone, so `work` never starts beside it.
+pub(crate) fn holding_the_spawn_gate<R>(work: impl FnOnce() -> R) -> R {
+    if holds_the_gate_for_good() {
+        return work();
+    }
+    struct Held {
+        _gate: std::sync::MutexGuard<'static, ()>,
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            HOLDS_THE_GATE_FOR_GOOD.with(|held| held.set(false));
+        }
+    }
+    let _held = Held {
+        _gate: hold_the_spawn_gate_for_good(),
+    };
+    work()
+}
+
 /// Reap every registered child subtree. Run by the watcher thread (NOT a signal
 /// handler), so locking the registry and issuing the kills is safe. Returns the
 /// number of trees reaped. Unix uses `SIGTERM` (a well-behaved child cleans up
