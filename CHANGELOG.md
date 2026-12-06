@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.2] - 2026-12-06
+
+### Bug Fixes
+
+* 4eb17b8e3f39 a leg that uploads no package leaves packages out of its attestation subjects ([@tj-smith47](https://github.com/tj-smith47))
+* d8d0482550e7 a download whose body stops moving ends with a timeout error that names the stall and the limit ([@tj-smith47](https://github.com/tj-smith47))
+* ca53d36bed66 openssl and nfpm get the apk key as a drive-letter path on a Windows host with the MSYS gpg ([@tj-smith47](https://github.com/tj-smith47))
+* 40d23fbcb731 the error for a package outside the dist spells both paths the same way on Windows ([@tj-smith47](https://github.com/tj-smith47))
+* d40e30825809 a manifest path that reaches the dist through a symlink is read as inside it ([@tj-smith47](https://github.com/tj-smith47))
+* 63922dd5d2eb publish --merge refuses a preserved dist whose manifest paths reach it through a symlink ([@tj-smith47](https://github.com/tj-smith47))
+* ca8508a249c9 the refusal of an unsigned preserved dist finds its packages through a symlinked path ([@tj-smith47](https://github.com/tj-smith47))
+* ab2e0d4bff9f a publish-only leg that uploads no package can be run again over the same dist, and a dry run reports a stale checksum or attestation file and carries on ([@tj-smith47](https://github.com/tj-smith47))
+* 534b0e55631c a publish-only run checks the attestation file of a crate it does not select, and a keyless leg that failed after attesting can be run again ([@tj-smith47](https://github.com/tj-smith47))
+* 21928cd0887d a publish-only run of one crate accepts the attestation files an earlier leg over the same dist rewrote ([@tj-smith47](https://github.com/tj-smith47))
+* 0a1bef1f0c98 a publish-only run signs each deb, rpm and apk with the release key; the packages of a preserved dist carried the determinism build's throwaway signature ([@tj-smith47](https://github.com/tj-smith47))
+* 6a9ed6782eff a re-run checks a re-signed package against the digest the determinism build recorded, and a stale checksum or attestation file stops the run ([@tj-smith47](https://github.com/tj-smith47))
+* 984f97f42530 package signing removes the release key from disk when a run is interrupted and checks the signature gpg wrote before using it ([@tj-smith47](https://github.com/tj-smith47))
+* a363971a2485 publish and continue refuse a preserved dist whose packages still carry the determinism build's signature ([@tj-smith47](https://github.com/tj-smith47))
+* 3457b7f21690 a tag run ended by a signal puts every version file back before the process ends ([@tj-smith47](https://github.com/tj-smith47))
+* 1b428a3ac3b6 a package that could not be downloaded is reported as not compared, and a package counts as signed by the release key only after its content matched ([@tj-smith47](https://github.com/tj-smith47))
+* 6f0ff5225821 a published package is checked against the key the release signed it with, and legs of one release compare packages without their signature ([@tj-smith47](https://github.com/tj-smith47))
+* 909180ee1a2b a published version the registry does not show yet is a warning, so a slow registry scan no longer fails the release; not_visible: fail restores the gate ([@tj-smith47](https://github.com/tj-smith47))
+* eab3bdfc8ab7 a run with an unconfirmed landing still reports what it confirmed, lists the warnings in the job summary and records no verdict when nothing was checked ([@tj-smith47](https://github.com/tj-smith47))
+* 891c908395bd the job summary escapes a finding's text, and a result line names only the registries it asked ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.31.1] - 2026-12-03
 
 ### Bug Fixes
@@ -1473,7 +1498,8 @@ Changes since `v0.5.0`. Will be cut as the next release.
   retry behavior callout updated to flag stateful
   `--publish-only` / `--rollback-only` / `tag rollback`.
 
-[Unreleased]: https://github.com/tj-smith47/anodizer/compare/v0.31.1...HEAD
+[Unreleased]: https://github.com/tj-smith47/anodizer/compare/v0.31.2...HEAD
+[0.31.2]: https://github.com/tj-smith47/anodizer/compare/v0.31.1...v0.31.2
 [0.31.1]: https://github.com/tj-smith47/anodizer/compare/v0.31.0...v0.31.1
 [0.31.0]: https://github.com/tj-smith47/anodizer/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/tj-smith47/anodizer/compare/v0.29.0...v0.30.0
