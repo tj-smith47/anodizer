@@ -126,6 +126,29 @@ pub fn under_dist<'a>(path: &'a Path, dist: &Path) -> Option<&'a Path> {
         .ok()
 }
 
+/// `path` relative to `dist` as [`under_dist`] gives it, and, for a path the
+/// spelling does not place there, as the filesystem does: both resolved
+/// through their symlinks, a missing file through its directory.
+///
+/// A manifest written with absolute paths names a directory as the caller
+/// spelled it, while a relative dist resolves through the working directory
+/// the system reports; on macOS `/var` and `/tmp` are symlinks into
+/// `/private`, so the two spellings of one directory share no prefix.
+pub fn under_dist_resolved(path: &Path, dist: &Path) -> Option<PathBuf> {
+    if let Some(rel) = under_dist(path, dist) {
+        return Some(rel.to_path_buf());
+    }
+    if !path.is_absolute() {
+        return None;
+    }
+    let resolved = path
+        .canonicalize()
+        .ok()
+        .or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?)))?;
+    let dist = dist.canonicalize().ok()?;
+    resolved.strip_prefix(dist).ok().map(Path::to_path_buf)
+}
+
 /// `path` as a record of `dist` names it: relative to the dist root with
 /// `/` separators, or the path as given when it is not under the root.
 pub fn dist_relative(path: &Path, dist: &Path) -> String {
@@ -138,6 +161,39 @@ pub fn dist_relative(path: &Path, dist: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_spelled_through_a_symlink_is_found_under_the_dist_it_resolves_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap().join("real");
+        std::fs::create_dir_all(real.join("dist/linux")).unwrap();
+        std::fs::write(real.join("dist/linux/app.deb"), b"deb").unwrap();
+        let link = real.parent().unwrap().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let dist = real.join("dist");
+
+        let through_link = link.join("dist/linux/app.deb");
+        assert_eq!(under_dist(&through_link, &dist), None);
+        assert_eq!(
+            under_dist_resolved(&through_link, &dist).as_deref(),
+            Some(Path::new("linux/app.deb"))
+        );
+        // A file an earlier run removed is placed through its directory.
+        assert_eq!(
+            under_dist_resolved(&link.join("dist/linux/gone.json"), &dist).as_deref(),
+            Some(Path::new("linux/gone.json"))
+        );
+        assert_eq!(
+            under_dist_resolved(&real.join("dist/linux/app.deb"), &dist).as_deref(),
+            Some(Path::new("linux/app.deb"))
+        );
+        assert_eq!(under_dist_resolved(&link.join("elsewhere/x"), &dist), None);
+        assert_eq!(
+            under_dist_resolved(Path::new("target/x"), Path::new("./dist")),
+            None
+        );
+    }
 
     #[test]
     fn a_run_record_is_told_from_an_artifact() {

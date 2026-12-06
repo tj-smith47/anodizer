@@ -660,6 +660,11 @@ pub fn load_artifacts_from_manifest(
             .or_else(|| anodizer_core::dist::under_dist(&a.path, dist_in_project))
         {
             dist.join(rel)
+        } else if let Some(rel) = anodizer_core::dist::under_dist_resolved(&a.path, dist) {
+            // An absolute path that reaches the dist through a symlink (on
+            // macOS `/var` and `/tmp`) takes the dist's own spelling, so every
+            // later comparison with a path joined onto the dist holds.
+            dist.join(rel)
         } else if let Some(rel) = path_str
             .strip_prefix("./dist/")
             .or_else(|| path_str.strip_prefix("dist/"))
