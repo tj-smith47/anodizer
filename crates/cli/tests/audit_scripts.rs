@@ -7207,6 +7207,14 @@ fn the_test_os_gate_reports_an_unreachable_configured_host_as_not_run() {
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("SKIP macos (no host configured)"), "{text}");
     assert!(text.contains("GATE PASS (1 leg passed)"), "{text}");
+
+    // A leg that ran and failed is a failed gate, whether or not another
+    // leg passed.
+    std::fs::write(scripts.join("test-os-suite.sh"), "exit 1\n").unwrap();
+    let (code, text) = run_gate(&[("TEST_OS_MACOS_HOST", "")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("GATE FAILED"), "{text}");
+    assert!(!text.contains("GATE INCONCLUSIVE"), "{text}");
 }
 
 /// Runs `audit-deps-ignores.sh` on a root holding `config` as

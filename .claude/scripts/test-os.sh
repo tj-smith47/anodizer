@@ -216,8 +216,8 @@ done
 # A run where every leg SKIPped (e.g. TEST_OS_SKIP_LOCAL=1 with no hosts
 # configured) executed ZERO suites — "GATE PASS" there is the empty-coverage
 # illusion the gate exists to kill. Demand at least one real PASS.
-if [ "$ran" = 0 ]; then say "GATE INCONCLUSIVE (no suite ran — every leg skipped)"; exit 1; fi
 if [ "$fail" = 1 ]; then say "GATE FAILED"; exit 1; fi
+if [ "$ran" = 0 ]; then say "GATE INCONCLUSIVE (no suite ran — every leg skipped)"; exit 1; fi
 # A configured host that did not answer never ran its suite, so the commit is
 # unproven there; the gate does not report that as a pass. Setting the host
 # variable empty for the run drops the leg on purpose.
