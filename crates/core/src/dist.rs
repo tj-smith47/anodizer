@@ -135,17 +135,17 @@ pub fn under_dist<'a>(path: &'a Path, dist: &Path) -> Option<&'a Path> {
 /// the system reports; on macOS `/var` and `/tmp` are symlinks into
 /// `/private`, so the two spellings of one directory share no prefix.
 pub fn under_dist_resolved(path: &Path, dist: &Path) -> Option<PathBuf> {
+    use crate::path_util::canonicalize;
     if let Some(rel) = under_dist(path, dist) {
         return Some(rel.to_path_buf());
     }
     if !path.is_absolute() {
         return None;
     }
-    let resolved = path
-        .canonicalize()
+    let resolved = canonicalize(path)
         .ok()
-        .or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?)))?;
-    let dist = dist.canonicalize().ok()?;
+        .or_else(|| Some(canonicalize(path.parent()?).ok()?.join(path.file_name()?)))?;
+    let dist = canonicalize(dist).ok()?;
     resolved.strip_prefix(dist).ok().map(Path::to_path_buf)
 }
 
@@ -166,7 +166,9 @@ mod tests {
     #[test]
     fn a_path_spelled_through_a_symlink_is_found_under_the_dist_it_resolves_to() {
         let tmp = tempfile::tempdir().unwrap();
-        let real = tmp.path().canonicalize().unwrap().join("real");
+        let real = crate::path_util::canonicalize(tmp.path())
+            .unwrap()
+            .join("real");
         std::fs::create_dir_all(real.join("dist/linux")).unwrap();
         std::fs::write(real.join("dist/linux/app.deb"), b"deb").unwrap();
         let link = real.parent().unwrap().join("link");

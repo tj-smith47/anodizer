@@ -473,8 +473,8 @@ pub(crate) fn run_with(ctx: &mut Context, tools: &Tools) -> Result<()> {
     // A package an earlier run over this dist wrote again counts too: the
     // files made from its digest may still be the ones the build wrote.
     for package in &packages {
-        let recorded = anodizer_core::dist::under_dist(&package.path, &run.dist)
-            .is_some_and(|path| run.record.package(&record::recorded_path(path)).is_some());
+        let recorded = anodizer_core::dist::under_dist_resolved(&package.path, &run.dist)
+            .is_some_and(|path| run.record.package(&record::recorded_path(&path)).is_some());
         if recorded && !rewritten.contains(&package.path) {
             rewritten.push(package.path.clone());
         }
@@ -579,8 +579,8 @@ fn recorded_as_it_is(run: &Run<'_>, package: &Package) -> bool {
         Family::Srpm => PackageFormat::Rpm,
         Family::Msix => return false,
     };
-    let Some(entry) = anodizer_core::dist::under_dist(&package.path, &run.dist)
-        .and_then(|path| run.record.package(&record::recorded_path(path)))
+    let Some(entry) = anodizer_core::dist::under_dist_resolved(&package.path, &run.dist)
+        .and_then(|path| run.record.package(&record::recorded_path(&path)))
     else {
         return false;
     };
@@ -726,7 +726,8 @@ fn process(
         }
     };
 
-    let Some(recorded_path) = anodizer_core::dist::under_dist(&package.path, &run.dist) else {
+    let Some(recorded_path) = anodizer_core::dist::under_dist_resolved(&package.path, &run.dist)
+    else {
         // On Windows the registry stores the package with `/` and the dist
         // is joined with `\\`; the two are compared by eye, so both take `/`.
         let shown = |path: &std::path::Path| {
@@ -753,7 +754,7 @@ fn process(
     if let Some(stage) = stages_left_stale(ctx).first() {
         return Err(anyhow!(stale_digests(&package.name, stage)));
     }
-    let record = run.record_rewrite(block, package, recorded_path, format, &bytes, &rewrite)?;
+    let record = run.record_rewrite(block, package, &recorded_path, format, &bytes, &rewrite)?;
     let record_path = EmbeddedSignatureRecord::path(&run.dist);
     anodizer_core::fs_atomic::atomic_write_str(&record_path, &record).with_context(|| {
         format!(
