@@ -95,11 +95,16 @@ pub(crate) fn refuse_packages_awaiting_package_sign(
             continue;
         }
         let root = from_project(&root);
+        // An absolute manifest path may reach the root through a symlink
+        // (on macOS `/var` and `/tmp`), which a prefix comparison misses.
+        let inside = |path: &Path| {
+            anodizer_core::dist::under_dist_resolved(&from_project(path), &root).is_some()
+        };
         let under_root: HashSet<String> = ctx
             .artifacts
             .all()
             .iter()
-            .filter(|a| from_project(&a.path).starts_with(&root))
+            .filter(|a| inside(&a.path))
             .map(|a| a.name().to_string())
             .collect();
         // The stage reads the record of the config's dist and looks each
@@ -110,7 +115,7 @@ pub(crate) fn refuse_packages_awaiting_package_sign(
             .artifacts
             .all()
             .iter()
-            .any(|a| a.path.is_relative() && from_project(&a.path).starts_with(&root));
+            .any(|a| a.path.is_relative() && inside(&a.path));
         let as_registered = match root.strip_prefix(&project) {
             Ok(relative) if registered_relative => relative.to_path_buf(),
             _ => root.clone(),
