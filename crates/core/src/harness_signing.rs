@@ -598,7 +598,10 @@ fn new_gnupg_home(tmpdir: &TempDir, what: &str) -> Result<AgentGuard> {
 /// # fn main() -> anyhow::Result<()> {
 /// let keyring = anodizer_core::harness_signing::TempKeyring::create("package-sign")?;
 /// let mut gpg = std::process::Command::new("gpg");
-/// gpg.arg("--homedir").arg(keyring.home()).args(["--batch", "--import", "release.asc"]);
+/// // The gpg on PATH reads the home in its own path form.
+/// gpg.arg("--homedir")
+///     .arg(anodizer_core::harness_signing::path_for_subprocess_env(keyring.home()))
+///     .args(["--batch", "--import", "release.asc"]);
 /// # Ok(()) }
 /// ```
 pub struct TempKeyring {
@@ -623,7 +626,8 @@ impl TempKeyring {
         })
     }
 
-    /// The GnuPG home, for `gpg --homedir`.
+    /// The GnuPG home. Hand it to `gpg --homedir` through
+    /// [`path_for_subprocess_env`], the form the gpg on `PATH` reads.
     pub fn home(&self) -> &Path {
         &self.agent.home
     }
@@ -1508,6 +1512,49 @@ mod path_tests {
             "/c/Users/RUNNER~1/AppData/Local/Temp/agpg-x"
         );
         assert_eq!(to_msys_drive_form("D:/foo"), "/d/foo");
+    }
+
+    /// A gpg home is handed to gpg and gpgconf in the form the gpg on
+    /// `PATH` reads: every `--homedir` argument in the workspace, production
+    /// and test alike, is followed by [`path_for_subprocess_env`] or the
+    /// test helper built on it, and no `GNUPGHOME` is set from a path
+    /// expression on its own line. The gpg of Git for Windows reads
+    /// `C:\…` as a file name under its working directory.
+    #[test]
+    fn every_gpg_home_a_source_names_is_spelled_for_the_gpg_on_path() {
+        const SPELLED: [&str; 2] = ["path_for_subprocess_env(", "gpg_path("];
+        let homedir = concat!(".arg(\"--home", "dir\")");
+        let gnupghome = concat!(".env(\"GNUPG", "HOME\",");
+        let mut found = Vec::new();
+        let mut seen = 0;
+        for path in crate::test_helpers::test_sources::workspace_sources() {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let name = crate::path_util::slash_display(&path);
+            for (at, _) in text.match_indices(homedir) {
+                seen += 1;
+                let value: String = text[at + homedir.len()..].chars().take(120).collect();
+                if !SPELLED.iter().any(|helper| value.contains(helper)) {
+                    found.push(format!("{name}: --homedir {}", value.trim()));
+                }
+            }
+            for (at, _) in text.match_indices(gnupghome) {
+                seen += 1;
+                let value = text[at + gnupghome.len()..].lines().next().unwrap_or("");
+                let raw_path = [".path()", ".join(", "home()"]
+                    .iter()
+                    .any(|path| value.contains(path));
+                if raw_path && !SPELLED.iter().any(|helper| value.contains(helper)) {
+                    found.push(format!("{name}: GNUPGHOME {}", value.trim()));
+                }
+            }
+        }
+        assert!(seen >= 20, "the scan read {seen} gpg homes");
+        assert!(
+            found.is_empty(),
+            "hand gpg its home through path_for_subprocess_env (tests: \
+             test_helpers::package_signing::gpg_in_home, gpg_path):\n{}",
+            found.join("\n")
+        );
     }
 
     #[test]

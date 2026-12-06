@@ -47,6 +47,50 @@ pub fn tools_present(tools: &[&str]) -> bool {
     true
 }
 
+/// `path` as the gpg on `PATH` reads it, for `--homedir`, `GNUPGHOME` and
+/// every file argument. The gpg Git for Windows ships reads a drive-letter
+/// home (`C:\…`) as a file name under its working directory, and Gpg4win
+/// reads no `/c/…` path
+/// ([`path_for_subprocess_env`](crate::harness_signing::path_for_subprocess_env)).
+///
+/// ```no_run
+/// # use anodizer_core::test_helpers::package_signing::gpg_path;
+/// let mut gpg = std::process::Command::new("gpg");
+/// gpg.arg("--verify").arg(gpg_path(std::path::Path::new("app.sig")));
+/// ```
+pub fn gpg_path(path: &Path) -> String {
+    crate::harness_signing::path_for_subprocess_env(path)
+}
+
+/// A `gpg` run whose home is `home`: `gpg --homedir <home>`, the home
+/// spelled by [`gpg_path`].
+///
+/// ```no_run
+/// # use anodizer_core::test_helpers::package_signing::gpg_in_home;
+/// let listing = gpg_in_home(std::path::Path::new("home"))
+///     .args(["--with-colons", "--list-secret-keys"])
+///     .output();
+/// ```
+pub fn gpg_in_home(home: &Path) -> Command {
+    let mut cmd = Command::new("gpg");
+    cmd.arg("--homedir").arg(gpg_path(home));
+    cmd
+}
+
+/// `path` as a test writes it into a YAML config: with `/` between its
+/// components, which a double-quoted scalar holds unchanged. A Windows path
+/// written with `\` is read there as escapes (`"C:\Users"` fails on `\U`).
+///
+/// ```
+/// # use anodizer_core::test_helpers::package_signing::config_path;
+/// let key_file = config_path(std::path::Path::new("/keys/release.asc"));
+/// let yaml = format!("signature: {{ key_file: \"{key_file}\" }}");
+/// assert_eq!(yaml, r#"signature: { key_file: "/keys/release.asc" }"#);
+/// ```
+pub fn config_path(path: &Path) -> String {
+    crate::util::normalize_path_separators(&path.to_string_lossy())
+}
+
 /// The bytes of the package fixture `name` (`signed.deb`, `unsigned.rpm`,
 /// `signed2.apk`, `rpmbuild-v6.rsa.src.rpm`, …).
 ///
@@ -100,7 +144,8 @@ pub fn rpm_reserve(rpm: &[u8]) -> Option<std::ops::Range<usize>> {
 /// }
 /// ```
 pub struct ReleaseKeys {
-    home: tempfile::TempDir,
+    /// Kept so the home lives as long as the keys.
+    _home: tempfile::TempDir,
     gnupg: String,
     files: tempfile::TempDir,
 }
@@ -114,9 +159,13 @@ impl ReleaseKeys {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let home = tempfile::TempDir::new().unwrap();
-        let gnupg = crate::harness_signing::path_for_subprocess_env(home.path());
+        let gnupg = gpg_path(home.path());
         let files = tempfile::TempDir::new().unwrap();
-        let keys = Self { home, gnupg, files };
+        let keys = Self {
+            _home: home,
+            gnupg,
+            files,
+        };
         keys.gpg(&[
             "--quick-gen-key",
             "release-test@example.invalid",
@@ -226,8 +275,8 @@ impl ReleaseKeys {
                 let mut cmd = Command::new("gpg");
                 cmd.env("GNUPGHOME", &self.gnupg)
                     .args(["--batch", "--no-tty", "--verify"])
-                    .arg(&signature_path)
-                    .arg(&message_path);
+                    .arg(gpg_path(&signature_path))
+                    .arg(gpg_path(&message_path));
                 cmd
             },
             "gpg",
@@ -257,7 +306,7 @@ impl ReleaseKeys {
 impl Drop for ReleaseKeys {
     fn drop(&mut self) {
         let _ = Command::new("gpgconf")
-            .env("GNUPGHOME", self.home.path())
+            .env("GNUPGHOME", &self.gnupg)
             .args(["--kill", "gpg-agent"])
             .output();
     }

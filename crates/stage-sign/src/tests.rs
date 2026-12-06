@@ -4763,9 +4763,13 @@ fn gpg_signature_byte_stable_for_same_sde() {
                 &format!("--faked-system-time={sde}!"),
                 "--output",
             ])
-            .arg(&sig)
+            .arg(anodizer_core::harness_signing::path_for_subprocess_env(
+                &sig,
+            ))
             .arg("--detach-sig")
-            .arg(&payload)
+            .arg(anodizer_core::harness_signing::path_for_subprocess_env(
+                &payload,
+            ))
             .output()
             .expect("spawn gpg --detach-sig");
         assert!(
@@ -4872,8 +4876,12 @@ fn resign_combined_checksums_refreshes_stale_signature() {
         Command::new("gpg")
             .env("GNUPGHOME", &gnupg_home)
             .arg("--verify")
-            .arg(&sig)
-            .arg(&checksums)
+            .arg(anodizer_core::harness_signing::path_for_subprocess_env(
+                &sig,
+            ))
+            .arg(anodizer_core::harness_signing::path_for_subprocess_env(
+                &checksums,
+            ))
             .output()
             .expect("spawn gpg --verify")
             .status
@@ -4952,8 +4960,10 @@ fn resign_combined_checksums_covers_every_crate() {
         Command::new("gpg")
             .env("GNUPGHOME", &gnupg_home)
             .arg("--verify")
-            .arg(&sig)
-            .arg(f)
+            .arg(anodizer_core::harness_signing::path_for_subprocess_env(
+                &sig,
+            ))
+            .arg(anodizer_core::harness_signing::path_for_subprocess_env(f))
             .output()
             .expect("spawn gpg --verify")
             .status

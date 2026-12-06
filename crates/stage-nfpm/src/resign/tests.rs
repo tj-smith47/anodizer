@@ -12,7 +12,9 @@ use anodizer_core::context::{Context, ContextOptions};
 use anodizer_core::log::LogCapture;
 use anodizer_core::package_signature::{self as sig, EmbeddedSignature, Messages, PackageFormat};
 use anodizer_core::test_helpers::TestContextBuilder;
-use anodizer_core::test_helpers::package_signing::{package_fixture as fixture, tools_present};
+use anodizer_core::test_helpers::package_signing::{
+    config_path, gpg_in_home, gpg_path, package_fixture as fixture, tools_present,
+};
 
 use super::signing::signed_pairs;
 use super::*;
@@ -67,8 +69,8 @@ impl GpgTestKey {
             std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let gpg = |args: &[&str]| {
-            let mut cmd = Command::new("gpg");
-            cmd.arg("--homedir").arg(&home).args([
+            let mut cmd = gpg_in_home(&home);
+            cmd.args([
                 "--batch",
                 "--no-tty",
                 "--pinentry-mode",
@@ -102,8 +104,8 @@ impl GpgTestKey {
     /// key id.
     fn add_signing_subkey(&self) -> String {
         let gpg = |args: &[&str]| {
-            let mut cmd = Command::new("gpg");
-            cmd.arg("--homedir").arg(self.home()).args([
+            let mut cmd = gpg_in_home(&self.home());
+            cmd.args([
                 "--batch",
                 "--no-tty",
                 "--pinentry-mode",
@@ -143,7 +145,11 @@ impl GpgTestKey {
     fn signature_times(&self, signature: &[u8]) -> Vec<i64> {
         let path = self.dir.path().join("times.sig");
         std::fs::write(&path, signature).unwrap();
-        let listing = run_ok(Command::new("gpg").arg("--list-packets").arg(&path));
+        let listing = run_ok(
+            Command::new("gpg")
+                .arg("--list-packets")
+                .arg(gpg_path(&path)),
+        );
         String::from_utf8(listing)
             .unwrap()
             .lines()
@@ -157,7 +163,7 @@ impl GpgTestKey {
     }
 
     pub(super) fn secret(&self) -> String {
-        self.dir.path().join("secret.asc").display().to_string()
+        config_path(&self.dir.path().join("secret.asc"))
     }
 
     pub(super) fn public(&self) -> PathBuf {
@@ -171,12 +177,10 @@ impl GpgTestKey {
         let signature_path = self.dir.path().join("s.bin");
         std::fs::write(&message_path, message).unwrap();
         std::fs::write(&signature_path, signature).unwrap();
-        Command::new("gpg")
-            .arg("--homedir")
-            .arg(self.home())
+        gpg_in_home(&self.home())
             .args(["--batch", "--no-tty", "--verify"])
-            .arg(&signature_path)
-            .arg(&message_path)
+            .arg(gpg_path(&signature_path))
+            .arg(gpg_path(&message_path))
             .output()
             .unwrap()
             .status
@@ -252,7 +256,7 @@ impl Drop for GpgTestKey {
     fn drop(&mut self) {
         let _ = Command::new("gpgconf")
             .arg("--homedir")
-            .arg(self.home())
+            .arg(gpg_path(&self.home()))
             .args(["--kill", "gpg-agent"])
             .output();
     }
@@ -285,7 +289,7 @@ impl ApkTestKey {
     }
 
     pub(super) fn private(&self) -> String {
-        self.dir.path().join("apk.pem").display().to_string()
+        config_path(&self.dir.path().join("apk.pem"))
     }
 
     /// Whether the real openssl accepts the apk's signature over its
@@ -1038,7 +1042,7 @@ fn a_signer_past_its_timeout_is_ended_and_the_error_names_the_timeout_key() {
   timeout: 300ms
   deb: {{ signature: {{ key_file: "{}" }} }}
 "#,
-        key_file.display()
+        config_path(&key_file)
     );
     let mut f = Fixture::new(TestContextBuilder::new().crates(vec![app_crate(&config)]));
     f.add("signed.deb", "app.deb", "deb", "app", Some("pkgs"));
@@ -1436,7 +1440,7 @@ fn each_package_is_signed_with_the_key_of_its_own_crates_entry_in_every_config_m
         // scope finds no file.
         let template = format!(
             "{}/{{{{ .CrateName }}}}-{{{{ .Version }}}}-{{{{ .Env.SLOT }}}}.asc",
-            keys.path().display()
+            config_path(keys.path())
         );
         let config = scope_mode_config(base, |c| {
             c.nfpms = Some(nfpms(&format!(
@@ -1617,7 +1621,7 @@ pub(super) fn gpg_with_home(dir: &Path, home: &Path) -> Tools {
         &wrapper,
         &format!(
             "#!/bin/sh\nexec gpg --homedir '{}' \"$@\"\n",
-            home.display()
+            gpg_path(home)
         ),
     );
     Tools {
@@ -1795,7 +1799,7 @@ fn gpg_with_gnupghome(dir: &Path, home: &Path) -> Tools {
         &wrapper,
         &format!(
             "#!/bin/sh\nGNUPGHOME='{}' exec gpg \"$@\"\n",
-            home.display()
+            gpg_path(home)
         ),
     );
     Tools {
@@ -1838,10 +1842,10 @@ fn an_armor_line_in_the_runners_gpg_conf_still_gives_a_binary_signature_by_the_n
     std::fs::write(&probe, "probe").unwrap();
     run_ok(
         Command::new("gpg")
-            .env("GNUPGHOME", key.home())
+            .env("GNUPGHOME", gpg_path(&key.home()))
             .args(["--batch", "--no-tty", "--yes", "--detach-sign", "--output"])
-            .arg(key.dir.path().join("probe.sig"))
-            .arg(&probe),
+            .arg(gpg_path(&key.dir.path().join("probe.sig")))
+            .arg(gpg_path(&probe)),
     );
     let armored = std::fs::read(key.dir.path().join("probe.sig")).unwrap();
     assert!(armored.starts_with(b"-----BEGIN PGP SIGNATURE-----"));
@@ -1907,9 +1911,7 @@ fn a_key_name_matching_two_keys_or_starting_with_a_dash_is_refused() {
     }
     let key = GpgTestKey::new("one@team.example", "");
     run_ok(
-        Command::new("gpg")
-            .arg("--homedir")
-            .arg(key.home())
+        gpg_in_home(&key.home())
             .args(["--batch", "--no-tty", "--pinentry-mode", "loopback"])
             .args(["--passphrase", "", "--quick-gen-key", "two@team.example"])
             .args(["rsa2048", "sign", "never"]),
@@ -1988,7 +1990,7 @@ fn a_source_rpm_key_name_equal_to_a_package_key_file_is_not_taken_for_that_file(
     );
     let _ = Command::new("gpgconf")
         .arg("--homedir")
-        .arg(&home)
+        .arg(gpg_path(&home))
         .args(["--kill", "gpg-agent"])
         .output();
 }
@@ -2013,7 +2015,7 @@ fn the_import_run_reads_no_options_file_untranslated_and_ends_its_options_before
     std::fs::write(&key_file, "not a key").unwrap();
     let config = format!(
         "- id: pkgs\n  formats: [deb]\n  deb: {{ signature: {{ key_file: \"{}\" }} }}\n",
-        key_file.display()
+        config_path(&key_file)
     );
     let mut f = Fixture::new(TestContextBuilder::new().crates(vec![app_crate(&config)]));
     f.add("signed.deb", "app.deb", "deb", "app", Some("pkgs"));
@@ -2061,13 +2063,11 @@ fn the_signature_carries_the_source_date_and_is_made_by_the_key_the_key_id_picks
     let key = GpgTestKey::new("release@example.com", "");
     let subkey = key.add_signing_subkey();
     assert_ne!(subkey, key.key_id);
-    let listing = String::from_utf8(run_ok(
-        Command::new("gpg").arg("--homedir").arg(key.home()).args([
-            "--batch",
-            "--with-colons",
-            "--list-secret-keys",
-        ]),
-    ))
+    let listing = String::from_utf8(run_ok(gpg_in_home(&key.home()).args([
+        "--batch",
+        "--with-colons",
+        "--list-secret-keys",
+    ])))
     .unwrap();
     let keys = gpg::parse_secret_keys(&listing);
     let created = |id: &str| keys.keys.iter().find(|k| k.id == id).unwrap().created;
@@ -2261,13 +2261,20 @@ fn the_record_of_a_per_crate_dist_names_the_package_below_that_dist() {
     let outside = root.path().join("dist").join("core").join("core.deb");
     package(&mut ctx, outside.clone());
     let error = format!("{:#}", run_with(&mut ctx, &Tools::default()).unwrap_err());
+    // Both paths in the one spelling, whatever separator each was stored with.
+    let shown = |path: &Path| {
+        anodizer_core::path_util::slash_display(Path::new(&anodizer_core::path_util::display_path(
+            path,
+        )))
+    };
+    assert!(!cfg!(windows) || !error.contains('\\'), "{error}");
     assert_eq!(
         error,
         format!(
             "package-sign: core.deb is at {}, outside the dist directory {}, so the record of \
              embedded signatures cannot name it",
-            anodizer_core::path_util::display_path(&outside),
-            anodizer_core::path_util::display_path(&dist)
+            shown(&outside),
+            shown(&dist)
         )
     );
     assert_eq!(std::fs::read(&outside).unwrap(), fixture("signed.deb"));
@@ -2716,14 +2723,12 @@ fn a_signing_time_at_the_clocks_second_is_waited_out_before_gpg_is_asked() {
 fn gpg_holds_the_faked_time(key: &GpgTestKey, time: u64) -> bool {
     let message = key.dir.path().join("m");
     std::fs::write(&message, b"m").unwrap();
-    let output = Command::new("gpg")
-        .arg("--homedir")
-        .arg(key.home())
+    let output = gpg_in_home(&key.home())
         .args(["--batch", "--no-tty", "--yes"])
         .arg(format!("--faked-system-time={time}!"))
         .args(["--no-armor", "--detach-sign", "--output"])
-        .arg(key.dir.path().join("s"))
-        .arg(&message)
+        .arg(gpg_path(&key.dir.path().join("s")))
+        .arg(gpg_path(&message))
         .output()
         .unwrap();
     String::from_utf8_lossy(&output.stderr).contains("faked system time")

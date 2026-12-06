@@ -932,8 +932,12 @@ mod tests {
             Command::new("gpg")
                 .env("GNUPGHOME", &gnupg_home)
                 .arg("--verify")
-                .arg(&sig)
-                .arg(&checksums)
+                .arg(anodizer_core::harness_signing::path_for_subprocess_env(
+                    &sig,
+                ))
+                .arg(anodizer_core::harness_signing::path_for_subprocess_env(
+                    &checksums,
+                ))
                 .output()
                 .expect("spawn gpg --verify")
                 .status

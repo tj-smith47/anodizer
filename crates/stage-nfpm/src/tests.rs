@@ -7428,7 +7428,10 @@ fn provision_ephemeral_gpg_key() -> Option<(TempDir, std::path::PathBuf)> {
     .unwrap();
     let genkey = Command::new("gpg")
         .env("GNUPGHOME", &gpg_home)
-        .args(["--batch", "--gen-key", params.to_str().unwrap()])
+        .args(["--batch", "--gen-key"])
+        .arg(anodizer_core::harness_signing::path_for_subprocess_env(
+            &params,
+        ))
         .output()
         .expect("spawn gpg --gen-key");
     assert!(
@@ -7463,7 +7466,7 @@ fn provision_ephemeral_gpg_key() -> Option<(TempDir, std::path::PathBuf)> {
             "--export-secret-keys",
             "--armor",
             "--output",
-            key_path.to_str().unwrap(),
+            &anodizer_core::harness_signing::path_for_subprocess_env(&key_path),
             &fpr,
         ])
         .output()

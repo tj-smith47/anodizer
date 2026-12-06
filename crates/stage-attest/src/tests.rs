@@ -1482,6 +1482,8 @@ fn a_stale_attestation_file_is_refused_once_a_package_was_signed_again_in_every_
                 AttestationConfig::SUBJECTS_MANIFEST_NAME.to_string(),
                 &crates[0],
             ));
+            // The message names the file as the registry stores it.
+            let stale = ctx.artifacts.all().last().unwrap().path.clone();
 
             // No package was signed again: the build's file is still right.
             AttestStage.run(&mut ctx).unwrap();

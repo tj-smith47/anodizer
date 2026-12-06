@@ -966,8 +966,12 @@ Expire-Date: 0
     let verify = Command::new("gpg")
         .env("GNUPGHOME", &gpg_home)
         .args(["--verify"])
-        .arg(&new_sig)
-        .arg(repo.join("dist").join(&archive_name))
+        .arg(anodizer_core::harness_signing::path_for_subprocess_env(
+            &new_sig,
+        ))
+        .arg(anodizer_core::harness_signing::path_for_subprocess_env(
+            &repo.join("dist").join(&archive_name),
+        ))
         .output()
         .expect("gpg --verify");
     assert!(

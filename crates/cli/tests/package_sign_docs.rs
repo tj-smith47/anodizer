@@ -17,7 +17,9 @@ use anodizer_core::log::LogCapture;
 use anodizer_core::stage::Stage as _;
 use anodizer_core::test_helpers::TestContextBuilder;
 use anodizer_core::test_helpers::docs_pages::read_docs_page;
-use anodizer_core::test_helpers::package_signing::{package_fixture as fixture, tools_present};
+use anodizer_core::test_helpers::package_signing::{
+    config_path, gpg_in_home, gpg_path, package_fixture as fixture, tools_present,
+};
 use anodizer_stage_nfpm::PackageSignStage;
 
 const PAGE: &str = "packages/nfpm.md";
@@ -258,9 +260,7 @@ fn the_lines_a_run_with_the_release_key_prints_are_the_ones_the_nfpm_page_quotes
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let gpg = |args: &[&str]| -> Vec<u8> {
-        let output = Command::new("gpg")
-            .arg("--homedir")
-            .arg(&home)
+        let output = gpg_in_home(&home)
             .args([
                 "--batch",
                 "--no-tty",
@@ -297,7 +297,7 @@ fn the_lines_a_run_with_the_release_key_prints_are_the_ones_the_nfpm_page_quotes
     std::fs::write(&secret, gpg(&["--armor", "--export-secret-keys"])).unwrap();
     let _ = Command::new("gpgconf")
         .arg("--homedir")
-        .arg(&home)
+        .arg(gpg_path(&home))
         .args(["--kill", "all"])
         .output();
     let apk = keys.path().join("apk.pem");
@@ -311,10 +311,8 @@ fn the_lines_a_run_with_the_release_key_prints_are_the_ones_the_nfpm_page_quotes
     assert!(made.status.success());
 
     let builder = || {
-        TestContextBuilder::new().crates(vec![page_crate(
-            &secret.display().to_string(),
-            &apk.display().to_string(),
-        )])
+        TestContextBuilder::new()
+            .crates(vec![page_crate(&config_path(&secret), &config_path(&apk))])
     };
     let as_the_page = |lines: Vec<String>| -> Vec<String> {
         lines.iter().map(|l| l.replace(&key_id, PAGE_KEY)).collect()

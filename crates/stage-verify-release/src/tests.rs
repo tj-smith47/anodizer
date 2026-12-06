@@ -3976,9 +3976,9 @@ mod signature_crypto_verification {
                 "--passphrase",
                 "",
                 "--output",
-                sig.to_string_lossy().as_ref(),
+                &anodizer_core::harness_signing::path_for_subprocess_env(&sig),
                 "--detach-sig",
-                decoy.to_string_lossy().as_ref(),
+                &anodizer_core::harness_signing::path_for_subprocess_env(&decoy),
             ],
             &genv,
         );
@@ -4030,9 +4030,9 @@ mod signature_crypto_verification {
                 "--passphrase",
                 "",
                 "--output",
-                sig.to_string_lossy().as_ref(),
+                &anodizer_core::harness_signing::path_for_subprocess_env(&sig),
                 "--detach-sig",
-                payload.to_string_lossy().as_ref(),
+                &anodizer_core::harness_signing::path_for_subprocess_env(&payload),
             ],
             &genv,
         );

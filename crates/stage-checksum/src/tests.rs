@@ -3197,6 +3197,8 @@ fn a_stale_checksum_file_is_refused_once_a_package_was_signed_again_in_every_con
                 metadata: Default::default(),
                 size: None,
             });
+            // The message names the file as the registry stores it.
+            let stale = ctx.artifacts.all().last().unwrap().path.clone();
 
             // No package was signed again: the build's file is still right.
             ChecksumStage.run(&mut ctx).unwrap();

@@ -727,12 +727,19 @@ fn process(
     };
 
     let Some(recorded_path) = anodizer_core::dist::under_dist(&package.path, &run.dist) else {
+        // On Windows the registry stores the package with `/` and the dist
+        // is joined with `\\`; the two are compared by eye, so both take `/`.
+        let shown = |path: &std::path::Path| {
+            anodizer_core::path_util::slash_display(std::path::Path::new(
+                &anodizer_core::path_util::display_path(path),
+            ))
+        };
         return Err(anyhow!(
             "package-sign: {} is at {}, outside the dist directory {}, so the record of \
              embedded signatures cannot name it",
             package.name,
-            anodizer_core::path_util::display_path(&package.path),
-            anodizer_core::path_util::display_path(&run.dist)
+            shown(&package.path),
+            shown(&run.dist)
         ));
     };
     // A dry run writes nothing, whatever depth its caller asked for.
