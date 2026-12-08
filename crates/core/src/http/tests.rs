@@ -657,6 +657,11 @@ const API_SENDERS: &[(&str, &str, &str)] = &[
         "rollback_one_target",
         "a status JSON document",
     ),
+    (
+        "crates/stage-publish/src/publisher_preflight.rs",
+        "github_pull_request_repo_check_at",
+        "an empty JSON object asking whether a pull request may be opened",
+    ),
 ];
 
 /// object_store sends a file in parts through its own client, whose

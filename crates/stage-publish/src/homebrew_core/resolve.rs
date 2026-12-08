@@ -131,6 +131,31 @@ pub(super) fn is_homebrew_core(owner: &str, repo: &str) -> bool {
     owner.eq_ignore_ascii_case(CORE_OWNER) && repo.eq_ignore_ascii_case(CORE_REPO)
 }
 
+/// Whether the bump commits straight to the base branch instead of opening a
+/// pull request (the official `Homebrew/homebrew-core` always gets a pull
+/// request whatever this says).
+///
+/// `direct_commit` and `repository.pull_request.enabled: false` are
+/// equivalent spellings of it (the latter is the idiom shared with the
+/// tap/scoop/nix publishers). When both are present and disagree, the
+/// explicit `direct_commit` value wins: `pull_request.enabled` is consulted
+/// only when `direct_commit` is unset, so an explicit `direct_commit: false`
+/// is never overridden into a direct commit by a stale `enabled: false`.
+pub(super) fn commits_directly(ctx: &Context, cfg: &HomebrewCoreConfig) -> Result<bool> {
+    let pr_disabled = cfg
+        .repository
+        .as_ref()
+        .and_then(|r| r.pull_request.as_ref())
+        .and_then(|p| p.enabled)
+        == Some(false);
+    match cfg.direct_commit.as_ref() {
+        Some(s) => s
+            .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
+            .context("homebrew-core: render direct_commit template"),
+        None => Ok(pr_disabled),
+    }
+}
+
 /// Derive the source-repo `(owner, repo)` for the default tarball URL: the
 /// entry's crate's ([`entry_crate_name`]) `release.github`, then the release
 /// owner's ([`Config::owner_release`](anodizer_core::config::Config::owner_release)), then the origin remote — the latter two via the

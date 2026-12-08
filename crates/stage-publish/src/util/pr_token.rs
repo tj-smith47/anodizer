@@ -727,4 +727,28 @@ mod tests {
             }
         }
     }
+
+    /// Every page for a publisher that opens a pull request explains, through
+    /// the shared shortcode, what a token that may not open one gets and the
+    /// v0.30.0 change of order, naming the field and token the error message
+    /// names ([`crate::util::PR_TOKEN_REMEDY`]).
+    #[test]
+    fn the_token_order_shortcode_states_the_pull_request_token_remedy() {
+        use anodizer_core::test_helpers::docs_pages::repo_root;
+        let path = repo_root().join("docs/site/templates/shortcodes/token_order.md");
+        let shortcode = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        for phrase in [
+            "repository.pull_request.token",
+            "public_repo",
+            "fine-grained personal access token",
+            "Since v0.30.0",
+        ] {
+            assert!(
+                crate::util::PR_TOKEN_REMEDY.contains(phrase),
+                "the error message names {phrase:?}"
+            );
+            assert!(shortcode.contains(phrase), "the shortcode names {phrase:?}");
+        }
+    }
 }

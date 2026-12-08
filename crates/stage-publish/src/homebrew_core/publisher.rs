@@ -21,8 +21,9 @@ use super::formula::formula_is_current;
 use super::locate::locate_formula;
 use super::publish::publish_to_homebrew_core;
 use super::resolve::{
-    TOKEN_ENV_VARS, pr_token_order_hint, resolve_commit_message, resolve_download_url,
-    resolve_formula_name, resolve_pr_token, resolve_token, resolve_upstream, token_order_hint,
+    TOKEN_ENV_VARS, commits_directly, is_homebrew_core, pr_token_order_hint,
+    resolve_commit_message, resolve_download_url, resolve_formula_name, resolve_pr_token,
+    resolve_token, resolve_upstream, token_order_hint,
 };
 
 simple_publisher!(
@@ -611,10 +612,16 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
                     continue;
                 }
             };
+            // A direct commit opens no pull request (the official
+            // homebrew-core always gets one). The probe runs even when the
+            // pull request token is the push token: one that may push need
+            // not be one that may open a pull request.
+            let opens_pr = is_homebrew_core(&up_owner, &up_repo)
+                || !commits_directly(ctx, cfg).unwrap_or(false);
             if let Some(pr_token) = pr_token
                 .as_ref()
                 .map(|t| t.token.as_str())
-                .filter(|t| *t != token_value)
+                .filter(|_| opens_pr)
             {
                 let policy = anodizer_core::retry::RetryPolicy::PREFLIGHT;
                 let probe = anodizer_core::git::GithubRepoProbe {

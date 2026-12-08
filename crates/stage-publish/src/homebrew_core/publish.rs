@@ -16,8 +16,9 @@ use super::formula::{
 use super::locate::locate_formula;
 use super::publisher::HomebrewCoreTargetSnapshot;
 use super::resolve::{
-    ResolvedToken, bump_branch, is_homebrew_core, resolve_commit_identity, resolve_commit_message,
-    resolve_download_url, resolve_formula_name, resolve_token, resolve_upstream, token_order_hint,
+    ResolvedToken, bump_branch, commits_directly, is_homebrew_core, resolve_commit_identity,
+    resolve_commit_message, resolve_download_url, resolve_formula_name, resolve_token,
+    resolve_upstream, token_order_hint,
 };
 use crate::util::TokenSource;
 use anodizer_core::publish_evidence::DirectCommitFile;
@@ -241,26 +242,7 @@ pub(crate) fn publish_to_homebrew_core(
             .transpose()
             .context("homebrew-core: render update_existing_pr template")?
             .unwrap_or(false);
-        // `direct_commit` and `repository.pull_request.enabled: false` are
-        // equivalent spellings of "commit straight to the base branch" (the
-        // latter is the idiom shared with the tap/scoop/nix publishers). When
-        // both are present and disagree, the explicit `direct_commit` value wins
-        // — it is the specific knob on this axis; `pull_request.enabled` is
-        // consulted only when `direct_commit` is unset, so an explicit
-        // `direct_commit: false` can never be overridden into a silent direct
-        // commit by a stale `enabled: false`.
-        let pr_disabled = cfg
-            .repository
-            .as_ref()
-            .and_then(|r| r.pull_request.as_ref())
-            .and_then(|p| p.enabled)
-            == Some(false);
-        let direct = match cfg.direct_commit.as_ref() {
-            Some(s) => s
-                .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-                .context("homebrew-core: render direct_commit template")?,
-            None => pr_disabled,
-        };
+        let direct = commits_directly(ctx, cfg)?;
 
         if direct && !core {
             if !can_push {

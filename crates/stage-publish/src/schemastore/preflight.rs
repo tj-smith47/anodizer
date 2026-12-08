@@ -481,8 +481,8 @@ mod tests {
     }
 
     /// Preflight probes the fork with the token the publish pushes with and
-    /// `SchemaStore/schemastore` with the token the publish opens the pull
-    /// request with, each chosen by the resolvers the publish calls, and a
+    /// asks `SchemaStore/schemastore` whether the token the publish opens the
+    /// pull request with may open one (an empty `POST …/pulls`), each chosen by the resolvers the publish calls, and a
     /// pull request token template that does not render is a blocker.
     #[test]
     fn preflight_probes_the_tokens_the_publish_sends() {
@@ -509,9 +509,9 @@ mod tests {
                 times: None,
             },
             ScriptedRoute {
-                method: "GET",
-                path_pattern: "/repos/SchemaStore/schemastore",
-                response: ok,
+                method: "POST",
+                path_pattern: "/repos/SchemaStore/schemastore/pulls",
+                response: "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 2\r\n\r\n{}",
                 times: None,
             },
         ];
@@ -560,20 +560,20 @@ mod tests {
             preflight_checks(&ctx).expect("preflight ok"),
             PreflightCheck::Pass
         ));
-        let auth = |path: &str| -> Vec<String> {
+        let auth = |method: &str, path: &str| -> Vec<String> {
             log.lock()
                 .unwrap()
                 .iter()
-                .filter(|r| r.method == "GET" && r.path == path)
+                .filter(|r| r.method == method && r.path == path)
                 .filter_map(|r| r.header("Authorization").map(str::to_string))
                 .collect()
         };
         assert_eq!(
-            auth("/repos/me/schemastore"),
+            auth("GET", "/repos/me/schemastore"),
             vec![format!("Bearer {push}")]
         );
         assert_eq!(
-            auth("/repos/SchemaStore/schemastore"),
+            auth("POST", "/repos/SchemaStore/schemastore/pulls"),
             vec![format!("Bearer {pr}")]
         );
 

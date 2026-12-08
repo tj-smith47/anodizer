@@ -139,6 +139,29 @@ fn gh_is_available(log: &StageLogger) -> bool {
 // string. Mirrors the `run_*_message` pattern used elsewhere in
 // stage-publish.
 
+/// What to do when the token a pull request is opened with may not open it.
+/// The preflight's pull-request probe and both publish transports end their
+/// message with it, so the remedy reads the same wherever the failure shows.
+pub(crate) const PR_TOKEN_REMEDY: &str = "A fine-grained personal access token or a GitHub App \
+     token (the Actions GITHUB_TOKEN) cannot open a pull request on a repository its owner is \
+     not a member of. Set repository.pull_request.token to a token that can, such as a classic \
+     token with the public_repo scope. Since v0.30.0 the pull request is opened with the \
+     publisher's own token variable before the run token";
+
+/// GitHub's wording when a token's permissions do not cover the endpoint,
+/// on the REST API and in `gh`'s GraphQL errors alike.
+const TOKEN_PERMISSION_DENIED: &str = "Resource not accessible by";
+
+/// `msg` followed by [`PR_TOKEN_REMEDY`] when `failure` is GitHub refusing the
+/// token's permission to open the pull request.
+fn with_pr_token_remedy(msg: String, failure: &str) -> String {
+    if failure.contains(TOKEN_PERMISSION_DENIED) {
+        format!("{msg}\n{PR_TOKEN_REMEDY}")
+    } else {
+        msg
+    }
+}
+
 /// Warn message rendered when the gh CLI / API reports the PR already
 /// exists and `update_existing_pr` is false. Operators see this in
 /// the publish log and the actionable remediation pointer at the end.
@@ -384,16 +407,19 @@ fn create_pr_via_gh_cli(
             stderr: last_stderr,
             status: last_status,
         }) => {
-            let msg = format!(
-                "gh pr create for {label} failed ({}) -- you may need to create the PR manually{}",
-                last_status
-                    .map(|s| anodizer_core::text::exit_text(s.code()))
-                    .unwrap_or_else(|| "unknown status".to_string()),
-                if last_stderr.is_empty() {
-                    String::new()
-                } else {
-                    format!("\n{}", last_stderr)
-                }
+            let msg = with_pr_token_remedy(
+                format!(
+                    "gh pr create for {label} failed ({}) -- you may need to create the PR manually{}",
+                    last_status
+                        .map(|s| anodizer_core::text::exit_text(s.code()))
+                        .unwrap_or_else(|| "unknown status".to_string()),
+                    if last_stderr.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n{}", last_stderr)
+                    }
+                ),
+                &last_stderr,
             );
             log.warn(&msg);
             PrSubmission::failed(msg)
@@ -495,8 +521,11 @@ fn create_pr_via_api_with_env<E: EnvSource + ?Sized>(
                     url: None,
                 };
             }
-            let msg = format!(
-                "GitHub API PR creation for {label} returned {status} -- you may need to create the PR manually\n{body_text}"
+            let msg = with_pr_token_remedy(
+                format!(
+                    "GitHub API PR creation for {label} returned {status} -- you may need to create the PR manually\n{body_text}"
+                ),
+                &body_text,
             );
             log.warn(&msg);
             PrSubmission::failed(msg)
@@ -1505,6 +1534,86 @@ mod tests {
         let outcome =
             create_pr_via_api_with_env(&upstream, &spec(false), "tok", "label", &log, &env).outcome;
         assert!(matches!(outcome, Some(PublisherOutcome::Failed(_))));
+    }
+
+    /// A pull request GitHub refuses for the token's permission names
+    /// `repository.pull_request.token` on both transports, the words cfgd
+    /// v0.12.1's winget run printed through `gh`; any other failure does not.
+    #[cfg(unix)]
+    #[test]
+    #[serial(path_env)]
+    fn a_pull_request_the_token_may_not_open_names_the_pull_request_token() {
+        let failed_message = |submission: super::PrSubmission| match submission.outcome {
+            Some(PublisherOutcome::Failed(m)) => m,
+            other => panic!("expected Failed, got {other:?}"),
+        };
+        let upstream = Upstream {
+            owner: "o",
+            name: "n",
+            github_urls: None,
+        };
+        let log = quiet_log();
+        let offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
+        for (response, names_remedy) in [
+            (
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 77\r\n\r\n{\"message\":\"Resource not accessible by personal access token\",\"status\":\"403\"}",
+                true,
+            ),
+            (
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\n\r\n{}",
+                false,
+            ),
+        ] {
+            let (addr, _calls) = spawn_oneshot_http_responder(vec![response]);
+            let env = env_with_base(&format!("http://{addr}"));
+            let msg = failed_message(create_pr_via_api_with_env(
+                &upstream,
+                &spec(false),
+                "tok",
+                "winget",
+                &log,
+                &env,
+            ));
+            assert_eq!(
+                msg.contains(super::PR_TOKEN_REMEDY),
+                names_remedy,
+                "API: {msg}"
+            );
+        }
+        drop(offline);
+        let work = tempfile::tempdir().expect("tempdir");
+        for (stderr, names_remedy) in [
+            (
+                "pull request create failed: GraphQL: Resource not accessible by personal access token (createPullRequest)",
+                true,
+            ),
+            (
+                "pull request create failed: GraphQL: Base ref must be a branch",
+                false,
+            ),
+        ] {
+            let tools = FakeToolDir::new();
+            tools
+                .tool("gh")
+                .script(format!("printf '%s\\n' '{stderr}' >&2\nexit 1\n"))
+                .install();
+            let _guard = tools.activate();
+            let msg = failed_message(create_pr_via_gh_cli(
+                work.path(),
+                ("o/n", None),
+                &spec(false),
+                None,
+                "winget",
+                &log,
+            ));
+            assert!(msg.contains(stderr), "gh: {msg}");
+            assert_eq!(
+                msg.contains(super::PR_TOKEN_REMEDY),
+                names_remedy,
+                "gh: {msg}"
+            );
+        }
+        assert!(super::PR_TOKEN_REMEDY.contains("repository.pull_request.token"));
     }
 
     /// 200 OK is treated as success by `is_success()` (GitHub returns

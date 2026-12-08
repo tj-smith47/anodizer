@@ -1082,6 +1082,18 @@ fn pinned_cfg() -> HomebrewCoreConfig {
     }
 }
 
+/// `routes` plus the answer `Homebrew/homebrew-core` gives the preflight's
+/// empty `POST …/pulls` when the token may open a pull request there.
+fn with_pr_probe(mut routes: Vec<ScriptedRoute>) -> Vec<ScriptedRoute> {
+    routes.push(ScriptedRoute {
+        method: "POST",
+        path_pattern: "/repos/Homebrew/homebrew-core/pulls",
+        response: leak_resp("422 Unprocessable Entity", r#"{"status":"422"}"#),
+        times: None,
+    });
+    routes
+}
+
 fn logged(log: &Arc<Mutex<Vec<RequestLog>>>) -> Vec<RequestLog> {
     log.lock().unwrap().clone()
 }
@@ -2323,7 +2335,7 @@ fn preflight_passes_when_token_present_and_formula_exists() {
             times: None,
         },
     ];
-    let (addr, _log) = spawn_scripted_responder(routes);
+    let (addr, _log) = spawn_scripted_responder(with_pr_probe(routes));
     let ctx = preflight_ctx(&addr, pinned_cfg());
     assert!(matches!(
         HomebrewCorePublisher::new()
@@ -2371,7 +2383,7 @@ fn preflight_warns_when_version_already_current() {
             times: None,
         },
     ];
-    let (addr, _log) = spawn_scripted_responder(routes);
+    let (addr, _log) = spawn_scripted_responder(with_pr_probe(routes));
     let ctx = preflight_ctx(&addr, pinned_cfg());
     match HomebrewCorePublisher::new()
         .preflight(&ctx)
@@ -2423,13 +2435,16 @@ fn preflight_warns_when_no_token_resolvable() {
     }
 }
 
-/// A `pull_request.token` makes preflight probe the upstream repository with
-/// the token the publish opens the pull request with, and a repository that
-/// token cannot read is a warning naming the pull request.
+/// Preflight asks the upstream whether the token the bump pull request opens
+/// with may open one (an empty `POST …/pulls`): the `pull_request.token`
+/// when one is set, else the bump token itself, since a token that may push
+/// need not be one that may open a pull request. A 403 is a warning naming
+/// `repository.pull_request.token`, a 404 one naming the pull request
+/// token, and a direct commit to the user's own repository is not probed.
 #[test]
 fn preflight_probes_the_pull_request_token_the_publish_opens_with() {
     let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
-    let cfg = || {
+    let with_pr_token = || {
         let mut cfg = pinned_cfg();
         cfg.repository = Some(RepositoryConfig {
             pull_request: Some(PullRequestConfig {
@@ -2440,7 +2455,7 @@ fn preflight_probes_the_pull_request_token_the_publish_opens_with() {
         });
         cfg
     };
-    let ctx_for = |addr: &std::net::SocketAddr| {
+    let ctx_for = |addr: &std::net::SocketAddr, cfg: HomebrewCoreConfig| {
         let mut ctx = TestContextBuilder::new()
             .project_name("demo")
             .tag("v1.2.3")
@@ -2452,61 +2467,116 @@ fn preflight_probes_the_pull_request_token_the_publish_opens_with() {
             .build();
         ctx.template_vars_mut()
             .set_env("UPSTREAM_PR_TOKEN", "ghp_pr_token");
-        ctx.config.homebrew_cores = Some(vec![cfg()]);
+        ctx.config.homebrew_cores = Some(vec![cfg]);
         ctx
     };
+    let leaked = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let routes = |owner: &str, repo: &str, pulls: &'static str| {
+        vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: leaked(format!("/repos/{owner}/{repo}")),
+                response: repo_resp("master", false),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: leaked(format!(
+                    "/repos/{owner}/{repo}/contents/Formula/m/my-tool.rb?ref=master"
+                )),
+                response: contents_resp(&archive_formula()),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "POST",
+                path_pattern: leaked(format!("/repos/{owner}/{repo}/pulls")),
+                response: pulls,
+                times: None,
+            },
+        ]
+    };
+    let unprocessable = leak_resp(
+        "422 Unprocessable Entity",
+        r#"{"message":"Invalid request.","status":"422"}"#,
+    );
+    let pr_probes = |log: &Arc<Mutex<Vec<RequestLog>>>, path: &str| -> Vec<String> {
+        logged(log)
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == path)
+            .map(|r| r.header("Authorization").unwrap_or_default().to_string())
+            .collect()
+    };
+    let core_pulls = "/repos/Homebrew/homebrew-core/pulls";
 
-    let routes = vec![
-        ScriptedRoute {
-            method: "GET",
-            path_pattern: "/repos/Homebrew/homebrew-core",
-            response: repo_resp("master", false),
-            times: None,
-        },
-        ScriptedRoute {
-            method: "GET",
-            path_pattern: "/repos/Homebrew/homebrew-core/contents/Formula/m/my-tool.rb?ref=master",
-            response: contents_resp(&archive_formula()),
-            times: None,
-        },
-    ];
-    let (addr, log) = spawn_scripted_responder(routes);
-    let ctx = ctx_for(&addr);
-    let publish_token = resolve_pr_token(&ctx, &cfg()).expect("renders");
+    let ctx = ctx_for(&"127.0.0.1:1".parse().unwrap(), with_pr_token());
     assert_eq!(
-        publish_token.map(|t| t.token).as_deref(),
+        resolve_pr_token(&ctx, &with_pr_token())
+            .expect("renders")
+            .map(|t| t.token)
+            .as_deref(),
         Some("ghp_pr_token")
     );
-    assert!(matches!(
-        HomebrewCorePublisher::new()
-            .preflight(&ctx)
-            .expect("preflight"),
-        PreflightCheck::Pass
-    ));
-    let probed: Vec<_> = logged(&log)
-        .into_iter()
-        .filter(|r| r.method == "GET" && r.path == "/repos/Homebrew/homebrew-core")
-        .filter_map(|r| r.header("Authorization").map(str::to_string))
-        .collect();
-    assert!(
-        probed.contains(&"Bearer ghp_pr_token".to_string()),
-        "preflight reads the upstream with the pull request token; got {probed:?}"
-    );
 
-    let routes = vec![ScriptedRoute {
+    for (cfg, token) in [
+        (with_pr_token(), "Bearer ghp_pr_token"),
+        (pinned_cfg(), "Bearer ghp_test"),
+    ] {
+        let (addr, log) =
+            spawn_scripted_responder(routes("Homebrew", "homebrew-core", unprocessable));
+        assert!(matches!(
+            HomebrewCorePublisher::new()
+                .preflight(&ctx_for(&addr, cfg))
+                .expect("preflight"),
+            PreflightCheck::Pass
+        ));
+        assert_eq!(pr_probes(&log, core_pulls), vec![token.to_string()]);
+    }
+
+    let denied = leak_resp(
+        "403 Forbidden",
+        r#"{"message":"Resource not accessible by personal access token"}"#,
+    );
+    let (addr, _log) = spawn_scripted_responder(routes("Homebrew", "homebrew-core", denied));
+    match HomebrewCorePublisher::new()
+        .preflight(&ctx_for(&addr, pinned_cfg()))
+        .expect("preflight")
+    {
+        PreflightCheck::Warning(m) => {
+            assert!(m.contains("repository.pull_request.token"), "{m}")
+        }
+        other => panic!("expected a pull request token warning, got {other:?}"),
+    }
+
+    let routes_404 = vec![ScriptedRoute {
         method: "GET",
         path_pattern: "/repos/Homebrew/homebrew-core",
         response: leak_resp("404 Not Found", "{}"),
         times: None,
     }];
-    let (addr, _log) = spawn_scripted_responder(routes);
+    let (addr, _log) = spawn_scripted_responder(routes_404);
     match HomebrewCorePublisher::new()
-        .preflight(&ctx_for(&addr))
+        .preflight(&ctx_for(&addr, with_pr_token()))
         .expect("preflight")
     {
         PreflightCheck::Warning(m) => assert!(m.contains("pull request token"), "{m}"),
         other => panic!("expected a pull request token warning, got {other:?}"),
     }
+
+    let mut direct = pinned_cfg();
+    direct.direct_commit = Some(StringOrBool::Bool(true));
+    direct.repository = Some(RepositoryConfig {
+        owner: Some("myorg".into()),
+        name: Some("homebrew-taps".into()),
+        ..Default::default()
+    });
+    let (addr, log) = spawn_scripted_responder(routes("myorg", "homebrew-taps", denied));
+    let _ = HomebrewCorePublisher::new()
+        .preflight(&ctx_for(&addr, direct))
+        .expect("preflight");
+    assert!(
+        pr_probes(&log, "/repos/myorg/homebrew-taps/pulls").is_empty(),
+        "a direct commit opens no pull request, so none is probed"
+    );
 }
 
 /// The default-branch query failing ⇒ the `cannot query` Warning, so a
@@ -2520,7 +2590,7 @@ fn preflight_warns_when_default_branch_query_fails() {
         response: leak_resp("500 Internal Server Error", "boom"),
         times: None,
     }];
-    let (addr, _log) = spawn_scripted_responder(routes);
+    let (addr, _log) = spawn_scripted_responder(with_pr_probe(routes));
     let ctx = preflight_ctx(&addr, pinned_cfg());
     match HomebrewCorePublisher::new()
         .preflight(&ctx)
@@ -2553,7 +2623,7 @@ fn preflight_warns_when_formula_probe_errors() {
             times: None,
         },
     ];
-    let (addr, _log) = spawn_scripted_responder(routes);
+    let (addr, _log) = spawn_scripted_responder(with_pr_probe(routes));
     let ctx = preflight_ctx(&addr, pinned_cfg());
     match HomebrewCorePublisher::new()
         .preflight(&ctx)
@@ -3226,7 +3296,7 @@ fn preflight_compares_the_formula_with_its_crates_own_release_in_every_config_mo
                 times: None,
             },
         ];
-        let (addr, _log) = spawn_scripted_responder(routes);
+        let (addr, _log) = spawn_scripted_responder(with_pr_probe(routes));
         let repo = two_family_repo();
         let mut config = scope_mode_config(mode, |_| {});
         config.homebrew_cores = Some(vec![HomebrewCoreConfig {

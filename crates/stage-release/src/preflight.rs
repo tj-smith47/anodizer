@@ -253,14 +253,15 @@ fn existing_release_check(
             );
         }
     };
-    match anodizer_core::git::github_repo_probe(
+    let outcome = anodizer_core::git::github_repo_probe(
         &client,
         &url,
         probe.token,
         probe.policy,
         probe.deadline,
         log,
-    ) {
+    );
+    match outcome {
         RepoProbe::Body(body) => match serde_json::from_str::<Value>(&body) {
             Ok(v) if v.get("immutable").and_then(Value::as_bool) == Some(true) => {
                 PreflightCheck::Blocker(format!(
@@ -289,9 +290,9 @@ fn existing_release_check(
                  {tag}; check for an immutable release manually"
             ),
         ),
-        RepoProbe::Inconclusive(reason) => indeterminate_check(
+        RepoProbe::Inconclusive(_) | RepoProbe::ValidationFailed => indeterminate_check(
             strict,
-            format!("could not check {owner}/{repo} for an existing release {tag} ({reason})"),
+            format!("could not check {owner}/{repo} for an existing release {tag} ({outcome})"),
         ),
     }
 }
@@ -502,9 +503,9 @@ fn forge_probe(
             strict,
             format!("API rate-limited while probing {subject}; verify the token manually"),
         ),
-        RepoProbe::Inconclusive(reason) => indeterminate_check(
+        RepoProbe::Inconclusive(_) | RepoProbe::ValidationFailed => indeterminate_check(
             strict,
-            format!("could not probe {subject} ({reason}); verify the token manually"),
+            format!("could not probe {subject} ({probe}); verify the token manually"),
         ),
     }
 }

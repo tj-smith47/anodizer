@@ -35,6 +35,10 @@ pub enum RepoProbe {
     /// both secondary-rate-limit and auth denial, distinguishable only by the
     /// `Retry-After` / `X-RateLimit-Remaining: 0` headers) — transient.
     RateLimited,
+    /// 422 — the request reached validation, so the token was allowed to
+    /// make it. A `GET` never answers 422; the empty `POST …/pulls` of the
+    /// pull-request probe does when the token may open a pull request there.
+    ValidationFailed,
     /// 5xx, an unexpected status, or a transport failure — verdict unknown.
     Inconclusive(String),
 }
@@ -50,6 +54,7 @@ impl std::fmt::Display for RepoProbe {
             RepoProbe::Missing => f.write_str("repo not found (404)"),
             RepoProbe::AuthDenied => f.write_str("access denied (401/403)"),
             RepoProbe::RateLimited => f.write_str("rate limited"),
+            RepoProbe::ValidationFailed => f.write_str("unexpected HTTP 422"),
             RepoProbe::Inconclusive(reason) => f.write_str(reason),
         }
     }
@@ -260,10 +265,10 @@ pub fn probe_to_push_check(
                  access — verify the repo and token manually"
             ),
         ),
-        RepoProbe::Inconclusive(reason) => indeterminate_check(
+        RepoProbe::Inconclusive(_) | RepoProbe::ValidationFailed => indeterminate_check(
             strict,
             format!(
-                "could not probe {owner}/{repo} write access ({reason}); verify the repo and token manually"
+                "could not probe {owner}/{repo} write access ({probe}); verify the repo and token manually"
             ),
         ),
     }
@@ -341,6 +346,8 @@ pub fn repo_probe(
                     Ok(RepoProbe::Missing)
                 } else if code == 403 || code == 401 {
                     Ok(RepoProbe::AuthDenied)
+                } else if code == 422 {
+                    Ok(RepoProbe::ValidationFailed)
                 } else {
                     Ok(RepoProbe::Inconclusive(format!("unexpected HTTP {code}")))
                 }

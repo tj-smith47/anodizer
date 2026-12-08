@@ -579,7 +579,6 @@ pub(crate) fn github_repo_config_check(
         repo,
         home,
         (&owner, &name),
-        token.as_deref(),
         preferred_env,
         policy,
     ))
@@ -590,18 +589,17 @@ pub(crate) fn github_repo_config_check(
 ///
 /// The pull request opens when `pull_request.enabled` is true, against
 /// `pull_request.base` (else the fork), or always, against `pull_request.base`
-/// else the upstream of a [`RepoHome::PublicIndex`] (krew, winget).
-/// Opening a pull request needs read access to that repository, so a
-/// repository the token cannot read is a blocker and push access is not
-/// asked. Nothing is probed when no token resolves (`gh` then opens the pull
-/// request with its own login) or when the push probe already read the same
-/// repository with the same token.
+/// else the upstream of a [`RepoHome::PublicIndex`] (krew, winget). The probe
+/// runs even when the push probe read the same repository with the same
+/// token: a token that may push need not be one that may open a pull request
+/// (a fine-grained token with contents but not pull-request write). Nothing
+/// is probed when no token resolves, since `gh` then opens the pull request
+/// with its own login.
 fn pull_request_token_check(
     ctx: &Context,
     repo: Option<&anodizer_core::config::RepositoryConfig>,
     home: RepoHome<'_>,
     (fork_owner, fork_name): (&str, &str),
-    push_token: Option<&str>,
     preferred_env: &str,
     policy: &RetryPolicy,
 ) -> PreflightCheck {
@@ -622,9 +620,6 @@ fn pull_request_token_check(
         crate::util::resolve_upstream_coords(repo, fallback_owner, fallback_name, &|s| {
             ctx.render_template(s).unwrap_or_else(|_| s.to_string())
         });
-    if owner == fork_owner && name == fork_name && push_token == Some(pr_token.as_str()) {
-        return PreflightCheck::Pass;
-    }
     let probe = GithubRepoProbe {
         owner: &owner,
         repo: &name,
@@ -641,28 +636,89 @@ fn pull_request_token_check(
     )
 }
 
-/// `url`-taking core of the pull-request probe in
-/// [`pull_request_token_check`]: the outcome mapping of
-/// [`github_repo_check_at`], except that push access is not needed and a
-/// repository the token cannot read is a blocker naming the pull request.
+/// Ask whether `probe.token` may open a pull request on the repository at
+/// `repo_url` (`{api_base}/repos/{owner}/{repo}`), without opening one.
+///
+/// Sends `POST {repo_url}/pulls` with an empty JSON object. GitHub checks the
+/// token's right to the endpoint before it validates the body, so:
+///
+/// * 422 (`"base", "head" weren't supplied`) ⇒ `Pass`: the token may open it
+/// * 401 / 403 without a rate-limit signal ⇒ `Blocker` naming
+///   `repository.pull_request.token` ([`crate::util::PR_TOKEN_REMEDY`]): a
+///   fine-grained token cannot open a pull request on a public repository
+///   its owner is not a member of, and reading that repository (which any
+///   token can) proves nothing
+/// * 404 ⇒ `Blocker`: the repository is missing or the token cannot read it
+/// * rate limit, 5xx, transport failure, any other status ⇒ indeterminate
+///   (`Warning`, `Blocker` under strict preflight)
+///
+/// The body names neither `head` nor `base`, so no pull request can result.
 pub(crate) fn github_pull_request_repo_check_at(
-    url: &str,
+    repo_url: &str,
     probe: &GithubRepoProbe<'_>,
     log: &anodizer_core::log::StageLogger,
 ) -> PreflightCheck {
+    use anodizer_core::git::{RepoProbe, indeterminate_check};
     let (owner, repo) = (probe.owner, probe.repo);
-    anodizer_core::git::github_repo_push_check(
-        url,
-        probe,
-        anodizer_core::git::RepoAccessOutcomes {
-            push_denied: PreflightCheck::Pass,
-            missing_or_denied: PreflightCheck::Blocker(format!(
-                "pull request repo {owner}/{repo} not found or the pull request token lacks \
-                 read access; the pull request would fail"
-            )),
+    let client = match anodizer_core::http::blocking_client(anodizer_core::git::REPO_PROBE_TIMEOUT)
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return indeterminate_check(
+                probe.strict,
+                format!(
+                    "could not check that the pull request token may open a pull request on \
+                     {owner}/{repo} ({e:#}); verify the token manually"
+                ),
+            );
+        }
+    };
+    let url = format!("{repo_url}/pulls");
+    let token = probe.token.filter(|t| !t.is_empty());
+    let outcome = anodizer_core::git::repo_probe(
+        "github pull request probe",
+        || {
+            let b = client
+                .post(&url)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("Content-Type", "application/json")
+                .body("{}");
+            match token {
+                Some(tok) => b.header("Authorization", format!("Bearer {tok}")),
+                None => b,
+            }
         },
+        anodizer_core::git::response_is_rate_limited,
+        probe.policy,
+        probe.deadline,
         log,
-    )
+    );
+    match outcome {
+        RepoProbe::ValidationFailed => PreflightCheck::Pass,
+        RepoProbe::AuthDenied => PreflightCheck::Blocker(format!(
+            "the pull request token may not open a pull request on {owner}/{repo} (HTTP \
+             401/403), so the branch would be pushed and the pull request would fail. {}",
+            crate::util::PR_TOKEN_REMEDY
+        )),
+        RepoProbe::Missing => PreflightCheck::Blocker(format!(
+            "pull request repo {owner}/{repo} not found or the pull request token lacks read \
+             access; the pull request would fail"
+        )),
+        RepoProbe::Body(_) | RepoProbe::RateLimited | RepoProbe::Inconclusive(_) => {
+            let reason = match outcome {
+                RepoProbe::Body(_) => "unexpected HTTP 2xx".to_string(),
+                other => other.to_string(),
+            };
+            indeterminate_check(
+                probe.strict,
+                format!(
+                    "could not check that the pull request token may open a pull request on \
+                     {owner}/{repo} ({reason}); verify the token manually"
+                ),
+            )
+        }
+    }
 }
 
 /// Run [`github_repo_config_check`] over every active entry of a
@@ -1522,5 +1578,238 @@ mod tests {
             PreflightCheck::Pass
         ));
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    fn leak(status_line: &str, header: &str, body: &str) -> &'static str {
+        Box::leak(
+            format!(
+                "HTTP/1.1 {status_line}\r\n{header}Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        )
+    }
+
+    const DENIED_BODY: &str =
+        r#"{"message":"Resource not accessible by personal access token","status":"403"}"#;
+    const UNPROCESSABLE_BODY: &str =
+        r#"{"message":"Invalid request.\n\n\"base\", \"head\" weren't supplied.","status":"422"}"#;
+
+    /// The pull-request probe asks GitHub to open a pull request with an
+    /// empty body, which can open none: a 422 means the token may open one,
+    /// a 401 / 403 that it may not (the cfgd v0.12.1 failure, a token that
+    /// reads the public upstream but cannot open a pull request there), a 404
+    /// that the repository is out of its reach, and a rate limit or 5xx is
+    /// indeterminate.
+    #[test]
+    fn the_pull_request_probe_asks_to_open_a_pull_request_it_cannot_open() {
+        use anodizer_core::test_helpers::scripted_responder::{
+            ScriptedRoute, spawn_scripted_responder,
+        };
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
+        enum Want {
+            Pass,
+            Blocker(&'static [&'static str]),
+            Indeterminate,
+        }
+        let cases: [(&str, &'static str, Want); 6] = [
+            (
+                "422",
+                leak("422 Unprocessable Entity", "", UNPROCESSABLE_BODY),
+                Want::Pass,
+            ),
+            (
+                "403",
+                leak("403 Forbidden", "", DENIED_BODY),
+                Want::Blocker(&[
+                    "may not open a pull request on o/r",
+                    "repository.pull_request.token",
+                    "public_repo",
+                ]),
+            ),
+            (
+                "401",
+                leak("401 Unauthorized", "", "{}"),
+                Want::Blocker(&["repository.pull_request.token"]),
+            ),
+            (
+                "404",
+                leak("404 Not Found", "", "{}"),
+                Want::Blocker(&["o/r not found"]),
+            ),
+            (
+                "rate-limited 403",
+                leak("403 Forbidden", "X-RateLimit-Remaining: 0\r\n", "{}"),
+                Want::Indeterminate,
+            ),
+            (
+                "500",
+                leak("500 Internal Server Error", "", "{}"),
+                Want::Indeterminate,
+            ),
+        ];
+        for (label, response, want) in cases {
+            for strict in [false, true] {
+                let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
+                    method: "POST",
+                    path_pattern: "/repos/o/r/pulls",
+                    response,
+                    times: None,
+                }]);
+                let got = github_pull_request_repo_check_at(
+                    &format!("http://{addr}/repos/o/r"),
+                    &GithubRepoProbe {
+                        owner: "o",
+                        repo: "r",
+                        token: Some("github_pat_fork_only"),
+                        policy: &fast_retry(),
+                        deadline: None,
+                        strict,
+                    },
+                    anodizer_core::test_helpers::test_logger(),
+                );
+                let requests = log.lock().unwrap().clone();
+                let request = requests
+                    .first()
+                    .unwrap_or_else(|| panic!("{label}: no request"));
+                assert_eq!(request.method, "POST", "{label}");
+                assert_eq!(request.path, "/repos/o/r/pulls", "{label}");
+                assert_eq!(
+                    request.body, "{}",
+                    "{label}: the body names no head or base"
+                );
+                assert_eq!(
+                    request.header("Authorization"),
+                    Some("Bearer github_pat_fork_only"),
+                    "{label}"
+                );
+                match (&want, &got) {
+                    (Want::Pass, PreflightCheck::Pass) => {}
+                    (Want::Blocker(needles), PreflightCheck::Blocker(m)) => {
+                        for needle in *needles {
+                            assert!(m.contains(needle), "{label}: {m:?} lacks {needle:?}");
+                        }
+                    }
+                    (Want::Indeterminate, PreflightCheck::Warning(m)) if !strict => {
+                        assert!(m.contains("could not check"), "{label}: {m}");
+                    }
+                    (Want::Indeterminate, PreflightCheck::Blocker(m)) if strict => {
+                        assert!(m.contains("could not check"), "{label}: {m}");
+                    }
+                    _ => panic!("{label} (strict {strict}): got {got:?}"),
+                }
+            }
+        }
+    }
+
+    /// Every publisher whose pull request goes through
+    /// [`github_repo_config_check`] probes the pull request with the token
+    /// it opens it with, even when that is the push token that just passed
+    /// the push probe: winget's upstream index and a tap opening its pull
+    /// request on itself (`pull_request.enabled`) alike.
+    #[test]
+    fn a_push_token_that_may_not_open_the_pull_request_is_a_blocker() {
+        use anodizer_core::config::{PullRequestConfig, RepositoryConfig};
+        use anodizer_core::test_helpers::TestContextBuilder;
+        use anodizer_core::test_helpers::scripted_responder::{
+            ScriptedRoute, spawn_scripted_responder,
+        };
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process_locked();
+        let push_ok = leak("200 OK", "", r#"{"permissions":{"push":true}}"#);
+        struct Shape {
+            label: &'static str,
+            fork: &'static str,
+            pull_request: Option<PullRequestConfig>,
+            upstream: Option<(&'static str, &'static str)>,
+            pr_path: &'static str,
+        }
+        let shapes = [
+            Shape {
+                label: "winget upstream index",
+                fork: "winget-pkgs",
+                pull_request: None,
+                upstream: Some(("microsoft", "winget-pkgs")),
+                pr_path: "/repos/microsoft/winget-pkgs/pulls",
+            },
+            Shape {
+                label: "tap with pull_request.enabled",
+                fork: "homebrew-tap",
+                pull_request: Some(PullRequestConfig {
+                    enabled: Some(true),
+                    ..Default::default()
+                }),
+                upstream: None,
+                pr_path: "/repos/acme/homebrew-tap/pulls",
+            },
+        ];
+        for shape in shapes {
+            for (pr_response, denied) in [
+                (leak("403 Forbidden", "", DENIED_BODY), true),
+                (
+                    leak("422 Unprocessable Entity", "", UNPROCESSABLE_BODY),
+                    false,
+                ),
+            ] {
+                let fork_path: &'static str =
+                    Box::leak(format!("/repos/acme/{}", shape.fork).into_boxed_str());
+                let (addr, log) = spawn_scripted_responder(vec![
+                    ScriptedRoute {
+                        method: "GET",
+                        path_pattern: fork_path,
+                        response: push_ok,
+                        times: None,
+                    },
+                    ScriptedRoute {
+                        method: "POST",
+                        path_pattern: shape.pr_path,
+                        response: pr_response,
+                        times: None,
+                    },
+                ]);
+                let ctx = TestContextBuilder::new()
+                    .sealed_env()
+                    .env("ANODIZER_GITHUB_API_BASE", format!("http://{addr}"))
+                    .env("WINGET_PKGS_TOKEN", "github_pat_fork_only")
+                    .build();
+                let repo = RepositoryConfig {
+                    owner: Some("acme".to_string()),
+                    name: Some(shape.fork.to_string()),
+                    pull_request: shape.pull_request.clone(),
+                    ..Default::default()
+                };
+                let got = github_repo_config_check(
+                    &ctx,
+                    Some(&repo),
+                    match shape.upstream {
+                        Some(upstream) => RepoHome::PublicIndex {
+                            upstream: Some(upstream),
+                        },
+                        None => RepoHome::Configured(None),
+                    },
+                    "WINGET_PKGS_TOKEN",
+                    &fast_retry(),
+                );
+                let label = shape.label;
+                let pr_probe = log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r.method == "POST" && r.path == shape.pr_path)
+                    .cloned()
+                    .unwrap_or_else(|| panic!("{label}: no pull request probe"));
+                assert_eq!(
+                    pr_probe.header("Authorization"),
+                    Some("Bearer github_pat_fork_only"),
+                    "{label}: the probe uses the token the pull request opens with"
+                );
+                match (denied, &got) {
+                    (true, PreflightCheck::Blocker(m)) => {
+                        assert!(m.contains("repository.pull_request.token"), "{label}: {m}")
+                    }
+                    (false, PreflightCheck::Pass) => {}
+                    _ => panic!("{label} (denied {denied}): got {got:?}"),
+                }
+            }
+        }
     }
 }
