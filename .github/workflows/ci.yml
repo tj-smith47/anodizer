@@ -376,7 +376,7 @@ jobs:
   native-object-determinism:
     name: Native Object Determinism (Windows)
     runs-on: windows-latest
-    # Two full C-heavy dep builds (aws-lc-sys/ring/zstd-sys/lzma-sys/blake3) plus
+    # Two full C-heavy dep builds (aws-lc-sys/zstd-sys/lzma-sys/blake3) plus
     # a cargo clean between them; baseline is well under 30 min but keep the
     # same headroom as the other real-build jobs in this workflow.
     timeout-minutes: 30

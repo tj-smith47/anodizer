@@ -506,15 +506,14 @@ mod allow_http_regression {
         );
     }
 
-    /// Regression: `object_store`'s `aws`/`gcp`/`azure` features link
-    /// `aws-lc-rs` alongside the process-wide `ring` provider installed by
-    /// `install_default_crypto_provider()`. rustls 0.23 panics on the first
-    /// TLS handshake if two `CryptoProvider`s are linked and neither call
-    /// site installs one explicitly ("Could not automatically determine the
-    /// process-level CryptoProvider"). Driving a real handshake attempt
+    /// Regression: `object_store` takes the process-default rustls
+    /// `CryptoProvider`. rustls 0.23 panics on the first TLS handshake if two
+    /// providers are linked and no default is installed ("Could not
+    /// automatically determine the process-level CryptoProvider"). Driving a
+    /// real handshake attempt
     /// (an https endpoint that fails at the transport layer, same shape as
     /// `disable_ssl_http_endpoint_is_attempted_not_rejected`) after installing
-    /// `ring` checks that no panic reaches the caller — only an ordinary
+    /// the default checks that no panic reaches the caller — only an ordinary
     /// transport error.
     #[tokio::test]
     #[serial_test::serial(aws_env)]

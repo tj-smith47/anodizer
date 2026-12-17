@@ -107,7 +107,7 @@ tasks:
           --require-tools --runs=2 --targets="$csv" --preserve-dist=./preserved-dist
 
   check:native-object-determinism:
-    # aws-lc-sys / ring / zstd-sys / lzma-sys / blake3 must stay byte-identical
+    # aws-lc-sys / zstd-sys / lzma-sys / blake3 must stay byte-identical
     # under clang-cl across rebuilds, ignoring the benign COFF TimeDateStamp.
     # Windows-only: clang-cl C-codegen determinism has no equivalent elsewhere,
     # so this no-ops on other hosts rather than failing them.
@@ -612,7 +612,7 @@ tasks:
     # A test helper gated to unix while a test that calls it is not compiles
     # on Linux and macOS and breaks only the Windows CI job. The GNU target
     # type-checks the same cfg(windows) code with mingw, which this host can
-    # install, where the MSVC target needs a C compiler for ring it cannot.
+    # install, where the MSVC target needs a C compiler for aws-lc-sys it cannot.
     desc: "Type-check every test target for Windows (x86_64-pc-windows-gnu); skips when the target or mingw is missing, and fails then when CI is set to a value that is not blank, false or 0."
     cmds:
       - |

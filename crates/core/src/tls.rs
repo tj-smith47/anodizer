@@ -1,39 +1,45 @@
-//! Process-wide rustls `CryptoProvider` selection.
+//! The rustls `CryptoProvider` every TLS path of anodizer uses.
 //!
-//! anodizer builds every TLS path it owns directly on `ring` (a pure-Rust,
-//! hermetically cross-compilable provider — no C/cmake/asm toolchain, which
-//! the determinism harness's musl / windows-aarch64 / zigbuild rebuilds
-//! depend on). Under rustls 0.23, though, `aws-lc-rs` is the *default*
-//! provider, and transitive TLS users that take the default — `lettre`'s
-//! `rustls-tls`, `reqwest`'s `rustls-tls`, `object_store` — compile it into
-//! the same binary. With two providers linked, rustls refuses to guess and
-//! [panics] the first time a `ClientConfig`/`ServerConfig` builder is created
-//! without an explicit provider ("Could not automatically determine the
-//! process-level CryptoProvider").
+//! The provider is `aws-lc-rs`, rustls's own default: it offers the
+//! post-quantum key exchange `X25519MLKEM768`, and `object_store` and
+//! octocrab's JWT signing compile it for every release target anyway. No
+//! dependency enables `ring`, so the binary holds one provider.
 //!
-//! Installing `ring` as the process default at startup makes that selection
-//! deterministic, so no present or future bare-builder path can panic on
-//! provider ambiguity — the incoherence is removed by construction rather
-//! than left to every call site to remember. Paths that already pass an
-//! explicit provider (the GitHub API client) keep using `ring`. `lettre`
-//! owns its provider internally (`rustls::ClientConfig::builder_with_provider`
-//! in its `smtp` transport) and is genuinely unaffected. `reqwest` and
-//! `object_store`, however, link both `ring` and `aws-lc-rs` and take
-//! rustls's *process-default* `CryptoProvider` for their bare
-//! `ClientConfig`/`ServerConfig` builders — they rely on this module's setting
-//! rather than owning their own provider.
+//! Installing it as the process default at startup keeps a TLS client that
+//! takes the default (`reqwest`, `object_store`, `hyper-rustls`) working if a
+//! later dependency links a second provider: rustls then refuses to choose
+//! and [panics] at the first client built without an explicit one.
 //!
 //! [panics]: https://docs.rs/rustls/0.23/rustls/crypto/struct.CryptoProvider.html#method.install_default
 
-/// Set the process-default rustls [`CryptoProvider`] to `ring`.
+use rustls::crypto::CryptoProvider;
+
+/// The [`CryptoProvider`] to build a rustls config with explicitly.
+pub fn crypto_provider() -> CryptoProvider {
+    rustls::crypto::aws_lc_rs::default_provider()
+}
+
+/// Set the process-default rustls [`CryptoProvider`] to [`crypto_provider`].
 ///
 /// Call once, as early as possible, before any TLS handshake. Idempotent and
 /// infallible to the caller: a second call (or a prior install, e.g. from a
 /// test harness) leaves the existing default in place rather than erroring.
-///
-/// [`CryptoProvider`]: rustls::crypto::CryptoProvider
 pub fn install_default_crypto_provider() {
-    // `install_default` returns `Err` if a provider is already installed;
-    // `ring` is the standard here and an existing install counts as already-correct.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // `install_default` returns `Err` only when a default is already set.
+    let _ = crypto_provider().install_default();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_provider_offers_the_post_quantum_key_exchange() {
+        assert!(
+            crypto_provider()
+                .kx_groups
+                .iter()
+                .any(|group| group.name() == rustls::NamedGroup::X25519MLKEM768)
+        );
+    }
 }

@@ -33,12 +33,10 @@ pub(crate) fn build_octocrab_client(
 ) -> Result<(octocrab::Octocrab, RetryAfterCapture)> {
     // The non-`skip_tls` branch builds its `hyper_rustls` connector without an
     // explicit provider, so it resolves the process-default rustls
-    // `CryptoProvider`. The dependency graph links both `ring` and `aws-lc-rs`
-    // (object_store/reqwest pull the latter under rustls 0.23), so rustls
-    // refuses to auto-select and panics unless a default is installed. `main()`
-    // installs `ring` at startup, but this constructor must not depend on a
-    // particular binary entry point having run — unit tests build it directly
-    // under nextest's process-per-test model. Install up front; idempotent.
+    // `CryptoProvider`. `main()` installs it at startup, but this constructor
+    // must not depend on a particular binary entry point having run — unit
+    // tests build it directly under nextest's process-per-test model. Install
+    // up front; idempotent.
     anodizer_core::tls::install_default_crypto_provider();
 
     let skip_tls = github_urls
@@ -94,7 +92,7 @@ pub(crate) fn build_octocrab_client(
         release_log()
             .warn("TLS certificate verification disabled for GitHub API — this is insecure");
 
-        let crypto_provider = rustls::crypto::ring::default_provider();
+        let crypto_provider = anodizer_core::tls::crypto_provider();
         let tls_config = rustls::ClientConfig::builder_with_provider(Arc::new(crypto_provider))
             .with_safe_default_protocol_versions()
             .context("release: configure TLS protocol versions")?
@@ -307,7 +305,7 @@ struct DangerousNoCertVerifier {
 impl DangerousNoCertVerifier {
     fn new() -> Self {
         Self {
-            schemes: rustls::crypto::ring::default_provider()
+            schemes: anodizer_core::tls::crypto_provider()
                 .signature_verification_algorithms
                 .supported_schemes(),
         }

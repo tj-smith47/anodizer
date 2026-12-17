@@ -158,7 +158,9 @@ fn build_self_signed_server_config() -> ServerConfig {
         key_pair.signing_key.serialize_der(),
     ));
 
-    ServerConfig::builder()
+    ServerConfig::builder_with_provider(Arc::new(crate::tls::crypto_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("the provider supports the default TLS versions")
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key_der)
         .expect("build rustls::ServerConfig from self-signed cert")

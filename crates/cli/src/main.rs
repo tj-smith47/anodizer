@@ -290,11 +290,9 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DeprecationCounter
 }
 
 fn main() {
-    // Install `ring` as the rustls provider before any TLS path runs. The
-    // dependency graph links two CryptoProviders (ring + the aws-lc-rs that rustls 0.23
-    // defaults transitive TLS users to); rustls panics on the first bare
-    // builder unless the process default is chosen up front. See
-    // `anodizer_core::tls`.
+    // Before any TLS path runs: rustls panics at the first client built
+    // without an explicit provider if a dependency ever links a second one.
+    // See `anodizer_core::tls`.
     anodizer_core::tls::install_default_crypto_provider();
 
     // Windows' default main-thread stack is 1 MiB; Linux and macOS default
