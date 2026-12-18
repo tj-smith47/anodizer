@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.3] - 2026-12-18
+
+### Bug Fixes
+
+* 27f9e01f2758 update lettre, serde_json and rustls past their open advisories, and make every TLS connection with aws-lc-rs ([@tj-smith47](https://github.com/tj-smith47))
+* c6ed818a5842 preflight asks the upstream whether the pull request token may open a pull request, so a token that can only read it stops the run before the branch is pushed, and a refused pull request names repository.pull_request.token ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.31.2] - 2026-12-06
 
 ### Bug Fixes
@@ -1498,7 +1505,8 @@ Changes since `v0.5.0`. Will be cut as the next release.
   retry behavior callout updated to flag stateful
   `--publish-only` / `--rollback-only` / `tag rollback`.
 
-[Unreleased]: https://github.com/tj-smith47/anodizer/compare/v0.31.2...HEAD
+[Unreleased]: https://github.com/tj-smith47/anodizer/compare/v0.31.3...HEAD
+[0.31.3]: https://github.com/tj-smith47/anodizer/compare/v0.31.2...v0.31.3
 [0.31.2]: https://github.com/tj-smith47/anodizer/compare/v0.31.1...v0.31.2
 [0.31.1]: https://github.com/tj-smith47/anodizer/compare/v0.31.0...v0.31.1
 [0.31.0]: https://github.com/tj-smith47/anodizer/compare/v0.30.0...v0.31.0
