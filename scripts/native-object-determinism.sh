@@ -17,8 +17,18 @@ set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../.claude/scripts/lib/plural.sh"
 
-DEPS=(aws-lc-sys ring zstd-sys lzma-sys blake3)
+DEPS=(aws-lc-sys zstd-sys lzma-sys blake3)
 TARGET_TRIPLE=x86_64-pc-windows-msvc
+
+# `cargo build -p <crate>` panics inside cargo's feature resolver for a crate
+# the lockfile lists but no enabled feature builds, so a crate that left the
+# build is named here first.
+for dep in "${DEPS[@]}"; do
+    if ! cargo tree --target "$TARGET_TRIPLE" -i "$dep" --depth 0 2>/dev/null | grep -q .; then
+        echo "native-object-determinism: '$dep' is no longer built for $TARGET_TRIPLE — remove it from DEPS in $0." >&2
+        exit 1
+    fi
+done
 
 require_on_path() {
     command -v "$1" >/dev/null 2>&1 || {
