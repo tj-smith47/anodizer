@@ -406,7 +406,7 @@ Start the MCP server
 | `--hide-group` | — | — | Remove this group from the tool list (repeat for several) |
 | `--hide-command` | — | — | Remove this command and its subcommands, e.g. --hide-command secrets (repeat to add commands) |
 | `--hide-tool` | — | — | Remove this MCP tool, by its generated name (repeat for several) |
-| `--all` | — | — | Serve every tool, discarding any exposure this CLI pins by default. Hiding still wins, so --hide-command and friends compose with it |
+| `--all` | — | — | Serve every tool, including the ones this CLI hides by default. --hide-command and friends still hide theirs |
 
 
 ### `anodizer mcp tools`
@@ -424,7 +424,7 @@ Export tools as JSON
 | `--hide-group` | — | — | Remove this group from the tool list (repeat for several) |
 | `--hide-command` | — | — | Remove this command and its subcommands, e.g. --hide-command secrets (repeat to add commands) |
 | `--hide-tool` | — | — | Remove this MCP tool, by its generated name (repeat for several) |
-| `--all` | — | — | Serve every tool, discarding any exposure this CLI pins by default. Hiding still wins, so --hide-command and friends compose with it |
+| `--all` | — | — | Serve every tool, including the ones this CLI hides by default. --hide-command and friends still hide theirs |
 
 
 ### `anodizer mcp stream`
@@ -444,7 +444,7 @@ Start the MCP server over streamable HTTP
 | `--hide-group` | — | — | Remove this group from the tool list (repeat for several) |
 | `--hide-command` | — | — | Remove this command and its subcommands, e.g. --hide-command secrets (repeat to add commands) |
 | `--hide-tool` | — | — | Remove this MCP tool, by its generated name (repeat for several) |
-| `--all` | — | — | Serve every tool, discarding any exposure this CLI pins by default. Hiding still wins, so --hide-command and friends compose with it |
+| `--all` | — | — | Serve every tool, including the ones this CLI hides by default. --hide-command and friends still hide theirs |
 
 
 ### `anodizer mcp claude`
@@ -469,7 +469,7 @@ Add this CLI as an MCP server in Claude Desktop
 | `--hide-group` | — | — | Remove this group from the tool list (repeat for several) |
 | `--hide-command` | — | — | Remove this command and its subcommands, e.g. --hide-command secrets (repeat to add commands) |
 | `--hide-tool` | — | — | Remove this MCP tool, by its generated name (repeat for several) |
-| `--all` | — | — | Serve every tool, discarding any exposure this CLI pins by default. Hiding still wins, so --hide-command and friends compose with it |
+| `--all` | — | — | Serve every tool, including the ones this CLI hides by default. --hide-command and friends still hide theirs |
 
 
 ### `anodizer mcp claude disable`
@@ -509,14 +509,14 @@ Add server to VSCode config
 | `--server-name` | — | — | Name for the MCP server (default: derived from executable name) |
 | `--env` | `-e` | — | Environment variable (repeatable; e.g. -e KEY1=val1 -e KEY2=val2) |
 | `--log-level` | — | — | Log level for the spawned MCP server (trace, debug, info, warn, error) |
-| `--workspace` | — | — | Use the workspace config ($CWD/.vscode/mcp.json) instead of the user config |
+| `--workspace` | — | — | Use the workspace config ($CWD/.vscode/mcp.json); the user config is left unchanged |
 | `--group` | — | — | Restrict the tool list to this group's commands (repeat to add groups) |
 | `--command` | — | — | Restrict the tool list to this command and its subcommands, e.g. --command release (repeat to add commands) |
 | `--tool` | — | — | Restrict the tool list to this MCP tool, named as `mcp tools` prints it (repeat to add tools) |
 | `--hide-group` | — | — | Remove this group from the tool list (repeat for several) |
 | `--hide-command` | — | — | Remove this command and its subcommands, e.g. --hide-command secrets (repeat to add commands) |
 | `--hide-tool` | — | — | Remove this MCP tool, by its generated name (repeat for several) |
-| `--all` | — | — | Serve every tool, discarding any exposure this CLI pins by default. Hiding still wins, so --hide-command and friends compose with it |
+| `--all` | — | — | Serve every tool, including the ones this CLI hides by default. --hide-command and friends still hide theirs |
 
 
 ### `anodizer mcp vscode disable`
@@ -528,7 +528,7 @@ Remove server from VSCode config
 |------|-------|---------|-------------|
 | `--config-path` | — | — | Path to the editor's MCP config file (overrides per-OS default) |
 | `--server-name` | — | — | Name for the MCP server (default: derived from executable name) |
-| `--workspace` | — | — | Use the workspace config ($CWD/.vscode/mcp.json) instead of the user config |
+| `--workspace` | — | — | Use the workspace config ($CWD/.vscode/mcp.json); the user config is left unchanged |
 
 
 ### `anodizer mcp vscode list`
@@ -539,7 +539,7 @@ Show VSCode MCP servers
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--config-path` | — | — | Path to the editor's MCP config file (overrides per-OS default) |
-| `--workspace` | — | — | Use the workspace config ($CWD/.vscode/mcp.json) instead of the user config |
+| `--workspace` | — | — | Use the workspace config ($CWD/.vscode/mcp.json); the user config is left unchanged |
 
 
 ### `anodizer mcp cursor`
@@ -558,14 +558,14 @@ Add this CLI as an MCP server in Cursor
 | `--server-name` | — | — | Name for the MCP server (default: derived from executable name) |
 | `--env` | `-e` | — | Environment variable (repeatable; e.g. -e KEY1=val1 -e KEY2=val2) |
 | `--log-level` | — | — | Log level for the spawned MCP server (trace, debug, info, warn, error) |
-| `--workspace` | — | — | Use the workspace config ($CWD/.cursor/mcp.json) instead of the user config |
+| `--workspace` | — | — | Use the workspace config ($CWD/.cursor/mcp.json); the user config is left unchanged |
 | `--group` | — | — | Restrict the tool list to this group's commands (repeat to add groups) |
 | `--command` | — | — | Restrict the tool list to this command and its subcommands, e.g. --command release (repeat to add commands) |
 | `--tool` | — | — | Restrict the tool list to this MCP tool, named as `mcp tools` prints it (repeat to add tools) |
 | `--hide-group` | — | — | Remove this group from the tool list (repeat for several) |
 | `--hide-command` | — | — | Remove this command and its subcommands, e.g. --hide-command secrets (repeat to add commands) |
 | `--hide-tool` | — | — | Remove this MCP tool, by its generated name (repeat for several) |
-| `--all` | — | — | Serve every tool, discarding any exposure this CLI pins by default. Hiding still wins, so --hide-command and friends compose with it |
+| `--all` | — | — | Serve every tool, including the ones this CLI hides by default. --hide-command and friends still hide theirs |
 
 
 ### `anodizer mcp cursor disable`
@@ -577,7 +577,7 @@ Remove this CLI from Cursor's MCP servers
 |------|-------|---------|-------------|
 | `--config-path` | — | — | Path to the editor's MCP config file (overrides per-OS default) |
 | `--server-name` | — | — | Name for the MCP server (default: derived from executable name) |
-| `--workspace` | — | — | Use the workspace config ($CWD/.cursor/mcp.json) instead of the user config |
+| `--workspace` | — | — | Use the workspace config ($CWD/.cursor/mcp.json); the user config is left unchanged |
 
 
 ### `anodizer mcp cursor list`
@@ -588,7 +588,7 @@ List MCP servers configured in Cursor
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--config-path` | — | — | Path to the editor's MCP config file (overrides per-OS default) |
-| `--workspace` | — | — | Use the workspace config ($CWD/.cursor/mcp.json) instead of the user config |
+| `--workspace` | — | — | Use the workspace config ($CWD/.cursor/mcp.json); the user config is left unchanged |
 
 
 ### `anodizer mcp zed`
@@ -607,14 +607,14 @@ Add this CLI as an MCP server in Zed
 | `--server-name` | — | — | Name for the MCP server (default: derived from executable name) |
 | `--env` | `-e` | — | Environment variable (repeatable; e.g. -e KEY1=val1 -e KEY2=val2) |
 | `--log-level` | — | — | Log level for the spawned MCP server (trace, debug, info, warn, error) |
-| `--workspace` | — | — | Use the workspace config ($CWD/.zed/settings.json) instead of the user config |
+| `--workspace` | — | — | Use the workspace config ($CWD/.zed/settings.json); the user config is left unchanged |
 | `--group` | — | — | Restrict the tool list to this group's commands (repeat to add groups) |
 | `--command` | — | — | Restrict the tool list to this command and its subcommands, e.g. --command release (repeat to add commands) |
 | `--tool` | — | — | Restrict the tool list to this MCP tool, named as `mcp tools` prints it (repeat to add tools) |
 | `--hide-group` | — | — | Remove this group from the tool list (repeat for several) |
 | `--hide-command` | — | — | Remove this command and its subcommands, e.g. --hide-command secrets (repeat to add commands) |
 | `--hide-tool` | — | — | Remove this MCP tool, by its generated name (repeat for several) |
-| `--all` | — | — | Serve every tool, discarding any exposure this CLI pins by default. Hiding still wins, so --hide-command and friends compose with it |
+| `--all` | — | — | Serve every tool, including the ones this CLI hides by default. --hide-command and friends still hide theirs |
 
 
 ### `anodizer mcp zed disable`
@@ -626,7 +626,7 @@ Remove this CLI from Zed's MCP context_servers
 |------|-------|---------|-------------|
 | `--config-path` | — | — | Path to the editor's MCP config file (overrides per-OS default) |
 | `--server-name` | — | — | Name for the MCP server (default: derived from executable name) |
-| `--workspace` | — | — | Use the workspace config ($CWD/.zed/settings.json) instead of the user config |
+| `--workspace` | — | — | Use the workspace config ($CWD/.zed/settings.json); the user config is left unchanged |
 
 
 ### `anodizer mcp zed list`
@@ -637,5 +637,5 @@ List MCP servers configured in Zed
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--config-path` | — | — | Path to the editor's MCP config file (overrides per-OS default) |
-| `--workspace` | — | — | Use the workspace config ($CWD/.zed/settings.json) instead of the user config |
+| `--workspace` | — | — | Use the workspace config ($CWD/.zed/settings.json); the user config is left unchanged |
 
