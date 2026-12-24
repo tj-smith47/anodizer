@@ -318,7 +318,7 @@ fn check_partial_publish(
 /// reads as a compile error on a tree that publishes fine. Packaging the set
 /// together makes cargo resolve in-set siblings from the local packages
 /// (`cargo publish` accepts several `-p` since 1.90; this workspace needs
-/// 1.94).
+/// 1.95).
 ///
 /// Classification:
 /// - [`DryRunOutcome::Ok`] → done.
