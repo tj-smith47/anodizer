@@ -31,12 +31,11 @@ pub(crate) fn build_octocrab_client(
     token: &str,
     github_urls: &Option<GitHubUrlsConfig>,
 ) -> Result<(octocrab::Octocrab, RetryAfterCapture)> {
-    // The non-`skip_tls` branch builds its `hyper_rustls` connector without an
-    // explicit provider, so it resolves the process-default rustls
-    // `CryptoProvider`. `main()` installs it at startup, but this constructor
-    // must not depend on a particular binary entry point having run — unit
-    // tests build it directly under nextest's process-per-test model. Install
-    // up front; idempotent.
+    // Both connectors below name their rustls `CryptoProvider` explicitly, but
+    // the rest of the client stack may still resolve the process default.
+    // `main()` installs it at startup; this constructor must not depend on a
+    // particular binary entry point having run, since unit tests build it
+    // directly under nextest's process-per-test model. Idempotent.
     anodizer_core::tls::install_default_crypto_provider();
 
     let skip_tls = github_urls
@@ -107,7 +106,7 @@ pub(crate) fn build_octocrab_client(
             .build()
     } else {
         hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()
+            .with_provider_and_native_roots(anodizer_core::tls::crypto_provider())
             .context("release: load native TLS root certificates")?
             .https_or_http()
             .enable_http1()
