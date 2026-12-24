@@ -14,6 +14,10 @@
     <div class="nav-inner">
       <button class="sidebar-toggle" onclick="document.querySelector('.docs-sidebar')?.classList.toggle('open')" aria-label="Toggle navigation">&#9776;</button>
       <a href="{{ config.base_url }}" class="nav-brand">anodizer</a>
+      <div class="site-search" role="search">
+        <input type="search" id="site-search-input" placeholder="Search docs ( / )" aria-label="Search the docs" autocomplete="off" aria-controls="site-search-results" data-index="{{ get_url(path='search_index.en.json') }}">
+        <ul id="site-search-results" class="site-search-results" aria-live="polite" hidden></ul>
+      </div>
       <div class="nav-links">
         <a href="{{ get_url(path='@/docs/_index.md') }}">Docs</a>
         <a href="{{ get_url(path='@/migration/_index.md') }}">Migration</a>
@@ -31,5 +35,6 @@
       <p>Built with <a href="https://www.getzola.org/" target="_blank" rel="noopener">Zola</a>.</p>
     </div>
   </footer>
+  <script src="{{ get_url(path='search.js') }}" defer></script>
 </body>
 </html>

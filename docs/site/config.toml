@@ -4,9 +4,17 @@ base_url = "https://tj-smith47.github.io/anodizer"
 compile_sass = true
 minify_html = false
 generate_feeds = false
+build_search_index = true
 
 [markdown.highlighting]
 theme = "dracula"
+
+[search]
+# A plain JSON array of pages, which the search box matches with ordinary
+# substring tests; the default format needs the elasticlunr library to read.
+index_format = "fuse_json"
+include_title = true
+include_content = true
 
 [link_checker]
 # Skip prefixes for hosts that block HEAD probes (they work in browsers).
