@@ -37,12 +37,11 @@ use anodizer_core::run::RecordedCommand as _;
 /// that look like hard errors instead of retryable propagation lag.
 ///
 /// The unit tests below record the cargo version against which these strings
-/// were last verified (`cargo_version_matches_pinned_strings`). If CI
+/// were last verified (`cargo_version_matches_pinned_discriminator_strings`). If CI
 /// upgrades cargo to a different major.minor, that test fails and the
 /// maintainer must re-verify the substrings against the new cargo output
-/// before updating the pinned version. The strings were last verified
-/// against **cargo 1.97.x** (verified in rust-lang/cargo branch
-/// rust-1.97.0: resolver/errors.rs and core/registry.rs, 2026-07-10).
+/// before updating the pinned version. That test's doc comment records the
+/// cargo version and date of the last verification.
 pub(crate) fn is_index_propagation_failure(stderr: &str) -> bool {
     stderr.contains("no matching package")
         || stderr.contains("failed to select a version")

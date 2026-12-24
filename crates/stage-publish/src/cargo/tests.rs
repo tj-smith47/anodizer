@@ -1866,16 +1866,18 @@ fn is_transient_network_failure_rejects_unrelated_errors() {
 /// below. An older cargo passes: every minor up to the verified one was
 /// checked when it was current, and a local toolchain may trail CI's.
 ///
-/// Last verified against cargo 1.100.0 on 2026-11-28 by checking that each
+/// Last verified against cargo 1.101.0 on 2026-12-24 by checking that each
 /// substring is still present in the shipped cargo binary
-/// (`strings $(rustup which cargo) | grep -F "<substring>"`). That proves the
-/// wording survives in 1.100; it does not prove cargo emits it for an
+/// (`strings $(rustup which cargo) | grep -F "<substring>"`) and in the
+/// rust-lang/cargo `rust-1.101.0` branch, where the messages now live in
+/// `src/resolver/errors.rs` and `src/workspace/registry.rs`. That proves the
+/// wording survives in 1.101; it does not prove cargo emits it for an
 /// index-propagation failure, which would need a live crates.io publish race.
 #[test]
 #[serial_test::serial(path_env)]
 fn cargo_version_matches_pinned_discriminator_strings() {
     // Last-verified cargo minor. Update together with re-verification.
-    const VERIFIED_CARGO_MINOR: u64 = 100;
+    const VERIFIED_CARGO_MINOR: u64 = 101;
 
     // Resolve cargo via the `CARGO` env var — the absolute path cargo
     // exports when it spawns the test binary. A peer `#[serial]`
