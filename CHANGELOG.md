@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.4] - 2026-12-25
+
+### Bug Fixes
+
+* 6d64a7b1aaa4 update jsonschema to 0.67, tokio to 1.55, and hyper, hyper-util, chrono, dialoguer, object and roxmltree to their latest patch releases ([@tj-smith47](https://github.com/tj-smith47))
+* 618e470df93e update object_store to 0.14.3, which raises the minimum Rust version to 1.95 ([@tj-smith47](https://github.com/tj-smith47))
+* 454bbbae0529 update tar, toml_edit, hyper-rustls, tracing and tracing-subscriber to their latest patch releases ([@tj-smith47](https://github.com/tj-smith47))
+* cff7641bee99 multi-word flags work over MCP, keyed by the name --help shows (dry-run, single-target), with brontes 0.7.5 ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.31.3] - 2026-12-18
 
 ### Bug Fixes
@@ -1505,7 +1514,8 @@ Changes since `v0.5.0`. Will be cut as the next release.
   retry behavior callout updated to flag stateful
   `--publish-only` / `--rollback-only` / `tag rollback`.
 
-[Unreleased]: https://github.com/tj-smith47/anodizer/compare/v0.31.3...HEAD
+[Unreleased]: https://github.com/tj-smith47/anodizer/compare/v0.31.4...HEAD
+[0.31.4]: https://github.com/tj-smith47/anodizer/compare/v0.31.3...v0.31.4
 [0.31.3]: https://github.com/tj-smith47/anodizer/compare/v0.31.2...v0.31.3
 [0.31.2]: https://github.com/tj-smith47/anodizer/compare/v0.31.1...v0.31.2
 [0.31.1]: https://github.com/tj-smith47/anodizer/compare/v0.31.0...v0.31.1
